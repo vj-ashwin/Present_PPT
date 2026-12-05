@@ -1,4 +1,4 @@
-You are a senior full-stack engineer. Build "SlideSmith": a web app that helps
+You are a senior full-stack engineer. Build "Present_PPT": a web app that helps
 
 teachers create clean, professional, exam-oriented lecture PPTs from their own
 

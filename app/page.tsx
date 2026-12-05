@@ -1,7 +1,7 @@
 export default function Home() {
   return (
     <main className="mx-auto flex min-h-screen max-w-3xl flex-col justify-center px-6 py-24">
-      <p className="text-sm font-medium uppercase tracking-[0.2em] text-neutral-500">SlideSmith</p>
+      <p className="text-sm font-medium uppercase tracking-[0.2em] text-neutral-500">Present_PPT</p>
       <h1 className="mt-4 text-4xl font-semibold tracking-tight sm:text-5xl">
         Lecture decks that keep the teacher in control.
       </h1>

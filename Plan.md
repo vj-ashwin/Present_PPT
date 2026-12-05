@@ -232,7 +232,7 @@ Leave templates, institution branding, exam-prediction, and OCR for v2.
 
 \- Stack idea: Next.js frontend, FastAPI or Node backend, Postgres + pgvector, an LLM with structured JSON output, PptxGenJS for export
 
-\- Working names: \*SlideSmith\*, \*ProfDeck\*, \*LectureKit\*, \*ClassDeck\*
+\- Working names: \*Present_PPT\*, \*ProfDeck\*, \*LectureKit\*, \*ClassDeck\*
 
 
 

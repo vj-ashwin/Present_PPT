@@ -1,10 +1,10 @@
-# SlideSmith
+# Present_PPT
 
 **AI drafts like a teaching assistant; the teacher stays the author.**
 
-SlideSmith turns a teacher's own source material — textbook chapters, lecture notes, YouTube
+Present_PPT turns a teacher's own source material — textbook chapters, lecture notes, YouTube
 lectures, articles — into clean, exam-oriented lecture slide decks. Unlike "one-click" slide
-generators, SlideSmith is built around teacher control: the AI asks clarifying questions,
+generators, Present_PPT is built around teacher control: the AI asks clarifying questions,
 proposes an outline, cites its sources, and never generates a slide until the teacher approves
 the plan.
 
@@ -16,7 +16,7 @@ the plan.
 
 ## Why it exists
 
-Most AI slide tools optimize for flashy and hands-off. SlideSmith optimizes for the opposite:
+Most AI slide tools optimize for flashy and hands-off. Present_PPT optimizes for the opposite:
 
 - **Teacher in control** — structured intake, outline approval, per-slide regeneration.
 - **Exam-oriented** — syllabus awareness, mark weightage, frequently-asked topics, key formulas.

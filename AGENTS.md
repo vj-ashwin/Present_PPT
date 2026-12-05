@@ -1,7 +1,7 @@
 # AGENTS.md
 
-Instructions for AI coding agents working in the **SlideSmith** repository
-(`D:\Project\Coding\PPT_Creater`, remote `vj-ashwin/PPT_Creater`).
+Instructions for AI coding agents working in the **Present_PPT** repository
+(remote `vj-ashwin/Present_PPT`).
 
 ## 1. Read first
 

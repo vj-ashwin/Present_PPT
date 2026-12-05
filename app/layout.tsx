@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "SlideSmith",
+  title: "Present_PPT",
   description: "Exam-oriented lecture decks, drafted by AI and authored by you.",
 };
 
