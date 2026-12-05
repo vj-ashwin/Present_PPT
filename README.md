@@ -8,8 +8,9 @@ generators, SlideSmith is built around teacher control: the AI asks clarifying q
 proposes an outline, cites its sources, and never generates a slide until the teacher approves
 the plan.
 
-> **Status:** planning. The repository currently contains the specification only
-> ([`Plan.md`](./Plan.md) and [`Prompt.md`](./Prompt.md)). Implementation starts with Phase 1.
+> **Status:** Phase 1 in progress. The Next.js + Firebase environment is scaffolded and builds
+> cleanly; authentication and project management are next. Specs live in
+> [`Plan.md`](./Plan.md) and [`Prompt.md`](./Prompt.md).
 
 ---
 
@@ -179,7 +180,7 @@ stay meaningful.
 
 ---
 
-## Repository layout (planned)
+## Repository layout
 
 ```
 app/                      Next.js routes, layouts, server actions
@@ -192,7 +193,11 @@ lib/
   export/                 PptxGenJS export, Mermaid rendering
   firebase/               client and admin SDK setup
 functions/                background/long-running jobs
-docs/                     additional design notes
+tests/                    Vitest unit tests
+firestore.rules           Firestore security rules (deny-all until Phase 1)
+storage.rules             Storage security rules (deny-all until Phase 2)
+firebase.json             Emulator and rules configuration
+netlify.toml              Netlify build configuration
 Plan.md                   product and technical plan (source of truth)
 Prompt.md                 build specification (source of truth)
 AGENTS.md                 instructions for AI coding agents
@@ -202,24 +207,53 @@ AGENTS.md                 instructions for AI coding agents
 
 ## Getting started
 
-> These steps apply once Phase 1 has been scaffolded. Until then, only the specification exists.
-
 ### Prerequisites
 
-- Node.js 20+
+- Node.js 22 (see `.nvmrc`; Next.js requires 20.9+)
 - A Firebase project with Auth (Google provider), Firestore, and Storage enabled
 - A Gemini API key
-- Netlify CLI (for local background functions and deploys)
+- Firebase CLI and Netlify CLI (for emulators, rules deploys, and hosting)
 
 ### Setup
 
 ```bash
-git clone https://github.com/vj-ashwin/PPT_Creater.git
-cd PPT_Creater
+git clone https://github.com/vj-ashwin/Present_PPT.git
+cd Present_PPT
 npm install
-cp .env.example .env.local   # created in Phase 1
+cp .env.example .env.local
 npm run dev
 ```
+
+Fill in `.env.local` from the Firebase console:
+
+1. **Web config** — Project settings → General → Your apps. Copy the six
+   `NEXT_PUBLIC_FIREBASE_*` values.
+2. **Admin credentials** — Project settings → Service accounts → Generate new private key. Copy
+   `project_id`, `client_email`, and `private_key` into the `FIREBASE_ADMIN_*` variables. Keep the
+   newlines escaped as `\n`.
+3. **Auth** — Authentication → Sign-in method → enable Google.
+4. **Firestore and Storage** — create the database and bucket in production mode.
+
+Rules currently deny all reads and writes. Phase 1 replaces them with owner-scoped rules.
+
+### Scripts
+
+| Command | Purpose |
+| --- | --- |
+| `npm run dev` | Start the dev server |
+| `npm run build` | Production build |
+| `npm run start` | Serve the production build |
+| `npm run lint` | ESLint |
+| `npm run typecheck` | Generate route types and run `tsc --noEmit` |
+| `npm run test` | Vitest unit tests |
+
+### Firebase emulators (optional)
+
+```bash
+npx firebase-tools emulators:start
+```
+
+Emulator ports are configured in `firebase.json` (Auth 9099, Firestore 8080, Storage 9199, UI 4000).
 
 ### Environment variables
 
@@ -235,7 +269,8 @@ npm run dev
 | `FIREBASE_ADMIN_CLIENT_EMAIL` | server | Admin SDK service account |
 | `FIREBASE_ADMIN_PRIVATE_KEY` | server | Admin SDK service account (newline-escaped) |
 | `GEMINI_API_KEY` | server | Generation and embeddings |
-| `GEMINI_MODEL` | server | Model ID, overridable |
+| `GEMINI_MODEL` | server | Generation model ID, overridable |
+| `GEMINI_EMBEDDING_MODEL` | server | Embedding model ID, overridable |
 | `UNSPLASH_ACCESS_KEY` | server | Image search (optional) |
 | `PEXELS_API_KEY` | server | Image search (optional) |
 | `NOTEBOOK_API_ENABLED` | server | Feature flag for the Gemini Notebook adapter |

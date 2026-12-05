@@ -19,8 +19,10 @@ Before writing any code, read:
 
 ## 2. Current state
 
-- The repository contains the specification only; there is no application code yet.
-- Implementation starts at **Phase 1** and proceeds in order.
+- The Next.js 16 / React 19 / Tailwind 4 environment is scaffolded and builds cleanly.
+- Firebase, Firebase Admin, Gemini, PptxGenJS, Mermaid, Zod, and Vitest are installed.
+- `firestore.rules` and `storage.rules` are deny-all placeholders.
+- Implementation starts at **Phase 1** (auth, projects, owner-scoped rules) and proceeds in order.
 - Stack: Next.js (App Router, TypeScript), Tailwind, Firebase Auth + Firestore + Storage,
   Gemini (structured JSON + embeddings), PptxGenJS, Mermaid, deployed to Netlify.
 
@@ -213,3 +215,4 @@ Escalate to the user before:
 5. Verify with build, lint, typecheck, and a manual walkthrough.
 6. Update `README.md` if setup changed.
 7. Summarise, state risks, and **wait for approval**.
+

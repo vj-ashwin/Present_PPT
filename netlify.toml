@@ -1,0 +1,9 @@
+[build]
+  command = "npm run build"
+  publish = ".next"
+
+[build.environment]
+  NODE_VERSION = "22"
+
+# Netlify auto-detects Next.js through @netlify/plugin-nextjs.
+# Background functions for long ingestion jobs are added in Phase 2.
