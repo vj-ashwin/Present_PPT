@@ -9,7 +9,9 @@ import {
   IntakeStyleSchema,
   IntakeExamFocusSchema,
   GapAnswerSchema,
+  GapDetectionSchema,
 } from "@/lib/validation/intake-schema";
+import { buildIntakePayload } from "@/lib/validation/intake-payload";
 import type { RetrievedChunk } from "@/lib/retrieval/vector";
 
 describe("cosineSimilarity", () => {
@@ -307,6 +309,110 @@ describe("TeacherIntakeSchema", () => {
     });
 
     expect(result.success).toBe(true);
+  });
+
+  it("treats empty optional form fields as unanswered", () => {
+    const result = TeacherIntakeSchema.safeParse({
+      context: {
+        subject: "Physics",
+        durationMinutes: "45",
+        unitOrChapter: "",
+        classLevel: "",
+        syllabusOrExamBoard: "",
+      },
+      audience: {
+        priorKnowledge: "",
+        weakAreas: "",
+        language: "",
+      },
+      style: {
+        approach: "",
+        workedExamplesCount: "",
+      },
+      examFocus: {
+        marksWeightage: "",
+        previousYearQuestions: "",
+        frequentlyAskedTopics: "",
+      },
+      gapAnswers: [],
+    });
+
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.context.durationMinutes).toBe(45);
+      expect(result.data.context.classLevel).toBeUndefined();
+      expect(result.data.context.unitOrChapter).toBeUndefined();
+      expect(result.data.style?.approach).toBeUndefined();
+      expect(result.data.style?.workedExamplesCount).toBeUndefined();
+    }
+  });
+});
+
+describe("GapDetectionSchema", () => {
+  it("accepts a question without generated options or evidence", () => {
+    const result = GapDetectionSchema.safeParse({
+      questions: [
+        {
+          area: "depth",
+          question: "Should the deck cover second-order methods?",
+          why: "The sources mention both approaches.",
+        },
+      ],
+    });
+
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.questions[0]?.options).toEqual([]);
+      expect(result.data.questions[0]?.sourceEvidence).toEqual([]);
+    }
+  });
+});
+
+describe("buildIntakePayload", () => {
+  it("omits empty optional fields and unfinished gap answers", () => {
+    const payload = buildIntakePayload(
+      {
+        context: {
+          subject: "  Machine Learning  ",
+          durationMinutes: "50",
+          unitOrChapter: "",
+          classLevel: "",
+          syllabusOrExamBoard: "",
+        },
+        audience: { priorKnowledge: "" },
+        style: { approach: "", workedExamplesCount: "" },
+        examFocus: { marksWeightage: "" },
+      },
+      {
+        "gap-1": "   ",
+        "gap-2": "Use Newton notation",
+      },
+    );
+
+    expect(payload.context.subject).toBe("Machine Learning");
+    expect(payload.context.durationMinutes).toBe(50);
+    expect(payload.context.unitOrChapter).toBeUndefined();
+    expect(payload.context.classLevel).toBeUndefined();
+    expect(payload.audience).toBeUndefined();
+    expect(payload.style).toBeUndefined();
+    expect(payload.examFocus).toBeUndefined();
+    expect(payload.gapAnswers).toEqual([
+      { questionId: "gap-2", answer: "Use Newton notation" },
+    ]);
+  });
+
+  it("rejects a missing subject before calling the API", () => {
+    expect(() =>
+      buildIntakePayload({ context: { subject: "  ", durationMinutes: 50 } }),
+    ).toThrow("Subject / course is required.");
+  });
+
+  it("rejects an invalid duration before calling the API", () => {
+    expect(() =>
+      buildIntakePayload({
+        context: { subject: "Physics", durationMinutes: 0 },
+      }),
+    ).toThrow("Lecture duration must be a whole number between 5 and 600 minutes.");
   });
 });
 

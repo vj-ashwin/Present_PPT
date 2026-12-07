@@ -290,11 +290,17 @@ Emulator ports are configured in `firebase.json` (Auth 9099, Firestore 8080, Sto
 | `FIREBASE_ADMIN_CLIENT_EMAIL` | server | Admin SDK service account |
 | `FIREBASE_ADMIN_PRIVATE_KEY` | server | Admin SDK service account (newline-escaped) |
 | `GEMINI_API_KEY` | server | Generation and embeddings |
-| `GEMINI_MODEL` | server | Generation model ID, overridable |
+| `GEMINI_MODEL` | server | Primary generation model ID (defaults to `gemini-2.5-flash`) |
+| `NVIDIA_API_KEY` | server | Fallback generation via NVIDIA NIM |
+| `NVIDIA_MODEL` | server | NVIDIA fallback model ID (defaults to `nvidia/nemotron-3.5-bolt-e4b`) |
+| `NVIDIA_BASE_URL` | server | Optional NVIDIA NIM base URL |
 | `WIKIMEDIA_USER_AGENT` | server | Wikimedia Commons requests (optional, Phase 5) |
 | `UNSPLASH_ACCESS_KEY` | server | Image search (optional) |
 | `PEXELS_API_KEY` | server | Image search (optional) |
 | `NOTEBOOK_API_ENABLED` | server | Feature flag for the Gemini Notebook adapter |
+
+Text generation tries Gemini first and falls back to NVIDIA NIM automatically when Gemini returns
+a missing-model, quota, or availability error. Embeddings always use `gemini-embedding-001`.
 
 Never prefix a secret with `NEXT_PUBLIC_`. Only the `NEXT_PUBLIC_FIREBASE_*` values are safe in the
 browser.
@@ -307,7 +313,7 @@ browser.
 | --- | --- | --- |
 | 1 | Auth, projects, Firestore security rules | Complete |
 | 2 | Source ingestion (PDF/DOCX/PPTX, YouTube, article) + embeddings | Complete — awaiting approval |
-| 3 | Retrieval and clarifying-questions intake | Next |
+| 3 | Retrieval and clarifying-questions intake | Complete — awaiting approval |
 | 4 | Outline generation with approval screen | Planned |
 | 5 | Slide JSON generation, limits validator, diagrams, images | Planned |
 | 6 | Editor: live preview, per-slide regeneration, citations, autosave | Planned |
