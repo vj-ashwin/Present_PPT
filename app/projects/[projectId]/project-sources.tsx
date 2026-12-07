@@ -304,12 +304,20 @@ export function ProjectSources({ projectId }: { projectId: string }) {
               : "Upload the material this lecture deck should be built from."}
           </p>
         </div>
-        <Link
-          href="/projects"
-          className="shrink-0 rounded-md border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100"
-        >
-          All projects
-        </Link>
+        <div className="flex shrink-0 items-center gap-3">
+          <Link
+            href={`/projects/${projectId}/intake`}
+            className="rounded-md bg-blue-700 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800"
+          >
+            Structured Intake
+          </Link>
+          <Link
+            href="/projects"
+            className="shrink-0 rounded-md border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100"
+          >
+            All projects
+          </Link>
+        </div>
       </div>
 
       {pageError ? (
