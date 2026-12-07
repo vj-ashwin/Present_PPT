@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { Spinner } from "./spinner";
 import { useAuth } from "./use-auth";
 
 export function AuthButton() {
@@ -8,7 +9,11 @@ export function AuthButton() {
 
   if (loading) {
     return (
-      <span className="text-sm text-slate-500" aria-live="polite">
+      <span
+        className="inline-flex items-center gap-2 text-sm text-slate-500"
+        aria-live="polite"
+      >
+        <Spinner className="h-3.5 w-3.5" />
         Checking sign-in…
       </span>
     );

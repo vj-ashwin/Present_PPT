@@ -1,5 +1,7 @@
 "use client";
 
+import { Spinner } from "./spinner";
+
 type SourceStatus = "queued" | "processing" | "ready" | "failed";
 
 const STATUS_CLASSES: Record<SourceStatus, string> = {
@@ -29,6 +31,9 @@ export default function SourceStatusBadge({
     <span
       className={`inline-flex items-center gap-2 rounded-full px-2 py-1 text-xs font-medium ${STATUS_CLASSES[status]}`}
     >
+      {status === "processing" ? (
+        <Spinner className="h-3 w-3" />
+      ) : null}
       {STATUS_LABELS[status]}
       {(status === "failed" || status === "queued") && onReprocess ? (
         <button

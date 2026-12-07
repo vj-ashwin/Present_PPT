@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { LoadingState } from "@/components/ui/loading-state";
 import { ProjectSources } from "./project-sources";
 
 async function ProjectContent({
@@ -19,7 +20,7 @@ export default function ProjectPage({
     <Suspense
       fallback={
         <main className="mx-auto flex min-h-[calc(100vh-4rem)] max-w-4xl items-center justify-center px-6">
-          <p className="text-sm text-slate-500">Loading project…</p>
+          <LoadingState label="Loading project…" />
         </main>
       }
     >

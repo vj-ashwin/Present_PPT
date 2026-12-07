@@ -3,6 +3,8 @@
 import { useEffect, useState, type FormEvent, type ChangeEvent } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import { LoadingState } from "@/components/ui/loading-state";
+import { Spinner } from "@/components/ui/spinner";
 import { useRequireAuth } from "@/components/ui/use-auth";
 import { apiFetch, ApiClientError } from "@/lib/api/client";
 import {
@@ -57,31 +59,6 @@ function handleInputChange(
       [field]: value,
     },
   } as IntakeDraft;
-}
-
-function Spinner() {
-  return (
-    <svg
-      className="h-4 w-4 animate-spin"
-      viewBox="0 0 24 24"
-      fill="none"
-      aria-hidden="true"
-    >
-      <circle
-        className="opacity-25"
-        cx="12"
-        cy="12"
-        r="10"
-        stroke="currentColor"
-        strokeWidth="4"
-      />
-      <path
-        className="opacity-75"
-        fill="currentColor"
-        d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"
-      />
-    </svg>
-  );
 }
 
 export function IntakePage({ projectId }: { projectId: string }) {
@@ -337,9 +314,7 @@ export function IntakePage({ projectId }: { projectId: string }) {
   if (authLoading || loading) {
     return (
       <main className="mx-auto flex min-h-[calc(100vh-4rem)] max-w-4xl items-center justify-center px-6">
-        <p className="text-sm text-slate-500" aria-live="polite">
-          Loading intake…
-        </p>
+        <LoadingState label="Loading intake…" />
       </main>
     );
   }

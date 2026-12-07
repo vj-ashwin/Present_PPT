@@ -2,8 +2,11 @@ import { NextResponse, type NextRequest } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { ApiError, errorResponse, requireUserId } from "@/lib/firebase/api-auth";
 import { getAdminDb } from "@/lib/firebase/admin";
-import { embedQuery } from "@/lib/retrieval/embedding";
-import { searchChunks } from "@/lib/retrieval/vector";
+import { embedQueryForProviders } from "@/lib/retrieval/embedding";
+import {
+  getProjectEmbeddingProviders,
+  searchChunks,
+} from "@/lib/retrieval/vector";
 import { detectGaps } from "@/lib/generation/gap-detector";
 import {
   TeacherIntakeSchema,
@@ -183,9 +186,12 @@ export async function PUT(request: NextRequest, context: RouteContext) {
         throw new ApiError("Topic must be 300 characters or fewer.", 400);
       }
 
-      let queryEmbedding: number[];
+      let queryEmbeddings: Awaited<
+        ReturnType<typeof embedQueryForProviders>
+      >;
       try {
-        queryEmbedding = await embedQuery(topic);
+        const providers = await getProjectEmbeddingProviders(uid, projectId);
+        queryEmbeddings = await embedQueryForProviders(topic, providers);
       } catch (error) {
         console.error("Query embedding failed:", error);
         throw new ApiError(
@@ -201,7 +207,7 @@ export async function PUT(request: NextRequest, context: RouteContext) {
         chunks = await searchChunks({
           projectId,
           uid,
-          queryEmbedding,
+          queryEmbeddings,
           topK: 15,
           minScore: 0.2,
         });

@@ -10,14 +10,26 @@ import type { NormalizedChunk, SourceInput } from "@/lib/sources/types";
 import { toSourceSummary } from "@/lib/projects/dto";
 import type { SourceType } from "@/lib/projects/types";
 import { articleUrlSchema, youtubeUrlSchema } from "@/lib/validation/source-schema";
-import { embedTexts, EMBEDDING_CONFIG } from "@/lib/retrieval/gemini-embeddings";
+import {
+  embedTexts,
+  summarizeEmbeddingProviders,
+  type EmbeddedText,
+} from "@/lib/retrieval/embedding";
 
-// Parsing + embedding a large PDF or a long YouTube transcript can exceed the
-// platform default, so allow the full Hobby function limit.
-export const maxDuration = 60;
+// Parsing and batch-embedding a full textbook can exceed one minute. Vercel
+// clamps this to the plan limit; local development has no such limit.
+export const maxDuration = 300;
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
-const CHUNK_BATCH_SIZE = 400;
+const CHUNK_DELETE_BATCH_SIZE = 400;
+// Firestore rejects a commit that carries too many embedded values (observed:
+// 61k values accepted, 77k rejected, regardless of vector dimensions). Keep a
+// safe margin and cap the document count as well.
+const CHUNK_WRITE_MAX_VECTOR_VALUES = 50_000;
+const CHUNK_WRITE_MAX_DOCS = 50;
+// Large vector docs commit slowly; independent commits run in parallel so a
+// full textbook does not spend minutes in the saving stage.
+const CHUNK_WRITE_CONCURRENCY = 4;
 const SOURCE_TYPES = new Set<SourceType>(["pdf", "docx", "pptx", "youtube", "article"]);
 
 type RouteContext = {
@@ -56,9 +68,9 @@ async function deleteSourceChunks(
     .where("sourceId", "==", sourceId)
     .get();
 
-  for (let start = 0; start < snapshot.docs.length; start += CHUNK_BATCH_SIZE) {
+  for (let start = 0; start < snapshot.docs.length; start += CHUNK_DELETE_BATCH_SIZE) {
     const batch = db.batch();
-    for (const document of snapshot.docs.slice(start, start + CHUNK_BATCH_SIZE)) {
+    for (const document of snapshot.docs.slice(start, start + CHUNK_DELETE_BATCH_SIZE)) {
       batch.delete(document.ref);
     }
     await batch.commit();
@@ -70,32 +82,88 @@ async function writeSourceChunks(
   sourceId: string,
   sourceType: SourceType,
   chunks: NormalizedChunk[],
-  embeddings: number[][],
+  embedded: EmbeddedText[],
+  onProgress?: (written: number) => void | Promise<void>,
 ): Promise<void> {
   const db = getAdminDb();
   const chunksCollection = projectRef.collection("chunks");
 
-  for (let start = 0; start < chunks.length; start += CHUNK_BATCH_SIZE) {
-    const batch = db.batch();
-    const end = Math.min(start + CHUNK_BATCH_SIZE, chunks.length);
+  if (chunks.length !== embedded.length) {
+    throw new Error("Embedding count did not match the parsed chunk count.");
+  }
 
-    for (let index = start; index < end; index += 1) {
-      const chunk = chunks[index];
-      const embedding = embeddings[index];
-      batch.set(chunksCollection.doc(), {
-        sourceId,
-        sourceType,
-        text: chunk.text,
-        location: chunk.location,
-        headingPath: chunk.headingPath,
-        embedding,
-        embeddingModel: EMBEDDING_CONFIG.model,
-        embeddingDimensions: EMBEDDING_CONFIG.dimensions,
-        createdAt: FieldValue.serverTimestamp(),
-      });
+  const groups: Array<Array<{ chunk: NormalizedChunk; embedding: EmbeddedText }>> =
+    [];
+  let current: Array<{ chunk: NormalizedChunk; embedding: EmbeddedText }> = [];
+  let vectorValues = 0;
+
+  for (let index = 0; index < chunks.length; index += 1) {
+    const chunk = chunks[index];
+    const embedding = embedded[index];
+    if (!chunk || !embedding) {
+      throw new Error("Embedding count did not match the parsed chunk count.");
     }
 
-    await batch.commit();
+    if (
+      current.length > 0 &&
+      (current.length >= CHUNK_WRITE_MAX_DOCS ||
+        vectorValues + embedding.dimensions > CHUNK_WRITE_MAX_VECTOR_VALUES)
+    ) {
+      groups.push(current);
+      current = [];
+      vectorValues = 0;
+    }
+
+    current.push({ chunk, embedding });
+    vectorValues += embedding.dimensions;
+  }
+
+  if (current.length > 0) {
+    groups.push(current);
+  }
+
+  let written = 0;
+
+  for (
+    let start = 0;
+    start < groups.length;
+    start += CHUNK_WRITE_CONCURRENCY
+  ) {
+    const round = groups.slice(start, start + CHUNK_WRITE_CONCURRENCY);
+
+    const results = await Promise.allSettled(
+      round.map(async (group) => {
+        const batch = db.batch();
+
+        for (const { chunk, embedding } of group) {
+          batch.set(chunksCollection.doc(), {
+            sourceId,
+            sourceType,
+            text: chunk.text,
+            location: chunk.location,
+            headingPath: chunk.headingPath,
+            embedding: embedding.embedding,
+            embeddingProvider: embedding.provider,
+            embeddingModel: embedding.model,
+            embeddingDimensions: embedding.dimensions,
+            createdAt: FieldValue.serverTimestamp(),
+          });
+        }
+
+        await batch.commit();
+      }),
+    );
+
+    const failure = results.find(
+      (result): result is PromiseRejectedResult =>
+        result.status === "rejected",
+    );
+    if (failure) {
+      throw failure.reason;
+    }
+
+    written += round.reduce((total, group) => total + group.length, 0);
+    await onProgress?.(written);
   }
 }
 
@@ -120,7 +188,10 @@ export async function GET(request: NextRequest, context: RouteContext) {
       .map((document) => toSourceSummary(document.id, document.data()))
       .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
 
-    return NextResponse.json({ sources });
+    return NextResponse.json(
+      { sources },
+      { headers: { "Cache-Control": "no-store" } },
+    );
   } catch (error) {
     return errorResponse(error);
   }
@@ -310,11 +381,17 @@ export async function POST(request: NextRequest, context: RouteContext) {
         type,
         name,
         status: "processing",
+        stage: "parsing",
         progress: 0,
+        chunksCompleted: 0,
+        totalChunks: 0,
         chunkCount: 0,
         url: url ?? null,
         fileName: file?.name ?? existingFileName,
         error: null,
+        embeddingProvider: null,
+        startedAt: FieldValue.serverTimestamp(),
+        embeddingStartedAt: null,
         updatedAt: FieldValue.serverTimestamp(),
         ...(existingData ? {} : { createdAt: FieldValue.serverTimestamp() }),
       },
@@ -338,7 +415,51 @@ export async function POST(request: NextRequest, context: RouteContext) {
       throw new Error("The source did not produce any readable text.");
     }
 
-    const embeddings = await embedTexts(usableChunks.map((chunk) => chunk.text));
+    await sourceRef.update({
+      stage: "embedding",
+      chunksCompleted: 0,
+      totalChunks: usableChunks.length,
+      progress: 0,
+      embeddingStartedAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    const progressSourceRef = sourceRef;
+    const embedded = await embedTexts(
+      usableChunks.map((chunk) => chunk.text),
+      {
+        onProgress: async ({ completed, total }) => {
+          try {
+            await progressSourceRef.update({
+              stage: "embedding",
+              chunksCompleted: completed,
+              totalChunks: total,
+              progress:
+                total > 0 ? Math.round((completed / total) * 100) : 0,
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+          } catch (progressError) {
+            // A progress write failure must not abort a long embedding job;
+            // the next batch will try to update the same fields again.
+            console.error(
+              "Could not update source embedding progress:",
+              progressError,
+            );
+          }
+        },
+      },
+    );
+
+    const embeddingProvider = summarizeEmbeddingProviders(embedded);
+
+    await sourceRef.update({
+      stage: "saving",
+      chunksCompleted: 0,
+      totalChunks: embedded.length,
+      progress: 0,
+      embeddingProvider,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
 
     await deleteSourceChunks(projectRef, sourceId);
 
@@ -351,7 +472,25 @@ export async function POST(request: NextRequest, context: RouteContext) {
       sourceId,
       type,
       normalizedChunks,
-      embeddings,
+      embedded,
+      async (written) => {
+        try {
+          await progressSourceRef.update({
+            chunksCompleted: written,
+            totalChunks: embedded.length,
+            progress:
+              embedded.length > 0
+                ? Math.round((written / embedded.length) * 100)
+                : 0,
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        } catch (progressError) {
+          console.error(
+            "Could not update source saving progress:",
+            progressError,
+          );
+        }
+      },
     );
 
     const finalName =
@@ -362,8 +501,12 @@ export async function POST(request: NextRequest, context: RouteContext) {
     await sourceRef.update({
       name: finalName,
       status: "ready",
+      stage: null,
       progress: 100,
+      chunksCompleted: normalizedChunks.length,
+      totalChunks: normalizedChunks.length,
       chunkCount: normalizedChunks.length,
+      embeddingProvider,
       error: null,
       updatedAt: FieldValue.serverTimestamp(),
     });
@@ -400,8 +543,12 @@ export async function POST(request: NextRequest, context: RouteContext) {
       try {
         await sourceRef.update({
           status: "failed",
+          stage: null,
           progress: 0,
+          chunksCompleted: 0,
+          totalChunks: 0,
           chunkCount: 0,
+          embeddingProvider: null,
           error: message,
           updatedAt: FieldValue.serverTimestamp(),
         });

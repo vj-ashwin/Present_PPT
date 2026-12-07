@@ -3,9 +3,18 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
+import { LoadingState } from "@/components/ui/loading-state";
+import { Spinner } from "@/components/ui/spinner";
 import SourceStatusBadge from "@/components/ui/source-status-badge";
 import { useRequireAuth } from "@/components/ui/use-auth";
 import { ApiClientError, apiFetch } from "@/lib/api/client";
+import {
+  embeddingPercent,
+  embeddingProviderLabel,
+  estimateRemainingSeconds,
+  formatRemainingSeconds,
+  processingStageLabel,
+} from "@/lib/projects/progress";
 import type {
   ProjectSummary,
   SourceSummary,
@@ -56,11 +65,68 @@ export function ProjectSources({ projectId }: { projectId: string }) {
   const [actionError, setActionError] = useState<string | null>(null);
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
+  const [progressWarning, setProgressWarning] = useState<string | null>(null);
 
   const [file, setFile] = useState<File | null>(null);
   const [fileInputKey, setFileInputKey] = useState(0);
   const [youTubeUrl, setYouTubeUrl] = useState("");
   const [articleUrl, setArticleUrl] = useState("");
+
+  const hasProcessing = sources.some(
+    (source) => source.status === "processing",
+  );
+  const shouldPoll = hasProcessing || pendingAction !== null;
+
+  useEffect(() => {
+    if (authLoading || !user || !projectId || !shouldPoll) return;
+
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const poll = async () => {
+      try {
+        const response = await apiFetch(`/api/projects/${projectId}/sources`);
+        const body = (await response.json()) as { sources?: SourceSummary[] };
+
+        if (cancelled) return;
+        if (body.sources) {
+          setSources(body.sources);
+          setProgressWarning(null);
+        }
+      } catch (error) {
+        if (cancelled) return;
+
+        if (error instanceof ApiClientError && error.status === 401) {
+          cancelled = true;
+          router.replace("/signin");
+          return;
+        }
+
+        setProgressWarning(
+          "Live progress is temporarily unavailable. Retrying…",
+        );
+      } finally {
+        if (!cancelled) {
+          timer = setTimeout(() => void poll(), 1500);
+        }
+      }
+    };
+
+    timer = setTimeout(() => void poll(), 800);
+
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [authLoading, projectId, router, shouldPoll, user]);
+
+  useEffect(() => {
+    if (!hasProcessing) return;
+
+    const interval = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(interval);
+  }, [hasProcessing]);
 
   useEffect(() => {
     if (authLoading || !user || !projectId) return;
@@ -281,9 +347,7 @@ export function ProjectSources({ projectId }: { projectId: string }) {
   if (authLoading || (loading && !project)) {
     return (
       <main className="mx-auto flex min-h-[calc(100vh-4rem)] max-w-4xl items-center justify-center px-6">
-        <p className="text-sm text-slate-500" aria-live="polite">
-          Loading project…
-        </p>
+        <LoadingState label="Loading project…" />
       </main>
     );
   }
@@ -349,7 +413,8 @@ export function ProjectSources({ projectId }: { projectId: string }) {
         <h2 className="text-xl font-semibold text-slate-900">Add source</h2>
         <p className="mt-2 text-sm text-slate-600">
           Files are parsed on the server, split into citation-preserving chunks,
-          embedded with Gemini, and stored under your project.
+          embedded in batches, and stored under your project. Large documents show
+          live chunk progress and an estimate of the remaining time.
         </p>
 
         <div className="mt-5 space-y-5">
@@ -384,9 +449,16 @@ export function ProjectSources({ projectId }: { projectId: string }) {
             <button
               type="submit"
               disabled={busy || !file}
-              className="mt-4 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
+              className="mt-4 inline-flex items-center justify-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
             >
-              {pendingAction === "file" ? "Uploading and embedding…" : "Upload Document"}
+              {pendingAction === "file" ? (
+                <>
+                  <Spinner />
+                  Uploading…
+                </>
+              ) : (
+                "Upload Document"
+              )}
             </button>
           </form>
 
@@ -419,9 +491,16 @@ export function ProjectSources({ projectId }: { projectId: string }) {
             <button
               type="submit"
               disabled={busy || !youTubeUrl.trim()}
-              className="mt-4 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
+              className="mt-4 inline-flex items-center justify-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
             >
-              {pendingAction === "youtube" ? "Fetching transcript and embedding…" : "Add YouTube Video"}
+              {pendingAction === "youtube" ? (
+                <>
+                  <Spinner />
+                  Fetching transcript…
+                </>
+              ) : (
+                "Add YouTube Video"
+              )}
             </button>
           </form>
 
@@ -454,9 +533,16 @@ export function ProjectSources({ projectId }: { projectId: string }) {
             <button
               type="submit"
               disabled={busy || !articleUrl.trim()}
-              className="mt-4 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
+              className="mt-4 inline-flex items-center justify-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
             >
-              {pendingAction === "article" ? "Extracting article and embedding…" : "Add Article"}
+              {pendingAction === "article" ? (
+                <>
+                  <Spinner />
+                  Extracting article…
+                </>
+              ) : (
+                "Add Article"
+              )}
             </button>
           </form>
         </div>
@@ -469,6 +555,15 @@ export function ProjectSources({ projectId }: { projectId: string }) {
             {sources.length} {sources.length === 1 ? "source" : "sources"}
           </span>
         </div>
+
+        {progressWarning ? (
+          <p
+            role="status"
+            className="mt-3 text-xs font-medium text-amber-700"
+          >
+            {progressWarning}
+          </p>
+        ) : null}
 
         {!loading && sources.length === 0 ? (
           <p className="mt-4 rounded-md border border-dashed border-slate-300 px-4 py-6 text-sm text-slate-500">
@@ -484,6 +579,14 @@ export function ProjectSources({ projectId }: { projectId: string }) {
             const canRetry =
               !!source.url &&
               (source.type === "youtube" || source.type === "article");
+            const embeddingProgress = embeddingPercent(source);
+            const remainingSeconds =
+              source.status === "processing"
+                ? estimateRemainingSeconds(source, now)
+                : null;
+            const providerLabel = embeddingProviderLabel(
+              source.embeddingProvider,
+            );
 
             return (
               <li key={source.id} className="px-4 py-4">
@@ -508,14 +611,58 @@ export function ProjectSources({ projectId }: { projectId: string }) {
 
                     <p className="mt-2 text-xs text-slate-500">
                       {source.status === "ready"
-                        ? `${source.chunkCount} ${source.chunkCount === 1 ? "chunk" : "chunks"} embedded`
+                        ? `${source.chunkCount} ${source.chunkCount === 1 ? "chunk" : "chunks"} embedded${
+                            providerLabel ? ` · via ${providerLabel}` : ""
+                          }`
                         : source.status === "processing"
-                          ? "Processing on the server"
+                          ? processingStageLabel(source)
                           : source.status === "queued"
                             ? "Waiting to be processed"
                             : "Processing failed"}
                       {source.fileName ? ` · ${source.fileName}` : ""}
                     </p>
+
+                    {source.status === "processing" &&
+                    (source.stage === "embedding" ||
+                      source.stage === "saving") &&
+                    source.totalChunks > 0 ? (
+                      <div className="mt-2 max-w-sm space-y-1.5">
+                        <div
+                          role="progressbar"
+                          aria-label={
+                            source.stage === "saving"
+                              ? "Chunks stored"
+                              : "Chunks embedded"
+                          }
+                          aria-valuemin={0}
+                          aria-valuemax={source.totalChunks}
+                          aria-valuenow={Math.min(
+                            source.chunksCompleted,
+                            source.totalChunks,
+                          )}
+                          className="h-1.5 overflow-hidden rounded-full bg-slate-200"
+                        >
+                          <div
+                            className="h-full bg-blue-700"
+                            style={{ width: `${embeddingProgress ?? 0}%` }}
+                          />
+                        </div>
+                        <p className="text-xs text-slate-500">
+                          {source.stage === "embedding"
+                            ? remainingSeconds !== null
+                              ? formatRemainingSeconds(remainingSeconds)
+                              : "Estimating remaining time…"
+                            : "Writing chunks to Firestore…"}
+                          {embeddingProgress !== null
+                            ? ` · ${embeddingProgress}% of chunks ${
+                                source.stage === "saving"
+                                  ? "stored"
+                                  : "embedded"
+                              }`
+                            : ""}
+                        </p>
+                      </div>
+                    ) : null}
 
                     {source.error ? (
                       <p className="mt-2 rounded-md bg-red-50 px-3 py-2 text-sm text-red-800">
@@ -524,7 +671,11 @@ export function ProjectSources({ projectId }: { projectId: string }) {
                     ) : null}
 
                     {retrying ? (
-                      <p className="mt-2 text-sm text-slate-600" aria-live="polite">
+                      <p
+                        className="mt-2 inline-flex items-center gap-2 text-sm text-slate-600"
+                        aria-live="polite"
+                      >
+                        <Spinner className="h-3.5 w-3.5" />
                         Reprocessing this source…
                       </p>
                     ) : null}
@@ -534,9 +685,16 @@ export function ProjectSources({ projectId }: { projectId: string }) {
                     type="button"
                     onClick={() => void handleRemoveSource(source)}
                     disabled={busy}
-                    className="shrink-0 text-sm font-medium text-red-700 underline underline-offset-4 hover:text-red-800 disabled:cursor-not-allowed disabled:text-slate-400"
+                    className="inline-flex shrink-0 items-center gap-2 text-sm font-medium text-red-700 underline underline-offset-4 hover:text-red-800 disabled:cursor-not-allowed disabled:text-slate-400"
                   >
-                    {deleting ? "Removing…" : "Remove"}
+                    {deleting ? (
+                      <>
+                        <Spinner className="h-3.5 w-3.5" />
+                        Removing…
+                      </>
+                    ) : (
+                      "Remove"
+                    )}
                   </button>
                 </div>
               </li>

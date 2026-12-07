@@ -22,7 +22,7 @@ Before writing any code, read:
 - The Next.js 16 / React 19 / Tailwind 4 environment is scaffolded and builds cleanly.
 - Firebase, Firebase Admin, Gemini, PptxGenJS, Mermaid, Zod, and Vitest are installed.
 - Phase 1 is complete: Google sign-in, project CRUD, and owner-scoped Firestore rules.
-- Phase 2 (source ingestion + embeddings) is complete and awaiting approval.
+- Phase 2 (source ingestion + embeddings) is complete and approved.
   - Source adapters: PDF (pdf-parse), DOCX (mammoth), PPTX (jszip+xml2js), YouTube (youtube-transcript), Article (jsdom/Readability)
   - NormalizedChunk interface with page/timestamp/url locations and headingPath
   - Adapter registry pattern with `getAdapters()` and `findAdapter()` routing
@@ -31,6 +31,15 @@ Before writing any code, read:
   - Project workspace UI: separate file, YouTube, and article forms; real loading, error, empty, and result states
   - No mock data, fake progress, or simulated processing remains in the project/source flows
   - Verification: `npm run build`, `npm run typecheck`, `npm run lint`, and `npm run test` all pass
+- Phase 3 (retrieval + structured intake) is complete and approved.
+  - Cosine retrieval over stored chunk embeddings with per-provider query vectors
+  - Structured intake: syllabus, audience, style, duration, exam focus, and recommended slide count
+  - Gap detection with Gemini generation and NVIDIA NIM fallback; intake persists and reloads
+  - Batched embeddings: up to 100 texts and ~20,000 estimated tokens per Gemini request, three quota retries, then NVIDIA fallback
+  - Each chunk stores `embeddingProvider`, `embeddingModel`, and dimensions; mixed-provider projects embed queries once per provider
+  - Real ingestion progress: `stage`, `chunksCompleted`, `totalChunks`, `embeddingStartedAt`; UI polls and shows counts plus an ETA
+  - Shared spinner/loading components; `animate-spin` is used only for real network or processing work
+  - Verification: `npm run build`, `npm run typecheck`, `npm run lint`, and 99 unit tests pass; real PDF ingestion reached `ready` with mixed Gemini/NVIDIA chunks
 - `firestore.rules` allows owners to read/write their profile and project metadata; nested
   sources/chunks are server-only. `storage.rules` is deny-all because Phase 2 parses uploads
   directly on the server.
@@ -60,6 +69,10 @@ Before writing any code, read:
    documented APIs and the provided fallbacks only.
 10. **Leave the repo runnable.** After every phase, `npm run dev`, `npm run build`, and
     `npm run lint` must pass, and the phase's own flow must be manually testable.
+11. **Push only after approval.** When the user confirms a phase is tested and approved, commit and
+    push the verified work. Use `Phase N completed` for the phase's approval commit. For follow-up
+    fixes to an already-approved phase, use `Phase N bug fixed`. Never use random or auto-generated
+    commit names.
 
 ## 4. Architecture constraints
 
@@ -155,6 +168,8 @@ and must deny cross-user access, including nested subcollections.
 
 - White background, one accent color, one or two fonts, left-aligned, generous whitespace.
 - No gradients, animations, emoji, glow, or decorative stock photography.
+- Functional loading spinners (`animate-spin`) are permitted for active network or processing
+  feedback. Keep them small, monochrome, and limited to real work; they are not decoration.
 - Diagrams only where they teach something.
 - Professional, college-professor style. When in doubt, remove decoration.
 - Three templates maximum. Institution name/logo is optional header/footer, not a theme.
@@ -234,4 +249,6 @@ Escalate to the user before:
 5. Verify with build, lint, typecheck, and a manual walkthrough.
 6. Update `README.md` if setup changed.
 7. Summarise, state risks, and **wait for approval**.
+8. After the user approves, commit and push with `Phase N completed` (or `Phase N bug fixed` for
+   follow-up fixes). See section 3, rule 11.
 

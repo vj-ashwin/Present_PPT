@@ -11,6 +11,12 @@ export type SourceType = "pdf" | "docx" | "pptx" | "youtube" | "article";
 
 export type SourceStatus = "queued" | "processing" | "ready" | "failed";
 
+export type SourceStage = "parsing" | "embedding" | "saving";
+
+export type EmbeddingProvider = "gemini" | "nvidia";
+
+export type SourceEmbeddingProvider = EmbeddingProvider | "mixed";
+
 export type SourceSummary = {
   id: string;
   type: SourceType;
@@ -21,6 +27,12 @@ export type SourceSummary = {
   url: string | null;
   fileName: string | null;
   error: string | null;
+  stage: SourceStage | null;
+  chunksCompleted: number;
+  totalChunks: number;
+  startedAt: string | null;
+  embeddingStartedAt: string | null;
+  embeddingProvider: SourceEmbeddingProvider | null;
   createdAt: string;
   updatedAt: string;
 };

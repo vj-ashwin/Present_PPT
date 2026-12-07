@@ -1,4 +1,10 @@
-import type { ProjectSummary, SourceSummary, SourceType } from "./types";
+import type {
+  ProjectSummary,
+  SourceEmbeddingProvider,
+  SourceStage,
+  SourceSummary,
+  SourceType,
+} from "./types";
 
 export function toIsoString(value: unknown): string {
   if (value && typeof value === "object" && "toDate" in value) {
@@ -21,6 +27,22 @@ export function toIsoString(value: unknown): string {
 
   return new Date(0).toISOString();
 }
+
+export function toNullableIsoString(value: unknown): string | null {
+  if (value === null || value === undefined || value === "") {
+    return null;
+  }
+
+  const iso = toIsoString(value);
+  return iso === new Date(0).toISOString() ? null : iso;
+}
+
+const SOURCE_STAGES = new Set<SourceStage>(["parsing", "embedding", "saving"]);
+const EMBEDDING_PROVIDERS = new Set<SourceEmbeddingProvider>([
+  "gemini",
+  "nvidia",
+  "mixed",
+]);
 
 export function toProjectSummary(
   id: string,
@@ -54,6 +76,18 @@ export function toSourceSummary(
     data.status === "failed"
       ? data.status
       : "failed";
+  const rawStage = typeof data.stage === "string" ? data.stage : null;
+  const stage =
+    rawStage && SOURCE_STAGES.has(rawStage as SourceStage)
+      ? (rawStage as SourceStage)
+      : null;
+  const rawProvider =
+    typeof data.embeddingProvider === "string" ? data.embeddingProvider : null;
+  const embeddingProvider =
+    rawProvider &&
+    EMBEDDING_PROVIDERS.has(rawProvider as SourceEmbeddingProvider)
+      ? (rawProvider as SourceEmbeddingProvider)
+      : null;
 
   return {
     id,
@@ -65,6 +99,13 @@ export function toSourceSummary(
     url: typeof data.url === "string" ? data.url : null,
     fileName: typeof data.fileName === "string" ? data.fileName : null,
     error: typeof data.error === "string" ? data.error : null,
+    stage,
+    chunksCompleted:
+      typeof data.chunksCompleted === "number" ? data.chunksCompleted : 0,
+    totalChunks: typeof data.totalChunks === "number" ? data.totalChunks : 0,
+    startedAt: toNullableIsoString(data.startedAt),
+    embeddingStartedAt: toNullableIsoString(data.embeddingStartedAt),
+    embeddingProvider,
     createdAt: toIsoString(data.createdAt),
     updatedAt: toIsoString(data.updatedAt ?? data.createdAt),
   };

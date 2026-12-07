@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
+import { Spinner } from "@/components/ui/spinner";
 import { useAuth } from "@/components/ui/use-auth";
 
 export default function SignInPage() {
@@ -41,9 +42,16 @@ export default function SignInPage() {
           type="button"
           onClick={() => void signIn()}
           disabled={loading}
-          className="rounded-md bg-blue-700 px-8 py-3 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
+          className="inline-flex items-center justify-center gap-2 rounded-md bg-blue-700 px-8 py-3 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
         >
-          {loading ? "Checking sign-in…" : "Continue with Google"}
+          {loading ? (
+            <>
+              <Spinner />
+              Checking sign-in…
+            </>
+          ) : (
+            "Continue with Google"
+          )}
         </button>
       </div>
     </main>

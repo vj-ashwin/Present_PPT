@@ -1,6 +1,7 @@
 import "server-only";
 
 import { getAdminDb } from "@/lib/firebase/admin";
+import type { EmbeddingProvider } from "@/lib/projects/types";
 import { cosineSimilarity } from "./math";
 
 export interface RetrievedChunk {
@@ -18,15 +19,67 @@ export interface RetrievedChunk {
 export interface SearchOptions {
   projectId: string;
   uid: string;
-  queryEmbedding: number[];
+  /**
+   * Legacy single-provider query vector. New callers should pass
+   * `queryEmbeddings` so each chunk is scored against its own model.
+   */
+  queryEmbedding?: number[];
+  queryEmbeddings?: Partial<Record<EmbeddingProvider, number[]>>;
   topK?: number;
   minScore?: number;
+}
+
+/**
+ * Providers used by the project's stored chunks. Sources without a recorded
+ * provider predate the NVIDIA fallback and were embedded with Gemini.
+ */
+export async function getProjectEmbeddingProviders(
+  uid: string,
+  projectId: string,
+): Promise<EmbeddingProvider[]> {
+  const db = getAdminDb();
+  const projectRef = db
+    .collection("users")
+    .doc(uid)
+    .collection("projects")
+    .doc(projectId);
+
+  const sourcesSnap = await projectRef.collection("sources").get();
+  const providers = new Set<EmbeddingProvider>();
+
+  for (const doc of sourcesSnap.docs) {
+    const data = doc.data();
+    // Only ready sources have chunks in retrieval; failed sources are cleaned
+    // up and an in-flight source has not written any chunks yet.
+    if (data.status !== "ready") continue;
+
+    const provider = data.embeddingProvider;
+    if (provider === "nvidia" || provider === "mixed") {
+      providers.add("nvidia");
+    }
+    if (provider !== "nvidia") {
+      providers.add("gemini");
+    }
+  }
+
+  if (providers.size === 0) {
+    providers.add("gemini");
+  }
+
+  return [...providers];
 }
 
 export async function searchChunks(
   options: SearchOptions,
 ): Promise<RetrievedChunk[]> {
-  const { projectId, uid, queryEmbedding, topK = 12, minScore = 0.25 } = options;
+  const {
+    projectId,
+    uid,
+    queryEmbedding,
+    queryEmbeddings,
+    topK = 12,
+    minScore = 0.25,
+  } = options;
 
   const db = getAdminDb();
   const projectRef = db
@@ -55,7 +108,17 @@ export async function searchChunks(
       continue;
     }
 
-    const score = cosineSimilarity(queryEmbedding, embedding);
+    const provider: EmbeddingProvider =
+      data.embeddingProvider === "nvidia" ? "nvidia" : "gemini";
+    const queryVector = queryEmbeddings
+      ? queryEmbeddings[provider]
+      : queryEmbedding;
+
+    if (!queryVector) {
+      continue;
+    }
+
+    const score = cosineSimilarity(queryVector, embedding);
 
     if (score < minScore) {
       continue;

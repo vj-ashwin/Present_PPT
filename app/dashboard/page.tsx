@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { LoadingState } from "@/components/ui/loading-state";
 import { useRequireAuth } from "@/components/ui/use-auth";
 
 export default function DashboardPage() {
@@ -9,9 +10,7 @@ export default function DashboardPage() {
   if (loading || !user) {
     return (
       <main className="mx-auto flex min-h-[calc(100vh-4rem)] max-w-3xl items-center justify-center px-6">
-        <p className="text-sm text-slate-500" aria-live="polite">
-          Loading dashboard…
-        </p>
+        <LoadingState label="Loading dashboard…" />
       </main>
     );
   }

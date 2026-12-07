@@ -1,50 +1,502 @@
 import "server-only";
 
 import { GoogleGenAI } from "@google/genai";
+import type {
+  EmbeddingProvider,
+  SourceEmbeddingProvider,
+} from "@/lib/projects/types";
+import { planEmbeddingBatches } from "@/lib/retrieval/batching";
 
-const EMBEDDING_MODEL = "gemini-embedding-001";
-const EMBEDDING_DIMENSIONS = 768;
+const DEFAULT_GEMINI_EMBEDDING_MODEL = "gemini-embedding-001";
+const GEMINI_EMBEDDING_DIMENSIONS = 768;
+// Verified available on the NVIDIA NIM embeddings endpoint for this project.
+const DEFAULT_NVIDIA_EMBEDDING_MODEL = "nvidia/nemotron-3.5-embed-1b";
+const DEFAULT_NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1";
+
 const MAX_INPUT_CHARS = 6000;
+const BATCH_PACING_MS = 1000;
+/** Three retries after the first attempt, as required by the Phase 3 quota fix. */
+const RETRY_DELAYS_MS = [2000, 5000, 10000] as const;
+const GEMINI_TIMEOUT_MS = 60_000;
+const NVIDIA_TIMEOUT_MS = 60_000;
 
-let client: GoogleGenAI | undefined;
+export interface EmbeddedText {
+  embedding: number[];
+  provider: EmbeddingProvider;
+  model: string;
+  dimensions: number;
+}
 
-function getClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
+export interface EmbeddingProgress {
+  completed: number;
+  total: number;
+}
+
+export interface EmbedTextsOptions {
+  onProgress?: (progress: EmbeddingProgress) => void | Promise<void>;
+}
+
+export interface QueryEmbedding {
+  embedding: number[];
+  provider: EmbeddingProvider;
+  model: string;
+  dimensions: number;
+}
+
+class GeminiQuotaError extends Error {
+  constructor() {
+    super("Gemini embedding quota was exceeded after retries.");
+    this.name = "GeminiQuotaError";
+  }
+}
+
+let geminiClient: GoogleGenAI | undefined;
+let geminiClientApiKey: string | undefined;
+
+function readEnv(name: string): string | undefined {
+  const value = process.env[name]?.trim();
+  if (!value) return undefined;
+  return value.replace(/^["']|["']$/g, "");
+}
+
+export function getGeminiEmbeddingModel(): string {
+  return readEnv("GEMINI_EMBEDDING_MODEL") ?? DEFAULT_GEMINI_EMBEDDING_MODEL;
+}
+
+export function getNvidiaEmbeddingModel(): string {
+  return readEnv("NVIDIA_EMBEDDING_MODEL") ?? DEFAULT_NVIDIA_EMBEDDING_MODEL;
+}
+
+function getGeminiClient(): GoogleGenAI {
+  const apiKey = readEnv("GEMINI_API_KEY");
   if (!apiKey) {
     throw new Error(
       "GEMINI_API_KEY is not configured on the server. Embeddings cannot be generated.",
     );
   }
 
-  client ??= new GoogleGenAI({ apiKey });
-  return client;
+  if (!geminiClient || geminiClientApiKey !== apiKey) {
+    geminiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: { timeout: GEMINI_TIMEOUT_MS },
+    });
+    geminiClientApiKey = apiKey;
+  }
+
+  return geminiClient;
 }
 
-export async function embedQuery(text: string): Promise<number[]> {
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function isQuotaError(error: unknown): boolean {
+  const message = errorText(error).toUpperCase();
+  return (
+    message.includes("RESOURCE_EXHAUSTED") || /\b429\b/.test(message)
+  );
+}
+
+function isRetryableGeminiError(error: unknown): boolean {
+  const message = errorText(error).toUpperCase();
+  return (
+    isQuotaError(error) ||
+    message.includes("UNAVAILABLE") ||
+    /\b(500|503)\b/.test(message) ||
+    message.includes("ECONNRESET") ||
+    message.includes("FETCH FAILED")
+  );
+}
+
+function friendlyGeminiError(error: unknown): string {
+  if (isQuotaError(error)) {
+    return "Gemini embedding quota was exceeded. Wait a moment and try again.";
+  }
+
+  const message = errorText(error);
+  if (
+    message.includes("API key") ||
+    message.includes("API_KEY") ||
+    /\b(401|403)\b/.test(message)
+  ) {
+    return "The Gemini API key was rejected. Check GEMINI_API_KEY on the server.";
+  }
+
+  if (message.includes("incomplete") || message.includes("empty embedding")) {
+    return "Gemini returned an incomplete embedding response. No chunks were saved.";
+  }
+
+  return "Gemini embeddings failed. No chunks were saved.";
+}
+
+async function sleep(milliseconds: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+async function embedGeminiBatch(
+  batch: string[],
+  taskType: "RETRIEVAL_DOCUMENT" | "RETRIEVAL_QUERY",
+): Promise<number[][]> {
+  const ai = getGeminiClient();
+
+  for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt += 1) {
+    try {
+      const response = await ai.models.embedContent({
+        model: getGeminiEmbeddingModel(),
+        contents: batch,
+        config: {
+          taskType,
+          outputDimensionality: GEMINI_EMBEDDING_DIMENSIONS,
+        },
+      });
+
+      const embeddings = response.embeddings;
+      if (!embeddings || embeddings.length !== batch.length) {
+        throw new Error(
+          "Gemini returned an incomplete embedding response. No chunks were saved.",
+        );
+      }
+
+      return embeddings.map((result) => {
+        if (!result.values || result.values.length === 0) {
+          throw new Error(
+            "Gemini returned an empty embedding. No chunks were saved.",
+          );
+        }
+        return result.values;
+      });
+    } catch (error) {
+      const canRetry =
+        attempt < RETRY_DELAYS_MS.length && isRetryableGeminiError(error);
+
+      if (canRetry) {
+        await sleep(RETRY_DELAYS_MS[attempt]);
+        continue;
+      }
+
+      if (isQuotaError(error)) {
+        throw new GeminiQuotaError();
+      }
+
+      throw new Error(friendlyGeminiError(error));
+    }
+  }
+
+  throw new GeminiQuotaError();
+}
+
+interface NvidiaEmbeddingItem {
+  index?: number;
+  embedding?: number[];
+}
+
+interface NvidiaEmbeddingResponse {
+  data?: NvidiaEmbeddingItem[];
+  detail?: string;
+  error?: { message?: string };
+}
+
+class NvidiaRequestError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "NvidiaRequestError";
+    this.status = status;
+  }
+}
+
+async function requestNvidiaBatch(
+  batch: string[],
+  inputType: "passage" | "query",
+  apiKey: string,
+  baseUrl: string,
+  model: string,
+): Promise<number[][]> {
+  let response: Response;
+  try {
+    response = await fetch(`${baseUrl}/embeddings`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model,
+        input: batch,
+        input_type: inputType,
+        encoding_format: "float",
+        truncate: "END",
+      }),
+      signal: AbortSignal.timeout(NVIDIA_TIMEOUT_MS),
+    });
+  } catch (error) {
+    const message =
+      error instanceof Error && error.name === "TimeoutError"
+        ? "Request timed out after 60 seconds."
+        : errorText(error);
+    throw new Error(`NVIDIA embedding request failed: ${message}`);
+  }
+
+  const raw = await response.text();
+
+  if (!response.ok) {
+    let detail = raw.slice(0, 400);
+    try {
+      const parsed = JSON.parse(raw) as NvidiaEmbeddingResponse;
+      detail = parsed.detail ?? parsed.error?.message ?? detail;
+    } catch {
+      // The raw body is already a useful, truncated error message.
+    }
+    throw new NvidiaRequestError(
+      `NVIDIA embedding request failed (HTTP ${response.status}): ${
+        detail || "unknown error"
+      }`,
+      response.status,
+    );
+  }
+
+  let data: NvidiaEmbeddingResponse;
+  try {
+    data = JSON.parse(raw) as NvidiaEmbeddingResponse;
+  } catch {
+    throw new Error("NVIDIA returned a non-JSON embedding response.");
+  }
+
+  const items = data.data;
+  if (!Array.isArray(items) || items.length !== batch.length) {
+    throw new Error(
+      "NVIDIA returned an incomplete embedding response. No chunks were saved.",
+    );
+  }
+
+  const ordered = [...items].sort(
+    (left, right) => (left.index ?? 0) - (right.index ?? 0),
+  );
+
+  return ordered.map((item) => {
+    if (!Array.isArray(item.embedding) || item.embedding.length === 0) {
+      throw new Error(
+        "NVIDIA returned an empty embedding. No chunks were saved.",
+      );
+    }
+    return item.embedding;
+  });
+}
+
+async function embedNvidiaBatch(
+  batch: string[],
+  inputType: "passage" | "query",
+): Promise<number[][]> {
+  const apiKey = readEnv("NVIDIA_API_KEY");
+  if (!apiKey) {
+    throw new Error(
+      "NVIDIA_API_KEY is not configured on the server. Embedding fallback is unavailable.",
+    );
+  }
+
+  const baseUrl = (
+    readEnv("NVIDIA_BASE_URL") ?? DEFAULT_NVIDIA_BASE_URL
+  ).replace(/\/+$/, "");
+  const model = getNvidiaEmbeddingModel();
+
+  for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt += 1) {
+    try {
+      return await requestNvidiaBatch(batch, inputType, apiKey, baseUrl, model);
+    } catch (error) {
+      const status = error instanceof NvidiaRequestError ? error.status : null;
+      const retryable =
+        status === 429 || (status !== null && status >= 500);
+
+      if (retryable && attempt < RETRY_DELAYS_MS.length) {
+        console.warn(
+          `NVIDIA embedding request was rate-limited or unavailable (HTTP ${status}); retrying in ${RETRY_DELAYS_MS[attempt]}ms.`,
+        );
+        await sleep(RETRY_DELAYS_MS[attempt]);
+        continue;
+      }
+
+      throw error;
+    }
+  }
+
+  throw new Error("NVIDIA embeddings failed after retries.");
+}
+
+/**
+ * Embeds document chunks in batches of up to 100. Gemini is tried first; after
+ * three quota retries the remaining batches switch to NVIDIA NIM when a key is
+ * configured. Each returned embedding carries the provider that produced it so
+ * retrieval can embed the query the same way.
+ */
+export async function embedTexts(
+  texts: string[],
+  options: EmbedTextsOptions = {},
+): Promise<EmbeddedText[]> {
+  if (texts.length === 0) return [];
+
+  const cleaned = texts.map((text) => text.trim().slice(0, MAX_INPUT_CHARS));
+  if (cleaned.some((text) => text.length === 0)) {
+    throw new Error("A source chunk was empty; no chunks were saved.");
+  }
+
+  const hasGeminiKey = Boolean(readEnv("GEMINI_API_KEY"));
+  const hasNvidiaKey = Boolean(readEnv("NVIDIA_API_KEY"));
+
+  if (!hasGeminiKey && !hasNvidiaKey) {
+    throw new Error(
+      "No embedding provider is configured. Set GEMINI_API_KEY or NVIDIA_API_KEY on the server.",
+    );
+  }
+
+  const total = cleaned.length;
+  const geminiModel = getGeminiEmbeddingModel();
+  const nvidiaModel = getNvidiaEmbeddingModel();
+  const batches = planEmbeddingBatches(cleaned);
+  const results: EmbeddedText[] = [];
+  let provider: EmbeddingProvider = hasGeminiKey ? "gemini" : "nvidia";
+
+  for (let index = 0; index < batches.length; index += 1) {
+    if (index > 0) {
+      await sleep(BATCH_PACING_MS);
+    }
+
+    const batch = batches[index];
+    if (!batch) continue;
+
+    const batchProvider = provider;
+    let batchEmbeddings: number[][];
+
+    if (batchProvider === "gemini") {
+      try {
+        batchEmbeddings = await embedGeminiBatch(batch, "RETRIEVAL_DOCUMENT");
+      } catch (error) {
+        if (error instanceof GeminiQuotaError && hasNvidiaKey) {
+          console.warn(
+            "Gemini embedding quota was exhausted after retries; switching the remaining batches to NVIDIA NIM.",
+          );
+          provider = "nvidia";
+          batchEmbeddings = await embedNvidiaBatch(batch, "passage");
+        } else if (error instanceof GeminiQuotaError) {
+          throw new Error(
+            "Gemini embedding quota was exceeded after 3 retries. Set NVIDIA_API_KEY to enable automatic fallback, or try again later.",
+          );
+        } else {
+          throw error;
+        }
+      }
+    } else {
+      batchEmbeddings = await embedNvidiaBatch(batch, "passage");
+    }
+
+    const finalProvider = provider;
+    const model = finalProvider === "gemini" ? geminiModel : nvidiaModel;
+
+    results.push(
+      ...batchEmbeddings.map((embedding) => ({
+        embedding,
+        provider: finalProvider,
+        model,
+        dimensions: embedding.length,
+      })),
+    );
+
+    await options.onProgress?.({
+      completed: results.length,
+      total,
+    });
+  }
+
+  if (results.length !== texts.length) {
+    throw new Error(
+      "The embedding providers returned a different number of embeddings than chunks. No chunks were saved.",
+    );
+  }
+
+  return results;
+}
+
+/**
+ * Embeds a search query with the same provider that embedded the stored chunks.
+ */
+export async function embedQuery(
+  text: string,
+  provider: EmbeddingProvider = "gemini",
+): Promise<QueryEmbedding> {
   const trimmed = text.trim().slice(0, MAX_INPUT_CHARS);
   if (!trimmed) {
     throw new Error("Query text is empty; cannot embed.");
   }
 
-  const ai = getClient();
-  const response = await ai.models.embedContent({
-    model: EMBEDDING_MODEL,
-    contents: [trimmed],
-    config: {
-      taskType: "RETRIEVAL_QUERY",
-      outputDimensionality: EMBEDDING_DIMENSIONS,
-    },
-  });
+  if (provider === "nvidia") {
+    const [embedding] = await embedNvidiaBatch([trimmed], "query");
+    if (!embedding) {
+      throw new Error("NVIDIA returned an empty query embedding.");
+    }
 
-  const embedding = response.embeddings?.[0]?.values;
-  if (!embedding || embedding.length === 0) {
+    return {
+      embedding,
+      provider,
+      model: getNvidiaEmbeddingModel(),
+      dimensions: embedding.length,
+    };
+  }
+
+  let embedding: number[] | undefined;
+  try {
+    [embedding] = await embedGeminiBatch([trimmed], "RETRIEVAL_QUERY");
+  } catch (error) {
+    if (error instanceof GeminiQuotaError) {
+      throw new Error(
+        "Gemini query embedding quota was exceeded after 3 retries. Wait a moment and try again.",
+      );
+    }
+    throw error;
+  }
+
+  if (!embedding) {
     throw new Error("Gemini returned an empty query embedding.");
   }
 
-  return embedding;
+  return {
+    embedding,
+    provider: "gemini",
+    model: getGeminiEmbeddingModel(),
+    dimensions: embedding.length,
+  };
 }
 
-export const EMBEDDING_CONFIG = {
-  model: EMBEDDING_MODEL,
-  dimensions: EMBEDDING_DIMENSIONS,
-} as const;
+/**
+ * Embeds one query once per provider present in the project. Retrieval then
+ * scores each chunk against a vector from its own embedding model.
+ */
+export async function embedQueryForProviders(
+  text: string,
+  providers: EmbeddingProvider[],
+): Promise<Partial<Record<EmbeddingProvider, number[]>>> {
+  const uniqueProviders = [...new Set(providers)];
+
+  const entries = await Promise.all(
+    uniqueProviders.map(async (provider) => {
+      const result = await embedQuery(text, provider);
+      return [provider, result.embedding] as const;
+    }),
+  );
+
+  return Object.fromEntries(entries) as Partial<
+    Record<EmbeddingProvider, number[]>
+  >;
+}
+
+export function summarizeEmbeddingProviders(
+  embedded: EmbeddedText[],
+): SourceEmbeddingProvider | null {
+  if (embedded.length === 0) return null;
+
+  const providers = new Set(embedded.map((item) => item.provider));
+  if (providers.size === 1) {
+    return [...providers][0] ?? null;
+  }
+
+  return "mixed";
+}

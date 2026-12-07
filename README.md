@@ -9,8 +9,8 @@ proposes an outline, cites its sources, and never generates a slide until the te
 the plan.
 
 > **Status:** Phase 2 complete and awaiting approval. Google sign-in, project management, real
-> source ingestion (PDF, DOCX, PPTX, YouTube, article), Gemini embeddings, and Firestore chunk
-> persistence all work end to end. Specs live in [`Plan.md`](./Plan.md) and
+> source ingestion (PDF, DOCX, PPTX, YouTube, article), batched Gemini embeddings with an NVIDIA NIM
+> fallback, and Firestore chunk persistence all work end to end. Specs live in [`Plan.md`](./Plan.md) and
 > [`Prompt.md`](./Prompt.md).
 
 ---
@@ -57,9 +57,10 @@ content came from.
 | Notebook link | Gemini Notebook API behind a feature flag, with a clear export/upload fallback |
 
 Uploaded files are parsed in memory on the server; the original binary is not retained. Extracted
-chunks and their Gemini embeddings are stored under the project. Per-source status (`queued` /
-`processing` / `ready` / `failed`) is visible in the UI. Sources can be added, removed, and
-re-processed when their original URL is recoverable; file sources must be re-uploaded.
+chunks and their embeddings are stored under the project. Per-source status (`queued` /
+`processing` / `ready` / `failed`) is visible in the UI, and active ingestion shows real
+`chunksCompleted / totalChunks` progress plus an estimated time remaining. Sources can be added,
+removed, and re-processed when their original URL is recoverable; file sources must be re-uploaded.
 
 ### Outline approval
 
@@ -105,7 +106,7 @@ stored. No Google Images scraping.
 | Database | Firestore (projects, sources, chunks, and embeddings) |
 | Storage | None in Phase 2 — uploads are parsed on the server and only extracted chunks are stored |
 | Generation | Gemini API, structured JSON output, behind a swappable provider interface |
-| Embeddings | Gemini `gemini-embedding-001`, 768 dimensions |
+| Embeddings | Gemini `gemini-embedding-001` (768 dimensions) in batches of up to 100 texts / ~20k tokens, with NVIDIA NIM fallback after Gemini quota retries |
 | Export | PptxGenJS |
 | Diagrams | Mermaid → SVG |
 | Hosting | Vercel (Hobby/free tier) |
@@ -230,6 +231,8 @@ AGENTS.md                 instructions for AI coding agents
 - Node.js 22 (see `.nvmrc`; Next.js requires 20.9+)
 - A Firebase project with Auth (Google provider) and Firestore enabled
 - A Gemini API key with access to `gemini-embedding-001`
+- Optional: an NVIDIA API key so ingestion can fall back to NVIDIA NIM embeddings when Gemini
+  quota is exhausted
 - Firebase CLI (for emulators and rules deploys) and a Vercel account for hosting
 
 ### Setup
@@ -291,8 +294,10 @@ Emulator ports are configured in `firebase.json` (Auth 9099, Firestore 8080, Sto
 | `FIREBASE_ADMIN_PRIVATE_KEY` | server | Admin SDK service account (newline-escaped) |
 | `GEMINI_API_KEY` | server | Generation and embeddings |
 | `GEMINI_MODEL` | server | Primary generation model ID (defaults to `gemini-2.5-flash`) |
-| `NVIDIA_API_KEY` | server | Fallback generation via NVIDIA NIM |
+| `GEMINI_EMBEDDING_MODEL` | server | Embedding model ID (defaults to `gemini-embedding-001`) |
+| `NVIDIA_API_KEY` | server | Fallback generation and embedding via NVIDIA NIM |
 | `NVIDIA_MODEL` | server | NVIDIA fallback model ID (defaults to `nvidia/nemotron-3.5-bolt-e4b`) |
+| `NVIDIA_EMBEDDING_MODEL` | server | NVIDIA embedding model ID (defaults to `nvidia/nemotron-3.5-embed-1b`) |
 | `NVIDIA_BASE_URL` | server | Optional NVIDIA NIM base URL |
 | `WIKIMEDIA_USER_AGENT` | server | Wikimedia Commons requests (optional, Phase 5) |
 | `UNSPLASH_ACCESS_KEY` | server | Image search (optional) |
@@ -300,7 +305,11 @@ Emulator ports are configured in `firebase.json` (Auth 9099, Firestore 8080, Sto
 | `NOTEBOOK_API_ENABLED` | server | Feature flag for the Gemini Notebook adapter |
 
 Text generation tries Gemini first and falls back to NVIDIA NIM automatically when Gemini returns
-a missing-model, quota, or availability error. Embeddings always use `gemini-embedding-001`.
+a missing-model, quota, or availability error. Document chunks are embedded in batches of up to 100
+texts and roughly 20,000 estimated tokens (Gemini's per-request cap), with a one-second pause
+between batches and three quota retries (2s, 5s, 10s). If Gemini still returns `429`, the remaining
+batches use NVIDIA NIM and each chunk records its provider so query embedding uses the matching
+model.
 
 Never prefix a secret with `NEXT_PUBLIC_`. Only the `NEXT_PUBLIC_FIREBASE_*` values are safe in the
 browser.
@@ -312,8 +321,8 @@ browser.
 | Phase | Scope | Status |
 | --- | --- | --- |
 | 1 | Auth, projects, Firestore security rules | Complete |
-| 2 | Source ingestion (PDF/DOCX/PPTX, YouTube, article) + embeddings | Complete — awaiting approval |
-| 3 | Retrieval and clarifying-questions intake | Complete — awaiting approval |
+| 2 | Source ingestion (PDF/DOCX/PPTX, YouTube, article) + embeddings | Complete — approved |
+| 3 | Retrieval and clarifying-questions intake | Complete — approved |
 | 4 | Outline generation with approval screen | Planned |
 | 5 | Slide JSON generation, limits validator, diagrams, images | Planned |
 | 6 | Editor: live preview, per-slide regeneration, citations, autosave | Planned |

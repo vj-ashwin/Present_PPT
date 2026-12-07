@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
+import { LoadingState } from "@/components/ui/loading-state";
+import { Spinner } from "@/components/ui/spinner";
 import { useRequireAuth } from "@/components/ui/use-auth";
 import { ApiClientError, apiFetch } from "@/lib/api/client";
 import type { ProjectSummary } from "@/lib/projects/types";
@@ -98,9 +100,7 @@ export default function ProjectsPage() {
   if (authLoading || loading) {
     return (
       <main className="mx-auto flex min-h-[calc(100vh-4rem)] max-w-3xl items-center justify-center px-6">
-        <p className="text-sm text-slate-500" aria-live="polite">
-          Loading projects…
-        </p>
+        <LoadingState label="Loading projects…" />
       </main>
     );
   }
@@ -185,9 +185,16 @@ export default function ProjectsPage() {
                   type="button"
                   onClick={() => void handleDelete(project)}
                   disabled={deletingId !== null}
-                  className="text-sm font-medium text-red-700 underline underline-offset-4 hover:text-red-800 disabled:cursor-not-allowed disabled:text-slate-400"
+                  className="inline-flex items-center gap-2 text-sm font-medium text-red-700 underline underline-offset-4 hover:text-red-800 disabled:cursor-not-allowed disabled:text-slate-400"
                 >
-                  {deletingId === project.id ? "Deleting…" : "Delete"}
+                  {deletingId === project.id ? (
+                    <>
+                      <Spinner className="h-3.5 w-3.5" />
+                      Deleting…
+                    </>
+                  ) : (
+                    "Delete"
+                  )}
                 </button>
               </div>
             </li>

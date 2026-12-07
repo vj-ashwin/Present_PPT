@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
+import { LoadingState } from "@/components/ui/loading-state";
+import { Spinner } from "@/components/ui/spinner";
 import { useRequireAuth } from "@/components/ui/use-auth";
 import { ApiClientError, apiFetch } from "@/lib/api/client";
 import type { ProjectSummary } from "@/lib/projects/types";
@@ -68,9 +70,7 @@ export default function NewProjectPage() {
   if (authLoading || !user) {
     return (
       <main className="mx-auto flex min-h-[calc(100vh-4rem)] max-w-2xl items-center justify-center px-6">
-        <p className="text-sm text-slate-500" aria-live="polite">
-          Loading…
-        </p>
+        <LoadingState label="Loading…" />
       </main>
     );
   }
@@ -163,9 +163,16 @@ export default function NewProjectPage() {
         <button
           type="submit"
           disabled={submitting || !title.trim() || !subject.trim()}
-          className="rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
+          className="inline-flex items-center justify-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
         >
-          {submitting ? "Creating project…" : "Create project"}
+          {submitting ? (
+            <>
+              <Spinner />
+              Creating project…
+            </>
+          ) : (
+            "Create project"
+          )}
         </button>
       </form>
     </main>
