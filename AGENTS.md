@@ -21,10 +21,21 @@ Before writing any code, read:
 
 - The Next.js 16 / React 19 / Tailwind 4 environment is scaffolded and builds cleanly.
 - Firebase, Firebase Admin, Gemini, PptxGenJS, Mermaid, Zod, and Vitest are installed.
-- `firestore.rules` and `storage.rules` are deny-all placeholders.
-- Implementation starts at **Phase 1** (auth, projects, owner-scoped rules) and proceeds in order.
-- Stack: Next.js (App Router, TypeScript), Tailwind, Firebase Auth + Firestore + Storage,
-  Gemini (structured JSON + embeddings), PptxGenJS, Mermaid, deployed to Netlify.
+- Phase 1 is complete: Google sign-in, project CRUD, and owner-scoped Firestore rules.
+- Phase 2 (source ingestion + embeddings) is complete and awaiting approval.
+  - Source adapters: PDF (pdf-parse), DOCX (mammoth), PPTX (jszip+xml2js), YouTube (youtube-transcript), Article (jsdom/Readability)
+  - NormalizedChunk interface with page/timestamp/url locations and headingPath
+  - Adapter registry pattern with `getAdapters()` and `findAdapter()` routing
+  - Real server routes verify Firebase ID tokens and persist projects, sources, and chunks with the Admin SDK
+  - Source status UI: queued → processing → ready → failed with reprocess action where the original input is recoverable
+  - Project workspace UI: separate file, YouTube, and article forms; real loading, error, empty, and result states
+  - No mock data, fake progress, or simulated processing remains in the project/source flows
+  - Verification: `npm run build`, `npm run typecheck`, `npm run lint`, and `npm run test` all pass
+- `firestore.rules` allows owners to read/write their profile and project metadata; nested
+  sources/chunks are server-only. `storage.rules` is deny-all because Phase 2 parses uploads
+  directly on the server.
+- Stack: Next.js (App Router, TypeScript), Tailwind, Firebase Auth + Firestore,
+  Gemini (structured JSON + embeddings), PptxGenJS, Mermaid, Zod, Vitest, pdf-parse, mammoth, jszip, youtube-transcript, @mozilla/readability, jsdom, deployed to Vercel.
 
 ## 3. Operating rules (must follow)
 
@@ -182,6 +193,14 @@ Do not skip a gate because the next phase "depends on it".
 - Store image licenses and attribution with each asset; surface attribution in the deck.
 - Rate-limit and cap generation per project to protect cost.
 - Log errors with context, but never log document contents, tokens, or full API keys.
+
+## 9.5 Hosting & Storage Constraint (approved architectural decision)
+
+- The app deploys on Vercel (Hobby/free tier) and stays strictly on the Firebase Spark (no-billing) plan.
+- Firebase Cloud Functions require the paid Blaze plan — keep all long-running jobs on Netlify Functions / Vercel Functions (free tier) instead.
+- Phase 2 file uploads must use Vercel Blob (or direct server parsing into Firestore) instead of Firebase Cloud Storage.
+- Spark quotas: 1 GiB Firestore storage, 50k reads/day, 20k writes/day, 5 GB Cloud Storage — sufficient for a college project and demo decks.
+- Do not link a billing account to Firebase.
 
 ## 10. Commands
 

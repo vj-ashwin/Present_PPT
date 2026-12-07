@@ -8,14 +8,9 @@ const nextConfig: NextConfig = {
   experimental: {
     agentUpgrade: false,
   },
-  turbopack: {
-    rules: {
-      "*.css": {
-        loaders: ["@tailwindcss/turbopack"],
-        as: "*.css",
-      },
-    },
-  },
+  // pdf-parse loads a pdf.js worker beside its own module; bundling it into a
+  // Turbopack server chunk breaks that relative worker lookup.
+  serverExternalPackages: ["pdf-parse", "pdfjs-dist"],
 };
 
 export default nextConfig;

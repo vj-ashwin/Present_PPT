@@ -8,9 +8,10 @@ generators, Present_PPT is built around teacher control: the AI asks clarifying 
 proposes an outline, cites its sources, and never generates a slide until the teacher approves
 the plan.
 
-> **Status:** Phase 1 in progress. The Next.js + Firebase environment is scaffolded and builds
-> cleanly; authentication and project management are next. Specs live in
-> [`Plan.md`](./Plan.md) and [`Prompt.md`](./Prompt.md).
+> **Status:** Phase 2 complete and awaiting approval. Google sign-in, project management, real
+> source ingestion (PDF, DOCX, PPTX, YouTube, article), Gemini embeddings, and Firestore chunk
+> persistence all work end to end. Specs live in [`Plan.md`](./Plan.md) and
+> [`Prompt.md`](./Prompt.md).
 
 ---
 
@@ -50,13 +51,15 @@ content came from.
 
 | Source | Method |
 | --- | --- |
-| PDF / DOCX / PPTX | Structure-aware parsing (chapter → section), page numbers preserved |
+| PDF / DOCX / PPTX | Server-side parsing (`pdf-parse`, `mammoth`, `jszip` + `xml2js`), page numbers preserved |
 | YouTube URL | Captions with timestamps; "no transcript available" when absent — never a silent failure |
-| Article URL | Readability-style extraction, title and URL kept for citation |
+| Article URL | Server-side `jsdom` + Readability extraction, title and URL kept for citation |
 | Notebook link | Gemini Notebook API behind a feature flag, with a clear export/upload fallback |
 
-Per-source status (`queued` / `processing` / `ready` / `failed`) is visible in the UI. Sources can
-be added, removed, re-processed, and mixed within one project.
+Uploaded files are parsed in memory on the server; the original binary is not retained. Extracted
+chunks and their Gemini embeddings are stored under the project. Per-source status (`queued` /
+`processing` / `ready` / `failed`) is visible in the UI. Sources can be added, removed, and
+re-processed when their original URL is recoverable; file sources must be re-uploaded.
 
 ### Outline approval
 
@@ -99,14 +102,14 @@ stored. No Google Images scraping.
 | --- | --- |
 | Frontend | Next.js (App Router), TypeScript, Tailwind CSS |
 | Auth | Firebase Auth — Google sign-in only |
-| Database | Firestore, including vector search for retrieval |
-| Storage | Firebase Cloud Storage (uploads, private per user) |
+| Database | Firestore (projects, sources, chunks, and embeddings) |
+| Storage | None in Phase 2 — uploads are parsed on the server and only extracted chunks are stored |
 | Generation | Gemini API, structured JSON output, behind a swappable provider interface |
-| Embeddings | Gemini embeddings, same provider interface |
+| Embeddings | Gemini `gemini-embedding-001`, 768 dimensions |
 | Export | PptxGenJS |
 | Diagrams | Mermaid → SVG |
-| Hosting | Netlify |
-| Long jobs | Netlify background functions or Cloud Functions |
+| Hosting | Vercel (Hobby/free tier) |
+| Long jobs | Vercel/Netlify free-tier functions; Firebase stays on the Spark plan |
 
 Secrets live in environment variables only and are never sent to the client.
 
@@ -132,7 +135,7 @@ Secrets live in environment variables only and are never sent to the client.
         └────────────────────────┼────────────────────────┘
                                  │
                     ┌────────────▼─────────────┐
-                    │  Firestore + Storage      │
+                    │  Firestore                │
                     │  users/{uid}/projects/... │
                     └────────────┬─────────────┘
                                  │
@@ -178,6 +181,21 @@ export interface SourceAdapter {
 Chunking is structural (chapter → section → subsection), not fixed token windows, so citations
 stay meaningful.
 
+### Phase 2 API
+
+All routes require `Authorization: Bearer <Firebase ID token>` and derive the uid only from the
+verified token. Client code must use `lib/api/client.ts`, which attaches the token.
+
+| Route | Methods | Purpose |
+| --- | --- | --- |
+| `/api/projects` | `GET`, `POST` | List or create the signed-in user's projects |
+| `/api/projects/{projectId}` | `GET`, `DELETE` | Read one project or recursively delete it |
+| `/api/projects/{projectId}/sources` | `GET`, `POST`, `DELETE` | List sources; ingest a file/URL; delete a source and its chunks |
+
+`POST /api/projects/{projectId}/sources` accepts multipart form data with `type` (`pdf`, `docx`,
+`pptx`, `youtube`, or `article`) plus either `file` or `url`. It runs the adapter, generates
+embeddings, writes chunks, and returns the real `ready` or `failed` source record.
+
 ---
 
 ## Repository layout
@@ -194,8 +212,8 @@ lib/
   firebase/               client and admin SDK setup
 functions/                background/long-running jobs
 tests/                    Vitest unit tests
-firestore.rules           Firestore security rules (deny-all until Phase 1)
-storage.rules             Storage security rules (deny-all until Phase 2)
+firestore.rules           Owner-scoped profile/project rules; nested data is server-only
+storage.rules             Deny-all; Phase 2 does not upload files to Cloud Storage
 firebase.json             Emulator and rules configuration
 netlify.toml              Netlify build configuration
 Plan.md                   product and technical plan (source of truth)
@@ -210,9 +228,9 @@ AGENTS.md                 instructions for AI coding agents
 ### Prerequisites
 
 - Node.js 22 (see `.nvmrc`; Next.js requires 20.9+)
-- A Firebase project with Auth (Google provider), Firestore, and Storage enabled
-- A Gemini API key
-- Firebase CLI and Netlify CLI (for emulators, rules deploys, and hosting)
+- A Firebase project with Auth (Google provider) and Firestore enabled
+- A Gemini API key with access to `gemini-embedding-001`
+- Firebase CLI (for emulators and rules deploys) and a Vercel account for hosting
 
 ### Setup
 
@@ -232,9 +250,12 @@ Fill in `.env.local` from the Firebase console:
    `project_id`, `client_email`, and `private_key` into the `FIREBASE_ADMIN_*` variables. Keep the
    newlines escaped as `\n`.
 3. **Auth** — Authentication → Sign-in method → enable Google.
-4. **Firestore and Storage** — create the database and bucket in production mode.
+4. **Firestore** — create the database in production mode. A Storage bucket is optional because
+   Phase 2 parses uploads on the server instead of storing the original files.
 
-Rules currently deny all reads and writes. Phase 1 replaces them with owner-scoped rules.
+Deploy the rules with `npx firebase-tools deploy --only firestore:rules,storage` (or test them with
+the emulators). Owners can read/write their profile and project metadata; `sources` and `chunks`
+are only reachable through the token-verified API routes.
 
 ### Scripts
 
@@ -270,7 +291,7 @@ Emulator ports are configured in `firebase.json` (Auth 9099, Firestore 8080, Sto
 | `FIREBASE_ADMIN_PRIVATE_KEY` | server | Admin SDK service account (newline-escaped) |
 | `GEMINI_API_KEY` | server | Generation and embeddings |
 | `GEMINI_MODEL` | server | Generation model ID, overridable |
-| `GEMINI_EMBEDDING_MODEL` | server | Embedding model ID, overridable |
+| `WIKIMEDIA_USER_AGENT` | server | Wikimedia Commons requests (optional, Phase 5) |
 | `UNSPLASH_ACCESS_KEY` | server | Image search (optional) |
 | `PEXELS_API_KEY` | server | Image search (optional) |
 | `NOTEBOOK_API_ENABLED` | server | Feature flag for the Gemini Notebook adapter |
@@ -284,9 +305,9 @@ browser.
 
 | Phase | Scope | Status |
 | --- | --- | --- |
-| 1 | Auth, projects, Firestore security rules | Next |
-| 2 | Source ingestion (PDF/DOCX/PPTX, YouTube, article) + embeddings | Planned |
-| 3 | Retrieval and clarifying-questions intake | Planned |
+| 1 | Auth, projects, Firestore security rules | Complete |
+| 2 | Source ingestion (PDF/DOCX/PPTX, YouTube, article) + embeddings | Complete — awaiting approval |
+| 3 | Retrieval and clarifying-questions intake | Next |
 | 4 | Outline generation with approval screen | Planned |
 | 5 | Slide JSON generation, limits validator, diagrams, images | Planned |
 | 6 | Editor: live preview, per-slide regeneration, citations, autosave | Planned |
@@ -303,7 +324,7 @@ student-facing PDF handouts and flashcards.
 | Risk | Mitigation |
 | --- | --- |
 | Hallucination | Retrieval-only generation, per-slide citations, visible "not in sources" flag |
-| Book copyright | Private per-user storage; users upload their own copies; no public sharing by default |
+| Book copyright | Private per-user Firestore tree; users upload their own copies; no public sharing by default |
 | Equation / figure parsing quality | Test early on real textbooks; layout-aware parsing; OCR deferred but planned |
 | Cost per deck | Cap generation tokens per project; embedding is cheap, generation is metered |
 | Teacher trust | One wrong formula kills adoption — click a slide to see its source page |

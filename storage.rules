@@ -1,6 +1,8 @@
 rules_version = '2';
 
-// Deny by default. Phase 2 adds owner-scoped rules for uploaded source files.
+// Phase 2 parses uploads directly on the server and stores extracted chunks in
+// Firestore, so no client writes to Cloud Storage are allowed. Keep the bucket
+// closed until a later phase needs owner-scoped file storage.
 service firebase.storage {
   match /b/{bucket}/o {
     match /{allPaths=**} {

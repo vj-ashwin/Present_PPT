@@ -1,9 +1,26 @@
 rules_version = '2';
 
-// Deny by default. Phase 1 replaces this with owner-scoped rules under
-// users/{uid}/projects/{projectId} and its subcollections.
 service cloud.firestore {
   match /databases/{database}/documents {
+    function isOwner(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    // User profile document. Only the signed-in owner can read or write it.
+    match /users/{uid} {
+      allow read, write: if isOwner(uid);
+    }
+
+    // Project metadata. Only the owner can read or write it.
+    // Sources and chunks are nested below this document and are intentionally
+    // closed to clients: every write goes through a verified server route that
+    // checks ownership before using the Admin SDK.
+    match /users/{uid}/projects/{projectId} {
+      allow read, write: if isOwner(uid);
+    }
+
+    // Deny every path that is not explicitly allowed above, including all
+    // nested subcollections.
     match /{document=**} {
       allow read, write: if false;
     }

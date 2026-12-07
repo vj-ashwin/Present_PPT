@@ -1,0 +1,161 @@
+import { describe, it, expect } from "vitest";
+import JSZip from "jszip";
+import type { NormalizedChunk, SourceAdapter, SourceInput } from "@/lib/sources/types";
+import {
+  findAdapter,
+  getAdapters,
+  type AdapterRegistry,
+} from "@/lib/sources/registry";
+import { chunkPlainText } from "@/lib/sources/html-chunker";
+import { PptxAdapter } from "@/lib/sources/pptx.adapter";
+
+const registry: AdapterRegistry = getAdapters();
+
+describe("Source adapter contract", () => {
+  it("creates one adapter for each supported source type", () => {
+    expect(Object.keys(registry).sort()).toEqual([
+      "article",
+      "docx",
+      "pdf",
+      "pptx",
+      "youtube",
+    ]);
+  });
+
+  it.each<[SourceInput, string]>([
+    [{ type: "pdf", file: {} as File }, "PdfAdapter"],
+    [{ type: "docx", file: {} as File }, "DocxAdapter"],
+    [{ type: "pptx", file: {} as File }, "PptxAdapter"],
+    [{ type: "youtube", url: "https://www.youtube.com/watch?v=abcdefghijk" }, "YoutubeAdapter"],
+    [{ type: "article", url: "https://example.com/article" }, "ArticleAdapter"],
+  ])("routes %# to the matching adapter", (input, expectedName) => {
+    const adapter: SourceAdapter = findAdapter(registry, input);
+    expect(adapter.constructor.name).toBe(expectedName);
+  });
+
+  it("only claims the input type each adapter handles", () => {
+    expect(registry.pdf.canHandle({ type: "pdf", file: {} as File })).toBe(true);
+    expect(registry.pdf.canHandle({ type: "docx", file: {} as File })).toBe(false);
+    expect(
+      registry.youtube.canHandle({
+        type: "youtube",
+        url: "https://www.youtube.com/watch?v=abcdefghijk",
+      }),
+    ).toBe(true);
+    expect(
+      registry.article.canHandle({
+        type: "youtube",
+        url: "https://www.youtube.com/watch?v=abcdefghijk",
+      }),
+    ).toBe(false);
+  });
+});
+
+describe("NormalizedChunk locations", () => {
+  it("supports page, timestamp, and URL citations", () => {
+    const chunks: NormalizedChunk[] = [
+      {
+        text: "Page text",
+        sourceId: "pdf-1",
+        location: { kind: "page", page: 12 },
+        headingPath: ["Chapter 1"],
+      },
+      {
+        text: "Transcript text",
+        sourceId: "youtube-1",
+        location: { kind: "timestamp", seconds: 90 },
+        headingPath: [],
+      },
+      {
+        text: "Article text",
+        sourceId: "article-1",
+        location: { kind: "url", url: "https://example.com/article" },
+        headingPath: ["Introduction"],
+      },
+    ];
+
+    expect(chunks.map((chunk) => chunk.location.kind)).toEqual([
+      "page",
+      "timestamp",
+      "url",
+    ]);
+  });
+});
+
+describe("PptxAdapter", () => {
+  async function makePptx(slides: string[]): Promise<File> {
+    const zip = new JSZip();
+
+    slides.forEach((text, index) => {
+      zip.file(
+        `ppt/slides/slide${index + 1}.xml`,
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>${text}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld>
+</p:sld>`,
+      );
+    });
+
+    const buffer = await zip.generateAsync({ type: "nodebuffer" });
+    return new File([new Uint8Array(buffer)], "lecture.pptx", {
+      type: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    });
+  }
+
+  it("extracts readable text from each slide with page citations", async () => {
+    const file = await makePptx(["First slide text", "Second slide text"]);
+    const chunks = await new PptxAdapter().ingest({ type: "pptx", file });
+
+    expect(chunks.map((chunk) => chunk.text)).toEqual([
+      "First slide text",
+      "Second slide text",
+    ]);
+    expect(chunks.map((chunk) => chunk.location)).toEqual([
+      { kind: "page", page: 1 },
+      { kind: "page", page: 2 },
+    ]);
+  });
+
+  it("rejects a PPTX with no slide text", async () => {
+    const file = await makePptx(["   "]);
+    await expect(
+      new PptxAdapter().ingest({ type: "pptx", file }),
+    ).rejects.toThrow("No readable text was found in this PPTX file.");
+  });
+});
+
+describe("chunkPlainText", () => {
+  const location: NormalizedChunk["location"] = { kind: "page", page: 3 };
+
+  it("keeps the citation location and heading path on every chunk", () => {
+    const chunks = chunkPlainText(
+      "First paragraph.\n\nSecond paragraph.",
+      "source-1",
+      location,
+      ["Unit 1", "Introduction"],
+    );
+
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0].location).toEqual(location);
+    expect(chunks[0].headingPath).toEqual(["Unit 1", "Introduction"]);
+  });
+
+  it("splits text at paragraph boundaries when it exceeds the chunk limit", () => {
+    const paragraph = `${"word ".repeat(900)}end.`;
+    const chunks = chunkPlainText(
+      `${paragraph}\n\n${paragraph}`,
+      "source-1",
+      location,
+    );
+
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks) {
+      expect(chunk.text.length).toBeLessThanOrEqual(5000);
+      expect(chunk.sourceId).toBe("source-1");
+    }
+  });
+
+  it("returns no chunks for whitespace-only text", () => {
+    expect(chunkPlainText("   \n\n  ", "source-1", location)).toEqual([]);
+  });
+});

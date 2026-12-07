@@ -10,7 +10,8 @@ export default function Home() {
         Every slide cites its source.
       </p>
       <p className="mt-10 border-l-2 border-neutral-900 pl-4 text-sm text-neutral-500">
-        Phase 1 in progress: authentication and projects.
+        Phase 2 complete: PDF, DOCX, PPTX, YouTube, and article sources are parsed,
+        embedded, and stored under your projects.
       </p>
     </main>
   );

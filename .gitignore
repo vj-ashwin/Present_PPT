@@ -31,11 +31,18 @@ coverage/
 .env.test
 !.env.example
 
-# Firebase service account credentials
+# API key documentation files (never commit actual keys)
+apikeys.md
+api keys.md
+apikey.md
+
+# Firebase service account credentials (never commit)
 firebase-adminsdk-*.json
 serviceAccount*.json
 *service-account*.json
+*firebase-admin*.json
 .firebase/
+.firebaserc
 firebase-debug.log
 firestore-debug.log
 ui-debug.log
@@ -43,7 +50,7 @@ ui-debug.log
 # Netlify
 .netlify/
 
-# Vercel (not used, but common)
+# Vercel
 .vercel/
 
 # Logs
