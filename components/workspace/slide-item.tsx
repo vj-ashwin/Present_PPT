@@ -1,7 +1,6 @@
 "use client";
 
 import { type ChangeEvent } from "react";
-import { Spinner } from "@/components/ui/spinner";
 import { type SlideOutline, type LayoutType } from "@/lib/validation/outline-schema";
 
 interface SlideItemProps {

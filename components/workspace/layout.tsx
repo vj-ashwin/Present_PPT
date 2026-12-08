@@ -1,7 +1,6 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
-import { Spinner } from "@/components/ui/spinner";
 
 interface PaneState {
   leftCollapsed: boolean;

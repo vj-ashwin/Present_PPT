@@ -3,7 +3,6 @@
 import { useState, useEffect } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { LoadingState } from "@/components/ui/loading-state";
-import { Spinner } from "@/components/ui/spinner";
 import { useRequireAuth } from "@/components/ui/use-auth";
 import { apiFetch, ApiClientError } from "@/lib/api/client";
 import { OutlineSchema, type Outline } from "@/lib/validation/outline-schema";
@@ -15,10 +14,9 @@ import { StudioPane } from "./studio-pane";
 import {
   usePaneState,
   PaneToggle,
-  PaneHeader,
   PaneResizeHandle,
 } from "./layout";
-import type { ProjectSummary, SourceSummary } from "@/lib/projects/types";
+import type { ProjectSummary } from "@/lib/projects/types";
 
 type CenterTab = "intake" | "outline" | "slides";
 
@@ -40,6 +38,33 @@ interface HistoryEntry {
   generationModel?: string | null;
 }
 
+/**
+ * The API returns the outline data plus version metadata (`id`, `approved`,
+ * timestamps). Keep that metadata alongside the validated outline instead of
+ * casting the raw response, so a malformed payload fails visibly.
+ */
+function toOutlineWithMeta(raw: unknown): OutlineWithMeta | null {
+  const parsed = OutlineSchema.safeParse(raw);
+  if (!parsed.success) return null;
+
+  const record = (raw ?? {}) as Record<string, unknown>;
+
+  return {
+    ...parsed.data,
+    id: typeof record.id === "string" ? record.id : "",
+    approved: record.approved === true,
+    createdAt: typeof record.createdAt === "string" ? record.createdAt : "",
+    generationProvider:
+      typeof record.generationProvider === "string"
+        ? record.generationProvider
+        : null,
+    generationModel:
+      typeof record.generationModel === "string"
+        ? record.generationModel
+        : null,
+  };
+}
+
 export function WorkspacePage({ projectId }: { projectId: string }) {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -48,10 +73,12 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
   const [project, setProject] = useState<ProjectSummary | null>(null);
   const [outline, setOutline] = useState<OutlineWithMeta | null>(null);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
-  const [sources, setSources] = useState<SourceSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<CenterTab>("intake");
+  const [generating, setGenerating] = useState(false);
+  const [loadingVersion, setLoadingVersion] = useState<string | null>(null);
+  const [studioError, setStudioError] = useState<string | null>(null);
 
   const { leftCollapsed, rightCollapsed, hydrated, toggleLeft, toggleRight } =
     usePaneState();
@@ -98,9 +125,9 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
         setProject(projectBody.project);
 
         if (outlineBody.outline) {
-          const parsed = OutlineSchema.safeParse(outlineBody.outline);
-          if (parsed.success) {
-            setOutline(outlineBody.outline as OutlineWithMeta);
+          const parsed = toOutlineWithMeta(outlineBody.outline);
+          if (parsed) {
+            setOutline(parsed);
           }
         }
 
@@ -127,7 +154,18 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
     };
   }, [authLoading, projectId, router, user]);
 
+  const handleTabChange = (tab: CenterTab) => {
+    setActiveTab(tab);
+    const params = new URLSearchParams(searchParams);
+    params.set("tab", tab);
+    router.replace(`/projects/${projectId}?${params.toString()}`);
+  };
+
   const handleGenerateOutline = async () => {
+    if (generating) return;
+    setGenerating(true);
+    setStudioError(null);
+
     try {
       const response = await apiFetch(`/api/projects/${projectId}/outline`, {
         method: "POST",
@@ -135,26 +173,35 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
       });
 
       const data = (await response.json()) as { outline?: unknown; history?: unknown[] };
-      if (!data.outline) throw new Error("No outline returned.");
+      const parsed = toOutlineWithMeta(data.outline);
+      if (!parsed) throw new Error("Generated outline failed validation.");
 
-      const parsed = OutlineSchema.safeParse(data.outline);
-      if (!parsed.success) throw new Error("Generated outline failed validation.");
-
-      setOutline(data.outline as OutlineWithMeta);
+      setOutline(parsed);
 
       if (Array.isArray(data.history)) {
         setHistory(data.history as HistoryEntry[]);
       }
+
+      handleTabChange("outline");
     } catch (err) {
       if (err instanceof ApiClientError && err.status === 401) {
         router.replace("/signin");
         return;
       }
       console.error("Generate outline failed:", err);
+      setStudioError(
+        err instanceof Error ? err.message : "Failed to generate outline.",
+      );
+    } finally {
+      setGenerating(false);
     }
   };
 
   const handleRegenerateOutline = async () => {
+    if (generating) return;
+    setGenerating(true);
+    setStudioError(null);
+
     try {
       const response = await apiFetch(`/api/projects/${projectId}/outline`, {
         method: "PUT",
@@ -162,70 +209,74 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
       });
 
       const data = (await response.json()) as { outline?: unknown; history?: unknown[] };
-      if (!data.outline) throw new Error("No outline returned.");
+      const parsed = toOutlineWithMeta(data.outline);
+      if (!parsed) throw new Error("Regenerated outline failed validation.");
 
-      const parsed = OutlineSchema.safeParse(data.outline);
-      if (!parsed.success) throw new Error("Regenerated outline failed validation.");
-
-      setOutline(data.outline as OutlineWithMeta);
+      setOutline(parsed);
 
       if (Array.isArray(data.history)) {
         setHistory(data.history as HistoryEntry[]);
       }
+
+      handleTabChange("outline");
     } catch (err) {
       if (err instanceof ApiClientError && err.status === 401) {
         router.replace("/signin");
         return;
       }
       console.error("Regenerate outline failed:", err);
+      setStudioError(
+        err instanceof Error ? err.message : "Failed to regenerate outline.",
+      );
+    } finally {
+      setGenerating(false);
     }
   };
 
-  const handleLoadVersion = async (versionId: string) => {
+  const handleLoadVersion = async (outlineId: string) => {
+    if (loadingVersion) return;
+    setLoadingVersion(outlineId);
+    setStudioError(null);
+
     try {
       const response = await apiFetch(`/api/projects/${projectId}/outline`, {
         method: "PUT",
-        body: JSON.stringify({ action: "load-version", versionId }),
+        body: JSON.stringify({ action: "load-version", outlineId }),
       });
 
       const data = (await response.json()) as { outline?: unknown; history?: unknown[] };
-      if (!data.outline) throw new Error("No outline returned.");
+      const parsed = toOutlineWithMeta(data.outline);
+      if (!parsed) throw new Error("Loaded outline failed validation.");
 
-      const parsed = OutlineSchema.safeParse(data.outline);
-      if (!parsed.success) throw new Error("Loaded outline failed validation.");
-
-      setOutline(data.outline as OutlineWithMeta);
-
-      // Switch to outline tab after loading version
-      if (activeTab !== "outline") {
-        handleTabChange("outline");
-      }
+      setOutline(parsed);
 
       if (Array.isArray(data.history)) {
         setHistory(data.history as HistoryEntry[]);
+      }
+
+      // Show the loaded outline immediately, without a page refresh.
+      if (activeTab !== "outline") {
+        handleTabChange("outline");
       }
     } catch (err) {
       if (err instanceof ApiClientError && err.status === 401) {
         router.replace("/signin");
         return;
       }
-      console.error("Load version failed:", err);
+      console.error("Load outline version failed:", err);
+      setStudioError(
+        err instanceof Error ? err.message : "Failed to load outline version.",
+      );
+    } finally {
+      setLoadingVersion(null);
     }
   };
 
   const handleApprove = () => {
-    // The OutlineTab will call the API and update the outline state
-    // We just need to sync the approved state
+    // The OutlineTab calls the API and reports the approved outline back.
     if (outline) {
       setOutline({ ...outline, approved: true });
     }
-  };
-
-  const handleTabChange = (tab: CenterTab) => {
-    setActiveTab(tab);
-    const params = new URLSearchParams(searchParams);
-    params.set("tab", tab);
-    router.replace(`/projects/${projectId}?${params.toString()}`);
   };
 
   const outlineApproved = outline?.approved === true;
@@ -352,7 +403,6 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
             <SourcesPane
               projectId={projectId}
               project={project}
-              onSourcesChange={setSources}
             />
             <PaneResizeHandle
               onDrag={(delta) => {
@@ -414,51 +464,6 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
 
           {/* Tab panels - scrollable content */}
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-            {/* Tab bar for mobile */}
-            <div className="lg:hidden border-b border-slate-200 bg-white px-4 py-2">
-              <div className="flex gap-1 overflow-x-auto pb-2" role="tablist">
-                <button
-                  role="tab"
-                  aria-selected={activeTab === "intake"}
-                  onClick={() => handleTabChange("intake")}
-                  className={`shrink-0 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
-                    activeTab === "intake"
-                      ? "bg-blue-700 text-white"
-                      : "text-slate-700 hover:bg-slate-100"
-                  }`}
-                >
-                  1. Intake
-                </button>
-                <button
-                  role="tab"
-                  aria-selected={activeTab === "outline"}
-                  onClick={() => handleTabChange("outline")}
-                  className={`shrink-0 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
-                    activeTab === "outline"
-                      ? "bg-blue-700 text-white"
-                      : "text-slate-700 hover:bg-slate-100"
-                  }`}
-                >
-                  2. Outline
-                </button>
-                <button
-                  role="tab"
-                  aria-selected={activeTab === "slides"}
-                  onClick={() => handleTabChange("slides")}
-                  disabled={!outlineApproved}
-                  className={`shrink-0 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
-                    activeTab === "slides"
-                      ? "bg-blue-700 text-white"
-                      : !outlineApproved
-                      ? "text-slate-400 cursor-not-allowed"
-                      : "text-slate-700 hover:bg-slate-100"
-                  }`}
-                >
-                  3. Slides
-                </button>
-              </div>
-            </div>
-
             {/* Tab content - scrollable */}
             <div className="flex-1 min-h-0 overflow-y-auto">
               {activeTab === "intake" && (
@@ -471,9 +476,10 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
               {activeTab === "outline" && (
                 <OutlineTab
                   projectId={projectId}
-                  activeTab={activeTab}
+                  outline={outline}
                   onApprove={handleApprove}
                   onOutlineChange={setOutline}
+                  onHistoryChange={setHistory}
                 />
               )}
               {activeTab === "slides" && (
@@ -496,13 +502,14 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
               vertical
             />
             <StudioPane
-              projectId={projectId}
               outline={outline}
               onGenerateOutline={handleGenerateOutline}
               onRegenerateOutline={handleRegenerateOutline}
               onLoadVersion={handleLoadVersion}
-              generating={false}
-              loadingVersion={null}
+              generating={generating}
+              loadingVersion={loadingVersion}
+              error={studioError}
+              onDismissError={() => setStudioError(null)}
               history={history}
             />
           </aside>

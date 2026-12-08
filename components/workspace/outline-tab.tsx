@@ -1,10 +1,8 @@
 "use client";
 
-import { useEffect, useState, type FormEvent, type ChangeEvent } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { LoadingState } from "@/components/ui/loading-state";
 import { Spinner } from "@/components/ui/spinner";
-import { useRequireAuth } from "@/components/ui/use-auth";
 import { apiFetch, ApiClientError } from "@/lib/api/client";
 import { OutlineSchema, type Outline, type SlideOutline, type LayoutType } from "@/lib/validation/outline-schema";
 
@@ -15,13 +13,25 @@ interface OutlineWithMeta extends Outline {
   generationProvider?: string | null;
   generationModel?: string | null;
 }
+
+type HistoryEntry = {
+  id: string;
+  title: string;
+  slideCount: number;
+  approved: boolean;
+  createdAt: string;
+  generationProvider?: string | null;
+  generationModel?: string | null;
+};
+
 import { SlideItem } from "./slide-item";
 
 interface OutlineTabProps {
   projectId: string;
-  activeTab: string;
+  outline: OutlineWithMeta | null;
   onApprove?: () => void;
   onOutlineChange?: (outline: OutlineWithMeta | null) => void;
+  onHistoryChange?: (history: HistoryEntry[]) => void;
 }
 
 const LAYOUT_TYPES: LayoutType[] = [
@@ -62,25 +72,12 @@ function moveSlide(slides: SlideOutline[], fromIndex: number, toIndex: number): 
   return result.map((slide, index) => ({ ...slide, order: index }));
 }
 
-export const OutlineTab = ({ projectId, activeTab, onApprove, onOutlineChange }: OutlineTabProps) => {
+export const OutlineTab = ({ projectId, outline, onApprove, onOutlineChange, onHistoryChange }: OutlineTabProps) => {
   const router = useRouter();
-  const { user, loading: authLoading } = useRequireAuth();
 
-  const [outline, setOutline] = useState<OutlineWithMeta | null>(null);
-  const [history, setHistory] = useState<Array<{
-    id: string;
-    title: string;
-    slideCount: number;
-    approved: boolean;
-    createdAt: string;
-    generationProvider?: string | null;
-    generationModel?: string | null;
-  }>>([]);
-  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [approving, setApproving] = useState(false);
-  const [loadingVersion, setLoadingVersion] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
 
@@ -90,71 +87,11 @@ export const OutlineTab = ({ projectId, activeTab, onApprove, onOutlineChange }:
   const [editKeyPoints, setEditKeyPoints] = useState<string[]>([]);
   const [editLayout, setEditLayout] = useState<LayoutType>("Definition");
 
-  useEffect(() => {
-    if (authLoading || !user || !projectId) return;
-
-    let cancelled = false;
-
-    const loadOutline = async () => {
-      setLoading(true);
-      setError(null);
-
-      try {
-        const response = await apiFetch(`/api/projects/${projectId}/outline`);
-        const data = (await response.json()) as {
-          outline?: unknown;
-          history?: unknown[];
-        };
-
-        if (cancelled) return;
-
-        if (data.outline) {
-          const parsed = OutlineSchema.safeParse(data.outline);
-          if (parsed.success) {
-            // Merge parsed outline with metadata from API response
-            const outlineWithMeta = {
-              ...parsed.data,
-              id: (data.outline as Record<string, unknown>).id as string,
-              approved: (data.outline as Record<string, unknown>).approved as boolean,
-              createdAt: (data.outline as Record<string, unknown>).createdAt as string,
-              generationProvider: (data.outline as Record<string, unknown>).generationProvider as string | undefined,
-              generationModel: (data.outline as Record<string, unknown>).generationModel as string | undefined,
-            };
-            setOutline(outlineWithMeta);
-            onOutlineChange?.(outlineWithMeta);
-          }
-        }
-
-        if (Array.isArray(data.history)) {
-          setHistory(data.history as Array<{
-            id: string;
-            title: string;
-            slideCount: number;
-            approved: boolean;
-            createdAt: string;
-            generationProvider?: string | null;
-            generationModel?: string | null;
-          }>);
-        }
-      } catch (err) {
-        if (!cancelled) {
-          if (err instanceof ApiClientError && err.status === 401) {
-            router.replace("/signin");
-            return;
-          }
-          setError(err instanceof Error ? err.message : "Failed to load outline.");
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    };
-
-    loadOutline();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [authLoading, projectId, router, user, onOutlineChange]);
+  // The workspace owns the active outline so the History "Load" action can
+  // update this editor immediately. Edits are pushed back up with this helper.
+  const updateOutline = (next: OutlineWithMeta) => {
+    onOutlineChange?.(next);
+  };
 
   const handleGenerate = async () => {
     if (generating) return;
@@ -181,22 +118,10 @@ export const OutlineTab = ({ projectId, activeTab, onApprove, onOutlineChange }:
         generationProvider: (data.outline as Record<string, unknown>).generationProvider as string | undefined,
         generationModel: (data.outline as Record<string, unknown>).generationModel as string | undefined,
       };
-      setOutline(outlineWithMeta);
-      onOutlineChange?.(outlineWithMeta);
+      updateOutline(outlineWithMeta);
 
-      // Reload history
-      const histResponse = await apiFetch(`/api/projects/${projectId}/outline`);
-      const histData = (await histResponse.json()) as { history?: unknown[] };
-      if (Array.isArray(histData.history)) {
-        setHistory(histData.history as Array<{
-          id: string;
-          title: string;
-          slideCount: number;
-          approved: boolean;
-          createdAt: string;
-          generationProvider?: string | null;
-          generationModel?: string | null;
-        }>);
+      if (Array.isArray(data.history)) {
+        onHistoryChange?.(data.history as HistoryEntry[]);
       }
     } catch (err) {
       if (err instanceof ApiClientError && err.status === 401) {
@@ -234,21 +159,10 @@ export const OutlineTab = ({ projectId, activeTab, onApprove, onOutlineChange }:
         generationProvider: (data.outline as Record<string, unknown>).generationProvider as string | undefined,
         generationModel: (data.outline as Record<string, unknown>).generationModel as string | undefined,
       };
-      setOutline(outlineWithMeta);
-      onOutlineChange?.(outlineWithMeta);
+      updateOutline(outlineWithMeta);
 
-      const histResponse = await apiFetch(`/api/projects/${projectId}/outline`);
-      const histData = (await histResponse.json()) as { history?: unknown[] };
-      if (Array.isArray(histData.history)) {
-        setHistory(histData.history as Array<{
-          id: string;
-          title: string;
-          slideCount: number;
-          approved: boolean;
-          createdAt: string;
-          generationProvider?: string | null;
-          generationModel?: string | null;
-        }>);
+      if (Array.isArray(data.history)) {
+        onHistoryChange?.(data.history as HistoryEntry[]);
       }
     } catch (err) {
       if (err instanceof ApiClientError && err.status === 401) {
@@ -283,8 +197,7 @@ export const OutlineTab = ({ projectId, activeTab, onApprove, onOutlineChange }:
             generationProvider: (data.outline as Record<string, unknown>).generationProvider as string | undefined,
             generationModel: (data.outline as Record<string, unknown>).generationModel as string | undefined,
           };
-          setOutline(outlineWithMeta);
-          onOutlineChange?.(outlineWithMeta);
+          updateOutline(outlineWithMeta);
           onApprove?.();
         }
       }
@@ -322,8 +235,7 @@ export const OutlineTab = ({ projectId, activeTab, onApprove, onOutlineChange }:
             generationProvider: (data.outline as Record<string, unknown>).generationProvider as string | undefined,
             generationModel: (data.outline as Record<string, unknown>).generationModel as string | undefined,
           };
-          setOutline(outlineWithMeta);
-          onOutlineChange?.(outlineWithMeta);
+          updateOutline(outlineWithMeta);
         }
       }
     } catch (err) {
@@ -337,41 +249,6 @@ export const OutlineTab = ({ projectId, activeTab, onApprove, onOutlineChange }:
     }
   };
 
-  const handleLoadVersion = async (versionId: string) => {
-    setLoadingVersion(versionId);
-    try {
-      const response = await apiFetch(`/api/projects/${projectId}/outline`, {
-        method: "PUT",
-        body: JSON.stringify({ action: "load-version", versionId }),
-      });
-
-      const data = (await response.json()) as { outline?: unknown; message?: string };
-      if (data.outline) {
-        const parsed = OutlineSchema.safeParse(data.outline);
-        if (parsed.success) {
-          const outlineWithMeta = {
-            ...parsed.data,
-            id: (data.outline as Record<string, unknown>).id as string,
-            approved: (data.outline as Record<string, unknown>).approved as boolean,
-            createdAt: (data.outline as Record<string, unknown>).createdAt as string,
-            generationProvider: (data.outline as Record<string, unknown>).generationProvider as string | undefined,
-            generationModel: (data.outline as Record<string, unknown>).generationModel as string | undefined,
-          };
-          setOutline(outlineWithMeta);
-          onOutlineChange?.(outlineWithMeta);
-        }
-      }
-    } catch (err) {
-      if (err instanceof ApiClientError && err.status === 401) {
-        router.replace("/signin");
-        return;
-      }
-      setError(err instanceof Error ? err.message : "Failed to load version.");
-    } finally {
-      setLoadingVersion(null);
-    }
-  };
-
   const startEdit = (slide: SlideOutline) => {
     setEditingSlideId(slide.id);
     setEditTitle(slide.title);
@@ -381,7 +258,7 @@ export const OutlineTab = ({ projectId, activeTab, onApprove, onOutlineChange }:
 
   const saveEdit = () => {
     if (!editingSlideId || !outline) return;
-    setOutline({
+    updateOutline({
       ...outline,
       slides: outline.slides.map((slide) =>
         slide.id === editingSlideId
@@ -421,7 +298,7 @@ export const OutlineTab = ({ projectId, activeTab, onApprove, onOutlineChange }:
       sourceCitations: [],
       estimatedMinutes: 3,
     };
-    setOutline({
+    updateOutline({
       ...outline,
       slides: [...outline.slides, newSlide],
     });
@@ -430,7 +307,7 @@ export const OutlineTab = ({ projectId, activeTab, onApprove, onOutlineChange }:
   const deleteSlide = (slideId: string) => {
     if (!outline || outline.slides.length <= 1) return;
     if (!window.confirm("Delete this slide?")) return;
-    setOutline({
+    updateOutline({
       ...outline,
       slides: outline.slides
         .filter((s) => s.id !== slideId)
@@ -440,7 +317,7 @@ export const OutlineTab = ({ projectId, activeTab, onApprove, onOutlineChange }:
 
   const moveUp = (index: number) => {
     if (!outline || index === 0) return;
-    setOutline({
+    updateOutline({
       ...outline,
       slides: moveSlide(outline.slides, index, index - 1),
     });
@@ -448,19 +325,11 @@ export const OutlineTab = ({ projectId, activeTab, onApprove, onOutlineChange }:
 
   const moveDown = (index: number) => {
     if (!outline || index === outline.slides.length - 1) return;
-    setOutline({
+    updateOutline({
       ...outline,
       slides: moveSlide(outline.slides, index, index + 1),
     });
   };
-
-  if (authLoading || loading) {
-    return (
-      <div className="flex-1 flex items-center justify-center">
-        <LoadingState label="Loading outline…" />
-      </div>
-    );
-  }
 
   if (!outline) {
     return (

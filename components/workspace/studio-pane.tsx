@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 import { Spinner } from "@/components/ui/spinner";
-import { apiFetch, ApiClientError } from "@/lib/api/client";
 import type { Outline } from "@/lib/validation/outline-schema";
 
 interface OutlineWithMeta extends Outline {
@@ -14,13 +13,14 @@ interface OutlineWithMeta extends Outline {
 }
 
 interface StudioPaneProps {
-  projectId: string;
   outline: OutlineWithMeta | null;
   onGenerateOutline: () => void;
   onRegenerateOutline: () => void;
-  onLoadVersion: (versionId: string) => void;
+  onLoadVersion: (outlineId: string) => void;
   generating: boolean;
   loadingVersion: string | null;
+  error?: string | null;
+  onDismissError?: () => void;
   history: Array<{
     id: string;
     title: string;
@@ -33,26 +33,34 @@ interface StudioPaneProps {
 }
 
 export function StudioPane({
-  projectId,
   outline,
   onGenerateOutline,
   onRegenerateOutline,
   onLoadVersion,
   generating,
   loadingVersion,
+  error,
+  onDismissError,
   history,
 }: StudioPaneProps) {
-  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const handleExportPPTX = async () => {
-    setError("PPTX export will be available in Phase 7.");
+    setNotice("PPTX export will be available in Phase 7.");
     // TODO: Implement in Phase 7
   };
 
   const handleGenerateSlides = async () => {
-    setError("Slide generation will be available in Phase 6.");
+    setNotice("Slide generation will be available in Phase 6.");
     // TODO: Implement in Phase 6
   };
+
+  const dismissAlert = () => {
+    setNotice(null);
+    onDismissError?.();
+  };
+
+  const alertMessage = error ?? notice;
 
   return (
     <div className="flex flex-col h-full bg-white">
@@ -65,15 +73,15 @@ export function StudioPane({
         </h3>
       </div>
 
-      {error && (
+      {alertMessage && (
         <div
           role="alert"
           className="m-4 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
         >
-          {error}
+          {alertMessage}
           <button
             type="button"
-            onClick={() => setError(null)}
+            onClick={dismissAlert}
             className="mt-2 font-medium underline underline-offset-4 text-sm"
           >
             Dismiss
