@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-const LAYOUT_TYPES = [
+export const LAYOUT_TYPES = [
   "Title",
   "Definition",
   "ConceptDiagram",
@@ -74,6 +74,8 @@ export const SlideOutlineSchema = z.object({
   title: z.string().trim().min(1).max(200),
   layoutType: z.enum(LAYOUT_TYPES),
   keyPoints: z.array(z.string().trim().min(1).max(200)).max(5),
+  // Speaker notes carry explanations that do not fit the ~40-word slide face.
+  notes: z.string().trim().max(4000).optional(),
   suggestedVisual: z.string().trim().max(500).optional(),
   mermaidDiagram: MermaidDiagramSchema.optional(),
   image: WikimediaImageSchema.optional(),
@@ -153,6 +155,7 @@ export function repairOutline(raw: unknown): unknown {
           keyPoints: Array.isArray(s.keyPoints)
             ? s.keyPoints.filter((k) => typeof k === "string" && k.trim()).slice(0, 5)
             : [],
+          notes: typeof s.notes === "string" && s.notes.trim() ? s.notes.trim() : undefined,
           suggestedVisual: typeof s.suggestedVisual === "string" ? s.suggestedVisual : undefined,
           mermaidDiagram: s.mermaidDiagram && typeof s.mermaidDiagram === "object" ? s.mermaidDiagram : undefined,
           image: s.image && typeof s.image === "object" ? s.image : undefined,

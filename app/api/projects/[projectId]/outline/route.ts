@@ -340,6 +340,9 @@ export async function PUT(request: NextRequest, context: RouteContext) {
         }
 
         updatedOutline = {
+          // Keep document metadata (generation provider, model, and any other
+          // fields) while replacing the validated outline content.
+          ...active.data,
           ...parsed.data,
           id: active.id,
           approved: currentOutline.approved === true,

@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Spinner } from "@/components/ui/spinner";
 import { apiFetch, ApiClientError } from "@/lib/api/client";
 import { OutlineSchema, type Outline, type SlideOutline, type LayoutType } from "@/lib/validation/outline-schema";
+import { LAYOUT_TYPES, LAYOUT_LABELS } from "./layouts";
 
 interface OutlineWithMeta extends Outline {
   id: string;
@@ -34,28 +35,6 @@ interface OutlineTabProps {
   onOutlineChange?: (outline: OutlineWithMeta | null) => void;
   onHistoryChange?: (history: HistoryEntry[]) => void;
 }
-
-const LAYOUT_TYPES: LayoutType[] = [
-  "Title",
-  "Definition",
-  "ConceptDiagram",
-  "FormulaExample",
-  "ComparisonTable",
-  "Flowchart",
-  "Summary",
-  "ExamQA",
-];
-
-const LAYOUT_LABELS: Record<LayoutType, string> = {
-  Title: "Title",
-  Definition: "Definition",
-  ConceptDiagram: "Concept + Diagram",
-  FormulaExample: "Formula + Example",
-  ComparisonTable: "Comparison Table",
-  Flowchart: "Flowchart",
-  Summary: "Summary",
-  ExamQA: "Exam Q&A",
-};
 
 function formatCitation(citation: { sourceId: string; location: { kind: string; page?: number; seconds?: number; url?: string }; headingPath: string[] }): string {
   let loc = "";

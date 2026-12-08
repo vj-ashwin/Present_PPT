@@ -8,10 +8,12 @@ generators, Present_PPT is built around teacher control: the AI asks clarifying 
 proposes an outline, cites its sources, and never generates a slide until the teacher approves
 the plan.
 
-> **Status:** Phase 2 complete and awaiting approval. Google sign-in, project management, real
-> source ingestion (PDF, DOCX, PPTX, YouTube, article), batched Gemini embeddings with an NVIDIA NIM
-> fallback, and Firestore chunk persistence all work end to end. Specs live in [`Plan.md`](./Plan.md) and
-> [`Prompt.md`](./Prompt.md).
+> **Status:** Phase 6 implemented and awaiting approval. Google sign-in, project management, real
+> source ingestion (PDF, DOCX, PPTX, YouTube, article), retrieval-backed intake, outline approval,
+> licensed visuals, and the slide editor (live preview, per-slide regeneration, source passages,
+> autosave) work end to end. Generating a full deck from an approved outline is still an open item;
+> the editor currently operates on slide data already stored in the outline. Specs live in
+> [`Plan.md`](./Plan.md) and [`Prompt.md`](./Prompt.md).
 
 ---
 
@@ -324,9 +326,9 @@ browser.
 | 1 | Auth, projects, Firestore security rules | Complete |
 | 2 | Source ingestion (PDF/DOCX/PPTX, YouTube, article) + embeddings | Complete — approved |
 | 3 | Retrieval and clarifying-questions intake | Complete — approved |
-| 4 | Outline generation with approval screen | Planned |
-| 5 | Slide JSON generation, limits validator, diagrams, images | Planned |
-| 6 | Editor: live preview, per-slide regeneration, citations, autosave | Planned |
+| 4 | Outline generation with approval screen | Complete — approved |
+| 5 | Slide JSON generation, limits validator, diagrams, images | Complete — approved |
+| 6 | Editor: live preview, per-slide regeneration, citations, autosave | Implemented — awaiting approval |
 | 7 | Templates, institution branding, `.pptx` export | Planned |
 | 8 | Notebook-link adapter (feature-flagged, riskiest, deliberately last) | Planned |
 

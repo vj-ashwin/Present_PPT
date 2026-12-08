@@ -6,6 +6,7 @@ import { LoadingState } from "@/components/ui/loading-state";
 import { useRequireAuth } from "@/components/ui/use-auth";
 import { apiFetch, ApiClientError } from "@/lib/api/client";
 import { OutlineSchema, type Outline } from "@/lib/validation/outline-schema";
+import { SlideDeckSchema, type SlideDeck, type DeckWithMeta } from "@/lib/validation/slide-schema";
 import { SourcesPane } from "./sources-pane";
 import { IntakeTab } from "./intake-tab";
 import { OutlineTab } from "./outline-tab";
@@ -38,6 +39,15 @@ interface HistoryEntry {
   generationModel?: string | null;
 }
 
+interface DeckEntry {
+  versionId: string;
+  title: string;
+  slideCount: number;
+  createdAt: string;
+  generationProvider?: string | null;
+  generationModel?: string | null;
+}
+
 /**
  * The API returns the outline data plus version metadata (`id`, `approved`,
  * timestamps). Keep that metadata alongside the validated outline instead of
@@ -65,6 +75,28 @@ function toOutlineWithMeta(raw: unknown): OutlineWithMeta | null {
   };
 }
 
+function toDeckWithMeta(raw: unknown): DeckWithMeta | null {
+  const parsed = SlideDeckSchema.safeParse(raw);
+  if (!parsed.success) return null;
+
+  const record = (raw ?? {}) as Record<string, unknown>;
+
+  return {
+    ...parsed.data,
+    versionId: typeof record.versionId === "string" ? record.versionId : "",
+    createdAt: typeof record.createdAt === "string" ? record.createdAt : "",
+    generationProvider:
+      typeof record.generationProvider === "string"
+        ? record.generationProvider
+        : null,
+    generationModel:
+      typeof record.generationModel === "string"
+        ? record.generationModel
+        : null,
+    slideCount: Array.isArray(record.slides) ? record.slides.length : 0,
+  };
+}
+
 export function WorkspacePage({ projectId }: { projectId: string }) {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -73,11 +105,14 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
   const [project, setProject] = useState<ProjectSummary | null>(null);
   const [outline, setOutline] = useState<OutlineWithMeta | null>(null);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [deck, setDeck] = useState<DeckWithMeta | null>(null);
+  const [deckHistory, setDeckHistory] = useState<DeckEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<CenterTab>("intake");
   const [generating, setGenerating] = useState(false);
   const [loadingVersion, setLoadingVersion] = useState<string | null>(null);
+  const [loadingDeckVersion, setLoadingDeckVersion] = useState<string | null>(null);
   const [studioError, setStudioError] = useState<string | null>(null);
 
   const { leftCollapsed, rightCollapsed, hydrated, toggleLeft, toggleRight } =
@@ -92,7 +127,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
     }
   }, [searchParams]);
 
-  // Load project and outline data
+  // Load project, outline, and deck data
   useEffect(() => {
     if (authLoading || !user || !projectId) return;
 
@@ -103,9 +138,10 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
       setError(null);
 
       try {
-        const [projectResponse, outlineResponse] = await Promise.all([
+        const [projectResponse, outlineResponse, deckResponse] = await Promise.all([
           apiFetch(`/api/projects/${projectId}`),
           apiFetch(`/api/projects/${projectId}/outline`),
+          apiFetch(`/api/projects/${projectId}/slides`),
         ]);
 
         const projectBody = (await projectResponse.json()) as {
@@ -113,6 +149,10 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
         };
         const outlineBody = (await outlineResponse.json()) as {
           outline?: unknown;
+          history?: unknown[];
+        };
+        const deckBody = (await deckResponse.json()) as {
+          deck?: unknown;
           history?: unknown[];
         };
 
@@ -133,6 +173,37 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
 
         if (Array.isArray(outlineBody.history)) {
           setHistory(outlineBody.history as HistoryEntry[]);
+        }
+
+        if (deckBody.deck) {
+          const parsed = toDeckWithMeta(deckBody.deck);
+          if (parsed) {
+            setDeck(parsed);
+          }
+        }
+
+        if (Array.isArray(deckBody.history)) {
+          setDeckHistory(
+            deckBody.history
+              .map((d: unknown) => {
+                const record = (d ?? {}) as Record<string, unknown>;
+                return {
+                  versionId: typeof record.versionId === "string" ? record.versionId : "",
+                  title: typeof record.title === "string" ? record.title : "Untitled deck",
+                  slideCount: Array.isArray(record.slides) ? record.slides.length : 0,
+                  createdAt: typeof record.createdAt === "string" ? record.createdAt : "",
+                  generationProvider:
+                    typeof record.generationProvider === "string"
+                      ? record.generationProvider
+                      : null,
+                  generationModel:
+                    typeof record.generationModel === "string"
+                      ? record.generationModel
+                      : null,
+                };
+              })
+              .filter((d) => d.versionId),
+          );
         }
       } catch (err) {
         if (!cancelled) {
@@ -269,6 +340,87 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
       );
     } finally {
       setLoadingVersion(null);
+    }
+  };
+
+  const handleGenerateSlides = async () => {
+    if (generating) return;
+    setGenerating(true);
+    setStudioError(null);
+
+    try {
+      const response = await apiFetch(`/api/projects/${projectId}/slides`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+
+      const data = (await response.json()) as {
+        deck?: unknown;
+        history?: unknown[];
+        provider?: string;
+        model?: string;
+        passagesUsed?: number;
+      };
+
+      const parsed = toDeckWithMeta(data.deck);
+      if (!parsed) throw new Error("Generated deck failed validation.");
+
+      setDeck(parsed);
+
+      if (Array.isArray(data.history)) {
+        setDeckHistory(data.history as DeckEntry[]);
+      }
+
+      handleTabChange("slides");
+    } catch (err) {
+      if (err instanceof ApiClientError && err.status === 401) {
+        router.replace("/signin");
+        return;
+      }
+      console.error("Generate slides failed:", err);
+      setStudioError(
+        err instanceof Error ? err.message : "Failed to generate slides.",
+      );
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const handleLoadDeckVersion = async (versionId: string) => {
+    if (loadingDeckVersion) return;
+    setLoadingDeckVersion(versionId);
+    setStudioError(null);
+
+    try {
+      const response = await apiFetch(`/api/projects/${projectId}/slides`, {
+        method: "PUT",
+        body: JSON.stringify({ action: "load-version", versionId }),
+      });
+
+      const data = (await response.json()) as { deck?: unknown; history?: unknown[] };
+      const parsed = toDeckWithMeta(data.deck);
+      if (!parsed) throw new Error("Loaded deck failed validation.");
+
+      setDeck(parsed);
+
+      if (Array.isArray(data.history)) {
+        setDeckHistory(data.history as DeckEntry[]);
+      }
+
+      if (activeTab !== "slides") {
+        handleTabChange("slides");
+      }
+    } catch (err) {
+      if (err instanceof ApiClientError && err.status === 401) {
+        router.replace("/signin");
+        return;
+      }
+      console.error("Load deck version failed:", err);
+      setStudioError(
+        err instanceof Error ? err.message : "Failed to load deck version.",
+      );
+    } finally {
+      setLoadingDeckVersion(null);
     }
   };
 
@@ -485,9 +637,22 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
                   onHistoryChange={setHistory}
                 />
               )}
-              {activeTab === "slides" && (
-                <SlidesTab locked={!outlineApproved} />
-              )}
+              <div
+                className={
+                  activeTab === "slides" ? "h-full min-h-0" : "hidden"
+                }
+              >
+                <SlidesTab
+                  projectId={projectId}
+                  projectSubject={
+                    project?.subject?.trim() || project?.title?.trim() || ""
+                  }
+                  deck={deck}
+                  locked={!outlineApproved}
+                  active={activeTab === "slides"}
+                  onDeckChange={setDeck}
+                />
+              </div>
             </div>
           </div>
         </section>
@@ -506,11 +671,16 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
             />
             <StudioPane
               outline={outline}
+              deck={deck}
+              deckHistory={deckHistory}
               onGenerateOutline={handleGenerateOutline}
               onRegenerateOutline={handleRegenerateOutline}
-              onLoadVersion={handleLoadVersion}
+              onLoadOutlineVersion={handleLoadVersion}
+              onGenerateSlides={handleGenerateSlides}
+              onLoadDeckVersion={handleLoadDeckVersion}
               generating={generating}
               loadingVersion={loadingVersion}
+              loadingDeckVersion={loadingDeckVersion}
               error={studioError}
               onDismissError={() => setStudioError(null)}
               history={history}
