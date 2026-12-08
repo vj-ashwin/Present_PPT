@@ -10,9 +10,10 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
-      {/* Browser extensions (e.g. Grammarly) inject attributes onto <body>
-          before hydration; suppress only that element's attribute warning. */}
+    <html lang="en" suppressHydrationWarning>
+      {/* Browser extensions (e.g. Grammarly, crxlauncher) inject attributes
+          onto <html>/<body> before hydration; suppress only those elements'
+          attribute warnings. */}
       <body
         className="bg-white text-slate-900 antialiased"
         suppressHydrationWarning

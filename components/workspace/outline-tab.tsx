@@ -28,6 +28,7 @@ import { SlideItem } from "./slide-item";
 
 interface OutlineTabProps {
   projectId: string;
+  projectSubject?: string;
   outline: OutlineWithMeta | null;
   onApprove?: () => void;
   onOutlineChange?: (outline: OutlineWithMeta | null) => void;
@@ -72,7 +73,31 @@ function moveSlide(slides: SlideOutline[], fromIndex: number, toIndex: number): 
   return result.map((slide, index) => ({ ...slide, order: index }));
 }
 
-export const OutlineTab = ({ projectId, outline, onApprove, onOutlineChange, onHistoryChange }: OutlineTabProps) => {
+/**
+ * Signature of the fields that "Save Edits" persists. Visuals are excluded
+ * because attaching/removing a diagram or image saves immediately through the
+ * visuals endpoint and must not mark the outline dirty.
+ */
+function outlineEditSignature(outline: OutlineWithMeta | null): string {
+  if (!outline) return "";
+
+  return JSON.stringify({
+    title: outline.title,
+    learningObjectives: outline.learningObjectives,
+    slides: outline.slides.map((slide) => ({
+      id: slide.id,
+      order: slide.order,
+      title: slide.title,
+      layoutType: slide.layoutType,
+      keyPoints: slide.keyPoints,
+      suggestedVisual: slide.suggestedVisual ?? null,
+      sourceCitations: slide.sourceCitations,
+      estimatedMinutes: slide.estimatedMinutes,
+    })),
+  });
+}
+
+export const OutlineTab = ({ projectId, projectSubject, outline, onApprove, onOutlineChange, onHistoryChange }: OutlineTabProps) => {
   const router = useRouter();
 
   const [saving, setSaving] = useState(false);
@@ -80,6 +105,33 @@ export const OutlineTab = ({ projectId, outline, onApprove, onOutlineChange, onH
   const [approving, setApproving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+
+  // Dirty tracking compares the editable outline fields against the last
+  // snapshot that was generated, loaded, approved, or explicitly saved.
+  // The snapshot carries the outline id so loading a history version resets
+  // cleanliness without an effect.
+  const [savedSnapshot, setSavedSnapshot] = useState(() => ({
+    id: outline?.id ?? null,
+    signature: outlineEditSignature(outline),
+  }));
+  const [showSavedBadge, setShowSavedBadge] = useState(false);
+
+  const currentOutlineId = outline?.id ?? null;
+  const currentSignature = outlineEditSignature(outline);
+  const savedSignature =
+    savedSnapshot.id === currentOutlineId
+      ? savedSnapshot.signature
+      : currentSignature;
+  const isDirty = outline !== null && currentSignature !== savedSignature;
+  const showSaved =
+    showSavedBadge && savedSnapshot.id === currentOutlineId && !isDirty;
+
+  const markSaved = (next: OutlineWithMeta | null) => {
+    setSavedSnapshot({
+      id: next?.id ?? null,
+      signature: outlineEditSignature(next),
+    });
+  };
 
   // Editing state
   const [editingSlideId, setEditingSlideId] = useState<string | null>(null);
@@ -91,6 +143,14 @@ export const OutlineTab = ({ projectId, outline, onApprove, onOutlineChange, onH
   // update this editor immediately. Edits are pushed back up with this helper.
   const updateOutline = (next: OutlineWithMeta) => {
     onOutlineChange?.(next);
+  };
+
+  const updateSlide = (slide: SlideOutline) => {
+    if (!outline) return;
+    updateOutline({
+      ...outline,
+      slides: outline.slides.map((s) => (s.id === slide.id ? slide : s)),
+    });
   };
 
   const handleGenerate = async () => {
@@ -119,6 +179,8 @@ export const OutlineTab = ({ projectId, outline, onApprove, onOutlineChange, onH
         generationModel: (data.outline as Record<string, unknown>).generationModel as string | undefined,
       };
       updateOutline(outlineWithMeta);
+      markSaved(outlineWithMeta);
+      setShowSavedBadge(false);
 
       if (Array.isArray(data.history)) {
         onHistoryChange?.(data.history as HistoryEntry[]);
@@ -160,6 +222,8 @@ export const OutlineTab = ({ projectId, outline, onApprove, onOutlineChange, onH
         generationModel: (data.outline as Record<string, unknown>).generationModel as string | undefined,
       };
       updateOutline(outlineWithMeta);
+      markSaved(outlineWithMeta);
+      setShowSavedBadge(false);
 
       if (Array.isArray(data.history)) {
         onHistoryChange?.(data.history as HistoryEntry[]);
@@ -198,6 +262,8 @@ export const OutlineTab = ({ projectId, outline, onApprove, onOutlineChange, onH
             generationModel: (data.outline as Record<string, unknown>).generationModel as string | undefined,
           };
           updateOutline(outlineWithMeta);
+          markSaved(outlineWithMeta);
+          setShowSavedBadge(false);
           onApprove?.();
         }
       }
@@ -224,20 +290,26 @@ export const OutlineTab = ({ projectId, outline, onApprove, onOutlineChange, onH
       });
 
       const data = (await response.json()) as { outline?: unknown; message?: string };
-      if (data.outline) {
-        const parsed = OutlineSchema.safeParse(data.outline);
-        if (parsed.success) {
-          const outlineWithMeta = {
-            ...parsed.data,
-            id: (data.outline as Record<string, unknown>).id as string,
-            approved: (data.outline as Record<string, unknown>).approved as boolean,
-            createdAt: (data.outline as Record<string, unknown>).createdAt as string,
-            generationProvider: (data.outline as Record<string, unknown>).generationProvider as string | undefined,
-            generationModel: (data.outline as Record<string, unknown>).generationModel as string | undefined,
-          };
-          updateOutline(outlineWithMeta);
-        }
+      if (!data.outline) {
+        throw new Error("The server did not return the saved outline.");
       }
+
+      const parsed = OutlineSchema.safeParse(data.outline);
+      if (!parsed.success) {
+        throw new Error("The saved outline response was invalid.");
+      }
+
+      const outlineWithMeta = {
+        ...parsed.data,
+        id: (data.outline as Record<string, unknown>).id as string,
+        approved: (data.outline as Record<string, unknown>).approved as boolean,
+        createdAt: (data.outline as Record<string, unknown>).createdAt as string,
+        generationProvider: (data.outline as Record<string, unknown>).generationProvider as string | undefined,
+        generationModel: (data.outline as Record<string, unknown>).generationModel as string | undefined,
+      };
+      updateOutline(outlineWithMeta);
+      markSaved(outlineWithMeta);
+      setShowSavedBadge(true);
     } catch (err) {
       if (err instanceof ApiClientError && err.status === 401) {
         router.replace("/signin");
@@ -422,7 +494,6 @@ export const OutlineTab = ({ projectId, outline, onApprove, onOutlineChange, onH
               slide={slide}
               index={index}
               isEditing={editingSlideId === slide.id}
-              editingSlideId={editingSlideId}
               editTitle={editTitle}
               editKeyPoints={editKeyPoints}
               editLayout={editLayout}
@@ -443,6 +514,9 @@ export const OutlineTab = ({ projectId, outline, onApprove, onOutlineChange, onH
               canMoveDown={index < outline.slides.length - 1}
               canDelete={outline.slides.length > 1}
               formatCitation={formatCitation}
+              projectId={projectId}
+              projectSubject={projectSubject}
+              onSlideUpdate={updateSlide}
             />
           ))}
         </div>
@@ -467,10 +541,22 @@ export const OutlineTab = ({ projectId, outline, onApprove, onOutlineChange, onH
             {saveError}
           </div>
         )}
-        <div className="mx-4 flex justify-end pt-2">
+        <div className="mx-4 flex items-center justify-end gap-2 pt-2">
+          {showSaved && (
+            <span
+              role="status"
+              className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-2.5 py-1.5 text-sm font-medium text-emerald-800"
+            >
+              <svg className="h-3.5 w-3.5" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true">
+                <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
+              </svg>
+              Saved
+            </span>
+          )}
           <button
             onClick={handleSaveEdits}
-            disabled={saving}
+            disabled={!isDirty || saving}
+            title={!isDirty ? "No unsaved changes" : undefined}
             className="inline-flex items-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
           >
             {saving ? <Spinner /> : "Save Edits"}

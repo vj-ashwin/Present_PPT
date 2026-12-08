@@ -21,6 +21,53 @@ const CitationSchema = z.object({
   headingPath: z.array(z.string().trim().min(1)).default([]),
 });
 
+const MermaidDiagramSchema = z.object({
+  type: z.enum([
+    "flowchart",
+    "sequenceDiagram",
+    "classDiagram",
+    "stateDiagram-v2",
+    "mindmap",
+    "timeline",
+    "pie",
+    "quadrantChart",
+    "erDiagram",
+    "journey",
+    "gitGraph",
+    "C4Context",
+    "C4Container",
+    "C4Component",
+    "C4Deployment",
+  ]),
+  code: z.string().trim().min(1),
+  caption: z.string().trim().max(200).optional(),
+});
+
+const IMAGE_SOURCES = [
+  "wikimedia",
+  "wikipedia",
+  "pexels",
+  "pixabay",
+  "external",
+] as const;
+
+export const WikimediaImageSchema = z.object({
+  title: z.string().trim().min(1),
+  url: z.string().url(),
+  thumbnailUrl: z.string().url(),
+  // Dimensions are optional: pasted external URLs and provider payloads do not
+  // always expose intrinsic size before the browser loads the image.
+  width: z.number().int().positive().optional(),
+  height: z.number().int().positive().optional(),
+  license: z.string().trim().min(1),
+  licenseUrl: z.string().url().optional(),
+  attribution: z.string().trim().min(1),
+  author: z.string().trim().optional(),
+  description: z.string().trim().optional(),
+  pageId: z.number().int().optional(),
+  source: z.enum(IMAGE_SOURCES).optional(),
+});
+
 export const SlideOutlineSchema = z.object({
   id: z.string().trim().min(1),
   order: z.number().int().nonnegative(),
@@ -28,6 +75,8 @@ export const SlideOutlineSchema = z.object({
   layoutType: z.enum(LAYOUT_TYPES),
   keyPoints: z.array(z.string().trim().min(1).max(200)).max(5),
   suggestedVisual: z.string().trim().max(500).optional(),
+  mermaidDiagram: MermaidDiagramSchema.optional(),
+  image: WikimediaImageSchema.optional(),
   sourceCitations: z.array(CitationSchema).max(6).default([]),
   estimatedMinutes: z.number().int().positive().max(30).default(3),
 });
@@ -42,6 +91,9 @@ export type SlideOutline = z.infer<typeof SlideOutlineSchema>;
 export type Outline = z.infer<typeof OutlineSchema>;
 export type LayoutType = (typeof LAYOUT_TYPES)[number];
 export type Citation = z.infer<typeof CitationSchema>;
+export type MermaidDiagram = z.infer<typeof MermaidDiagramSchema>;
+export type WikimediaImage = z.infer<typeof WikimediaImageSchema>;
+export type ImageSource = (typeof IMAGE_SOURCES)[number];
 
 /**
  * Validates and repairs a raw outline object from the LLM.
@@ -102,6 +154,8 @@ export function repairOutline(raw: unknown): unknown {
             ? s.keyPoints.filter((k) => typeof k === "string" && k.trim()).slice(0, 5)
             : [],
           suggestedVisual: typeof s.suggestedVisual === "string" ? s.suggestedVisual : undefined,
+          mermaidDiagram: s.mermaidDiagram && typeof s.mermaidDiagram === "object" ? s.mermaidDiagram : undefined,
+          image: s.image && typeof s.image === "object" ? s.image : undefined,
           sourceCitations: Array.isArray(s.sourceCitations)
             ? s.sourceCitations
                 .filter((c) => c && typeof c === "object")

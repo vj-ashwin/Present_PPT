@@ -301,7 +301,8 @@ Emulator ports are configured in `firebase.json` (Auth 9099, Firestore 8080, Sto
 | `NVIDIA_BASE_URL` | server | Optional NVIDIA NIM base URL |
 | `WIKIMEDIA_USER_AGENT` | server | Wikimedia Commons requests (optional, Phase 5) |
 | `UNSPLASH_ACCESS_KEY` | server | Image search (optional) |
-| `PEXELS_API_KEY` | server | Image search (optional) |
+| `PEXELS_API_KEY` | server | Stock photo search via Pexels (optional) |
+| `PIXABAY_API_KEY` | server | Stock photo search via Pixabay (optional) |
 | `NOTEBOOK_API_ENABLED` | server | Feature flag for the Gemini Notebook adapter |
 
 Text generation tries Gemini first and falls back to NVIDIA NIM automatically when Gemini returns

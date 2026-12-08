@@ -109,9 +109,26 @@ export function useAuth(): UseAuthResult {
       await credential.user.getIdToken();
       router.replace("/dashboard");
     } catch (authError) {
+      const code =
+        authError && typeof authError === "object" && "code" in authError
+          ? String((authError as { code?: unknown }).code)
+          : "";
+
+      // A double-clicked button or a superseded popup is not a failure.
+      if (code === "auth/cancelled-popup-request") {
+        return;
+      }
+
       const message =
         authError instanceof Error ? authError.message : "Google sign-in failed.";
       setError(message);
+
+      // Closing the popup is a normal user action; show the message instead
+      // of creating an unhandled promise rejection.
+      if (code === "auth/popup-closed-by-user" || code === "auth/popup-blocked") {
+        return;
+      }
+
       throw authError;
     }
   }, [router]);

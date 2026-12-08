@@ -3,3 +3,13 @@
 :root {
   color-scheme: light;
 }
+
+/* Mermaid emits fixed width/height attributes; force a responsive block so
+   diagrams are always visible inside the slide card. */
+.mermaid-output svg {
+  display: block !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  height: auto !important;
+  min-height: 180px;
+}

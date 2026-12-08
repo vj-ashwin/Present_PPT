@@ -476,6 +476,9 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
               {activeTab === "outline" && (
                 <OutlineTab
                   projectId={projectId}
+                  projectSubject={
+                    project?.subject?.trim() || project?.title?.trim() || ""
+                  }
                   outline={outline}
                   onApprove={handleApprove}
                   onOutlineChange={setOutline}

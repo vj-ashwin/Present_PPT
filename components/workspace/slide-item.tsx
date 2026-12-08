@@ -1,13 +1,18 @@
 "use client";
 
-import { type ChangeEvent } from "react";
-import { type SlideOutline, type LayoutType } from "@/lib/validation/outline-schema";
+import { useState, type ChangeEvent } from "react";
+import { useRouter } from "next/navigation";
+import { Spinner } from "@/components/ui/spinner";
+import { apiFetch, ApiClientError } from "@/lib/api/client";
+import { type SlideOutline, type LayoutType, type WikimediaImage } from "@/lib/validation/outline-schema";
+import { buildImageSearchQuery } from "@/lib/visuals/wikimedia";
+import { MermaidRenderer } from "./mermaid-renderer";
+import { WikimediaImageDisplay, WikimediaImagePicker } from "./wikimedia-image-picker";
 
 interface SlideItemProps {
   slide: SlideOutline;
   index: number;
   isEditing: boolean;
-  editingSlideId: string | null;
   editTitle: string;
   editKeyPoints: string[];
   editLayout: LayoutType;
@@ -28,13 +33,25 @@ interface SlideItemProps {
   canMoveDown: boolean;
   canDelete: boolean;
   formatCitation: (citation: { sourceId: string; location: { kind: string; page?: number; seconds?: number; url?: string }; headingPath: string[] }) => string;
+  projectId: string;
+  projectSubject?: string;
+  onSlideUpdate: (slide: SlideOutline) => void;
+}
+
+interface VisualState {
+  showMermaidModal: boolean;
+  mermaidGenerating: boolean;
+  mermaidError: string | null;
+  showImagePicker: boolean;
+  imageError: string | null;
+  mermaidCode: string;
+  mermaidType: string;
 }
 
 export function SlideItem({
   slide,
   index,
   isEditing,
-  editingSlideId,
   editTitle,
   editKeyPoints,
   editLayout,
@@ -55,7 +72,301 @@ export function SlideItem({
   canMoveDown,
   canDelete,
   formatCitation,
+  projectId,
+  projectSubject,
+  onSlideUpdate,
 }: SlideItemProps) {
+  const router = useRouter();
+  const [visualState, setVisualState] = useState<VisualState>({
+    showMermaidModal: false,
+    mermaidGenerating: false,
+    mermaidError: null,
+    showImagePicker: false,
+    imageError: null,
+    mermaidCode: slide.mermaidDiagram?.code ?? "",
+    mermaidType: slide.mermaidDiagram?.type ?? "flowchart",
+  });
+
+  const hasVisual = slide.mermaidDiagram || slide.image;
+  const diagramLayouts = ["ConceptDiagram", "Flowchart", "ComparisonTable", "FormulaExample", "Summary", "ExamQA"];
+  const canHaveDiagram = diagramLayouts.includes(slide.layoutType);
+
+  const handleGenerateMermaid = async () => {
+    setVisualState((prev) => ({ ...prev, mermaidGenerating: true, mermaidError: null }));
+
+    try {
+      const response = await apiFetch(`/api/projects/${projectId}/visuals`, {
+        method: "POST",
+        body: JSON.stringify({ action: "generate-mermaid", slideId: slide.id }),
+      });
+
+      const data = (await response.json()) as { outline: { slides: SlideOutline[] } };
+      const updatedSlide = data.outline.slides.find((s) => s.id === slide.id);
+      if (updatedSlide && updatedSlide.mermaidDiagram) {
+        const { mermaidDiagram } = updatedSlide;
+        setVisualState((prev) => ({
+          ...prev,
+          mermaidCode: mermaidDiagram.code,
+          mermaidType: mermaidDiagram.type,
+        }));
+        onSlideUpdate(updatedSlide);
+      }
+    } catch (err) {
+      if (err instanceof ApiClientError && err.status === 401) {
+        router.replace("/signin");
+        return;
+      }
+      setVisualState((prev) => ({
+        ...prev,
+        mermaidError: err instanceof Error ? err.message : "Failed to generate diagram",
+      }));
+    } finally {
+      setVisualState((prev) => ({ ...prev, mermaidGenerating: false }));
+    }
+  };
+
+  const handleRemoveMermaid = async () => {
+    setVisualState((prev) => ({ ...prev, mermaidError: null }));
+    try {
+      await apiFetch(`/api/projects/${projectId}/visuals`, {
+        method: "POST",
+        body: JSON.stringify({ action: "remove-visual", slideId: slide.id, visualType: "mermaid" }),
+      });
+      onSlideUpdate({ ...slide, mermaidDiagram: undefined });
+      setVisualState((prev) => ({ ...prev, mermaidCode: "", showMermaidModal: false }));
+    } catch (err) {
+      if (err instanceof ApiClientError && err.status === 401) {
+        router.replace("/signin");
+        return;
+      }
+      setVisualState((prev) => ({
+        ...prev,
+        mermaidError: err instanceof Error ? err.message : "Failed to remove diagram",
+      }));
+    }
+  };
+
+  const handleImageSelect = async (image: WikimediaImage | null): Promise<boolean> => {
+    setVisualState((prev) => ({ ...prev, imageError: null }));
+
+    if (image === null) {
+      try {
+        await apiFetch(`/api/projects/${projectId}/visuals`, {
+          method: "POST",
+          body: JSON.stringify({ action: "remove-visual", slideId: slide.id, visualType: "image" }),
+        });
+        onSlideUpdate({ ...slide, image: undefined });
+        return true;
+      } catch (err) {
+        if (err instanceof ApiClientError && err.status === 401) {
+          router.replace("/signin");
+          return false;
+        }
+        setVisualState((prev) => ({
+          ...prev,
+          imageError: err instanceof Error ? err.message : "Failed to remove image",
+        }));
+        return false;
+      }
+    }
+
+    try {
+      const response = await apiFetch(`/api/projects/${projectId}/visuals`, {
+        method: "POST",
+        body: JSON.stringify({ action: "attach-image", slideId: slide.id, image }),
+      });
+
+      const data = (await response.json()) as { outline: { slides: SlideOutline[] } };
+      const updatedSlide = data.outline.slides.find((s) => s.id === slide.id);
+      if (updatedSlide) {
+        onSlideUpdate(updatedSlide);
+      }
+      return true;
+    } catch (err) {
+      if (err instanceof ApiClientError && err.status === 401) {
+        router.replace("/signin");
+        return false;
+      }
+      setVisualState((prev) => ({
+        ...prev,
+        imageError: err instanceof Error ? err.message : "Failed to attach image",
+      }));
+      return false;
+    }
+  };
+
+  const openMermaidModal = () => {
+    setVisualState((prev) => ({
+      ...prev,
+      showMermaidModal: true,
+      mermaidError: null,
+      mermaidCode: slide.mermaidDiagram?.code ?? prev.mermaidCode,
+      mermaidType: slide.mermaidDiagram?.type ?? prev.mermaidType,
+    }));
+  };
+
+  const closeMermaidModal = () => {
+    setVisualState((prev) => ({ ...prev, showMermaidModal: false, mermaidError: null }));
+  };
+
+  const openImagePicker = () => {
+    setVisualState((prev) => ({ ...prev, showImagePicker: true }));
+  };
+
+  const closeImagePicker = () => {
+    setVisualState((prev) => ({ ...prev, showImagePicker: false }));
+  };
+
+  // Render visual preview in read-only mode
+  const renderVisualPreview = () => {
+    if (!slide.mermaidDiagram && !slide.image) return null;
+
+    return (
+      <div className="mt-3 pt-3 border-t border-slate-100 space-y-3">
+        {slide.mermaidDiagram && (
+          <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
+            <div className="flex items-center justify-between px-3 py-2 border-b border-slate-100 bg-slate-50">
+              <span className="text-xs font-medium text-slate-600 uppercase tracking-wide">
+                Diagram ({slide.mermaidDiagram.type})
+              </span>
+              <div className="flex shrink-0 gap-1">
+                <button
+                  onClick={openMermaidModal}
+                  className="rounded-md border border-slate-300 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                >
+                  Edit
+                </button>
+                <button
+                  onClick={handleRemoveMermaid}
+                  className="rounded-md border border-red-300 px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50"
+                >
+                  Remove
+                </button>
+              </div>
+            </div>
+            <MermaidRenderer
+              code={slide.mermaidDiagram.code}
+              type={slide.mermaidDiagram.type}
+              caption={slide.mermaidDiagram.caption}
+            />
+          </div>
+        )}
+
+        {slide.image && (
+          <WikimediaImageDisplay
+            image={slide.image}
+            onChange={openImagePicker}
+            onRemove={() => void handleImageSelect(null)}
+          />
+        )}
+
+        {visualState.imageError && (
+          <p className="text-xs text-red-600">{visualState.imageError}</p>
+        )}
+      </div>
+    );
+  };
+
+  // Render visual controls in edit mode. Images are available on every slide;
+  // Mermaid remains limited to diagram-friendly layouts.
+  const renderVisualControls = () => {
+    return (
+      <div className="mt-3 pt-3 border-t border-slate-100 space-y-3">
+        <div className="text-xs font-medium text-slate-500 uppercase tracking-wide">Visuals</div>
+
+        {/* Mermaid Diagram Controls */}
+        {(canHaveDiagram || slide.mermaidDiagram) && (
+          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-medium text-slate-700">Mermaid Diagram</span>
+              {slide.mermaidDiagram && (
+                <button
+                  onClick={handleRemoveMermaid}
+                  className="text-xs text-red-600 hover:text-red-800 underline"
+                >
+                  Remove
+                </button>
+              )}
+            </div>
+
+            {slide.mermaidDiagram ? (
+              <div className="space-y-2">
+                <MermaidRenderer
+                  code={slide.mermaidDiagram.code}
+                  type={slide.mermaidDiagram.type}
+                  caption={slide.mermaidDiagram.caption}
+                />
+                <div className="flex gap-2">
+                  <button
+                    onClick={openMermaidModal}
+                    className="flex-1 rounded-md border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100"
+                  >
+                    Regenerate
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                onClick={handleGenerateMermaid}
+                disabled={visualState.mermaidGenerating}
+                className="w-full flex items-center justify-center gap-2 rounded-md border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed"
+              >
+                {visualState.mermaidGenerating ? (
+                  <>
+                    <Spinner className="h-4 w-4" />
+                    Generating diagram…
+                  </>
+                ) : (
+                  "Generate Diagram"
+                )}
+              </button>
+            )}
+
+            {visualState.mermaidError && (
+              <p className="text-xs text-red-600">{visualState.mermaidError}</p>
+            )}
+          </div>
+        )}
+
+        {/* Slide Image Controls */}
+        <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-sm font-medium text-slate-700">Slide Image</span>
+            {slide.image && (
+              <button
+                onClick={() => handleImageSelect(null)}
+                className="text-xs text-red-600 hover:text-red-800 underline"
+              >
+                Remove
+              </button>
+            )}
+          </div>
+
+          {slide.image ? (
+            <WikimediaImageDisplay
+              image={slide.image}
+              onChange={openImagePicker}
+              onRemove={() => void handleImageSelect(null)}
+            />
+          ) : (
+            <button
+              onClick={openImagePicker}
+              className="w-full flex items-center justify-center gap-2 rounded-md border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100"
+            >
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+              </svg>
+              Search, paste, or add a photo
+            </button>
+          )}
+          {visualState.imageError && (
+            <p className="text-xs text-red-600">{visualState.imageError}</p>
+          )}
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div
       key={slide.id}
@@ -107,6 +418,11 @@ export function SlideItem({
               <span className="text-xs text-slate-500">
                 ~{slide.estimatedMinutes} min
               </span>
+              {hasVisual && (
+                <span className="rounded bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-700">
+                  Has visual
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -201,6 +517,8 @@ export function SlideItem({
                 )}
               </div>
             </div>
+
+            {renderVisualControls()}
           </div>
         ) : (
           <div className="space-y-3">
@@ -218,6 +536,8 @@ export function SlideItem({
                 <span className="font-medium">Suggested visual:</span> {slide.suggestedVisual}
               </p>
             )}
+
+            {renderVisualPreview()}
 
             {slide.sourceCitations.length > 0 && (
               <div className="group">
@@ -237,6 +557,130 @@ export function SlideItem({
           </div>
         )}
       </div>
+
+      {/* Mermaid Modal */}
+      {visualState.showMermaidModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50" onClick={closeMermaidModal}>
+          <div
+            className="w-full max-w-3xl max-h-[80vh] rounded-lg bg-white shadow-xl overflow-hidden flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200">
+              <h3 className="font-semibold text-slate-900">Mermaid Diagram</h3>
+              <button onClick={closeMermaidModal} className="p-1 rounded hover:bg-slate-100" aria-label="Close">
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4 space-y-4">
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">Diagram Type</label>
+                <select
+                  value={visualState.mermaidType}
+                  onChange={(e) => setVisualState((prev) => ({ ...prev, mermaidType: e.target.value }))}
+                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
+                >
+                  <option value="flowchart">Flowchart</option>
+                  <option value="sequenceDiagram">Sequence Diagram</option>
+                  <option value="mindmap">Mindmap</option>
+                  <option value="stateDiagram-v2">State Diagram</option>
+                  <option value="timeline">Timeline</option>
+                  <option value="classDiagram">Class Diagram</option>
+                  <option value="erDiagram">ER Diagram</option>
+                  <option value="pie">Pie Chart</option>
+                  <option value="journey">User Journey</option>
+                  <option value="gitGraph">Git Graph</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">Mermaid Code</label>
+                <textarea
+                  value={visualState.mermaidCode}
+                  onChange={(e) => setVisualState((prev) => ({ ...prev, mermaidCode: e.target.value }))}
+                  className="w-full h-48 rounded-md border border-slate-300 px-3 py-2 text-sm font-mono text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
+                  placeholder="Enter Mermaid diagram code..."
+                  spellCheck={false}
+                />
+              </div>
+              <MermaidRenderer
+                code={visualState.mermaidCode}
+                type={visualState.mermaidType}
+              />
+              {visualState.mermaidError && (
+                <p className="text-sm text-red-600">{visualState.mermaidError}</p>
+              )}
+            </div>
+            <div className="flex justify-end gap-2 px-4 py-3 border-t border-slate-200">
+              <button onClick={closeMermaidModal} className="rounded-md border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">
+                Cancel
+              </button>
+              <button
+                onClick={async () => {
+                  try {
+                    const response = await apiFetch(`/api/projects/${projectId}/visuals`, {
+                      method: "POST",
+                      body: JSON.stringify({
+                        action: "generate-mermaid",
+                        slideId: slide.id,
+                        mermaidCode: visualState.mermaidCode,
+                        mermaidType: visualState.mermaidType,
+                      }),
+                    });
+                    const data = (await response.json()) as { outline: { slides: SlideOutline[] } };
+                    const updatedSlide = data.outline.slides.find((s) => s.id === slide.id);
+                    if (updatedSlide) {
+                      onSlideUpdate(updatedSlide);
+                    }
+                    closeMermaidModal();
+                  } catch (err) {
+                    if (err instanceof ApiClientError && err.status === 401) {
+                      router.replace("/signin");
+                      return;
+                    }
+                    setVisualState((prev) => ({
+                      ...prev,
+                      mermaidError: err instanceof Error ? err.message : "Failed to save diagram",
+                    }));
+                  }
+                }}
+                className="rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-800"
+              >
+                Save Diagram
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Wikimedia Image Picker Modal */}
+      {visualState.showImagePicker && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50" onClick={closeImagePicker}>
+          <div
+            className="w-full max-w-4xl max-h-[85vh] rounded-lg bg-white shadow-xl overflow-hidden flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <WikimediaImagePicker
+              projectId={projectId}
+              searchContext={{
+                title: slide.title,
+                keyPoints: slide.keyPoints,
+                suggestedVisual: slide.suggestedVisual,
+                subject: projectSubject,
+              }}
+              initialQuery={buildImageSearchQuery({
+                title: slide.title,
+                keyPoints: slide.keyPoints,
+                suggestedVisual: slide.suggestedVisual,
+                subject: projectSubject,
+              })}
+              onSelect={handleImageSelect}
+              onClose={closeImagePicker}
+              currentImage={slide.image ?? undefined}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }
