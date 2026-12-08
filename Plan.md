@@ -26,7 +26,17 @@ PptxGenJS for .pptx export, Mermaid for diagrams
 
 Long jobs (parsing, embedding) run as Netlify background functions or Cloud Functions, because normal serverless timeouts are too short.
 
+### NotebookLM-Style Unified Project Workspace (approved UI architecture)
 
+The project page at `/projects/[projectId]` is a single responsive 3-pane workspace:
+
+1. **Left Pane (Sources, collapsible):** Upload/add PDF, DOCX, PPTX, YouTube, and Article sources with real-time `chunksCompleted / totalChunks` and time-remaining progress. View status badges, delete/re-process sources without leaving the page.
+
+2. **Center Pane (Workspace Tabs — Intake | Outline | Slides):** Switch between Teacher Intake + Gap Questions, Outline Approval, and Slide Editor in place. Legacy `/projects/[projectId]/intake` redirects to `/projects/[projectId]?tab=intake` for backwards compatibility. The `Slides` tab remains locked until the outline is approved.
+
+3. **Right Pane (Studio & History, collapsible):** Generation triggers (Detect Gaps, Generate Outline, Generate Slides, Export PPTX) plus a versioned **History** feed of generated outlines and slide decks stored under `users/{uid}/projects/{projectId}/outlines` (and `decks` in later phases) so teachers can inspect or restore prior versions.
+
+Mobile uses a top-mounted pane switcher; desktop shows all three panes side-by-side with resizable splitters.
 
 Source adapters (all produce the same output: text chunks with metadata)
 

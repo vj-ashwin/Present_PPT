@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 import { LoadingState } from "@/components/ui/loading-state";
-import { ProjectSources } from "./project-sources";
+import { WorkspacePage } from "@/components/workspace/workspace-page";
 
 async function ProjectContent({
   params,
@@ -8,7 +8,7 @@ async function ProjectContent({
   params: Promise<{ projectId: string }>;
 }) {
   const { projectId } = await params;
-  return <ProjectSources projectId={projectId} />;
+  return <WorkspacePage projectId={projectId} />;
 }
 
 export default function ProjectPage({
@@ -19,7 +19,7 @@ export default function ProjectPage({
   return (
     <Suspense
       fallback={
-        <main className="mx-auto flex min-h-[calc(100vh-4rem)] max-w-4xl items-center justify-center px-6">
+        <main className="mx-auto flex min-h-[calc(100vh-4rem)] max-w-full items-center justify-center px-6">
           <LoadingState label="Loading project…" />
         </main>
       }

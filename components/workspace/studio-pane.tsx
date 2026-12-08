@@ -1,0 +1,265 @@
+"use client";
+
+import { useState } from "react";
+import { Spinner } from "@/components/ui/spinner";
+import { apiFetch, ApiClientError } from "@/lib/api/client";
+import type { Outline } from "@/lib/validation/outline-schema";
+
+interface OutlineWithMeta extends Outline {
+  id: string;
+  approved: boolean;
+  createdAt: string;
+  generationProvider?: string | null;
+  generationModel?: string | null;
+}
+
+interface StudioPaneProps {
+  projectId: string;
+  outline: OutlineWithMeta | null;
+  onGenerateOutline: () => void;
+  onRegenerateOutline: () => void;
+  onLoadVersion: (versionId: string) => void;
+  generating: boolean;
+  loadingVersion: string | null;
+  history: Array<{
+    id: string;
+    title: string;
+    slideCount: number;
+    approved: boolean;
+    createdAt: string;
+    generationProvider?: string | null;
+    generationModel?: string | null;
+  }>;
+}
+
+export function StudioPane({
+  projectId,
+  outline,
+  onGenerateOutline,
+  onRegenerateOutline,
+  onLoadVersion,
+  generating,
+  loadingVersion,
+  history,
+}: StudioPaneProps) {
+  const [error, setError] = useState<string | null>(null);
+
+  const handleExportPPTX = async () => {
+    setError("PPTX export will be available in Phase 7.");
+    // TODO: Implement in Phase 7
+  };
+
+  const handleGenerateSlides = async () => {
+    setError("Slide generation will be available in Phase 6.");
+    // TODO: Implement in Phase 6
+  };
+
+  return (
+    <div className="flex flex-col h-full bg-white">
+      <div className="px-4 py-3 border-b border-slate-200">
+        <h3 className="font-semibold text-slate-900 text-lg flex items-center gap-2">
+          <svg className="w-5 h-5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" />
+          </svg>
+          Studio &amp; History
+        </h3>
+      </div>
+
+      {error && (
+        <div
+          role="alert"
+          className="m-4 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+        >
+          {error}
+          <button
+            type="button"
+            onClick={() => setError(null)}
+            className="mt-2 font-medium underline underline-offset-4 text-sm"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      <div className="flex-1 overflow-y-auto p-4 space-y-5">
+        {/* Generation Actions */}
+        <section className="space-y-3">
+          <h4 className="text-sm font-semibold text-slate-900 uppercase tracking-[0.1em] text-slate-500">
+            Generation
+          </h4>
+
+          <button
+            onClick={onGenerateOutline}
+            disabled={generating || !!outline}
+            className={`w-full rounded-md px-4 py-3 text-sm font-medium transition-colors text-left ${
+              generating || !!outline
+                ? "bg-slate-100 text-slate-500 cursor-not-allowed"
+                : "bg-blue-700 text-white hover:bg-blue-800"
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <span>
+                {generating ? (
+                  <>
+                    <Spinner className="inline h-4 w-4 mr-2" />
+                    Generating outline…
+                  </>
+                ) : outline ? (
+                  "Outline generated"
+                ) : (
+                  "Generate Outline"
+                )}
+              </span>
+              <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
+              </svg>
+            </div>
+            <p className="mt-1 text-xs opacity-70">
+              {generating
+                ? "Creating outline from sources and intake…"
+                : outline
+                ? "An outline already exists. Use Regenerate to create a new version."
+                : "Creates a new outline from your sources and structured intake."}
+            </p>
+          </button>
+
+          {outline && (
+            <button
+              onClick={onRegenerateOutline}
+              disabled={generating}
+              className={`w-full rounded-md px-4 py-3 text-sm font-medium transition-colors text-left ${
+                generating
+                  ? "bg-slate-100 text-slate-500 cursor-not-allowed"
+                  : "border border-slate-300 text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <span>
+                  {generating ? (
+                    <>
+                      <Spinner className="inline h-4 w-4 mr-2" />
+                      Regenerating…
+                    </>
+                  ) : (
+                    "Regenerate Outline"
+                  )}
+                </span>
+                <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                </svg>
+              </div>
+              <p className="mt-1 text-xs opacity-70">
+                Creates a fresh outline version from the same sources and intake.
+              </p>
+            </button>
+          )}
+
+          <button
+            onClick={handleGenerateSlides}
+            disabled
+            className="w-full rounded-md bg-slate-100 text-slate-500 px-4 py-3 text-sm font-medium cursor-not-allowed"
+          >
+            <div className="flex items-center justify-between">
+              <span>Generate Slides</span>
+              <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 17l-4-4 4-4m6 0l4-4-4-4M17 17l4-4-4-4" />
+              </svg>
+            </div>
+            <p className="mt-1 text-xs text-slate-500">Available in Phase 6 (requires approved outline).</p>
+          </button>
+
+          <button
+            onClick={handleExportPPTX}
+            disabled
+            className="w-full rounded-md bg-slate-100 text-slate-500 px-4 py-3 text-sm font-medium cursor-not-allowed"
+          >
+            <div className="flex items-center justify-between">
+              <span>Export PPTX</span>
+              <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+              </svg>
+            </div>
+            <p className="mt-1 text-xs text-slate-500">Available in Phase 7.</p>
+          </button>
+        </section>
+
+        {/* History */}
+        <section className="pt-4 border-t border-slate-200 space-y-3">
+          <h4 className="text-sm font-semibold text-slate-900 uppercase tracking-[0.1em] text-slate-500">
+            History ({history.length})
+          </h4>
+
+          {history.length === 0 ? (
+            <p className="text-sm text-slate-500 text-center py-8">
+              No outline versions yet. Generate your first outline.
+            </p>
+          ) : (
+            <ul className="divide-y divide-slate-200 rounded-lg border border-slate-300">
+              {history.map((version) => (
+                <li
+                  key={version.id}
+                  className={`px-4 py-3 flex items-center justify-between gap-3 ${
+                    version.id === outline?.id ? "bg-blue-50" : ""
+                  }`}
+                >
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="font-medium text-slate-900 truncate">
+                        {version.title}
+                      </span>
+                      {version.approved && (
+                        <span className="shrink-0 rounded bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-800">
+                          Approved
+                        </span>
+                      )}
+                      <span className="shrink-0 rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
+                        {version.slideCount} slides
+                      </span>
+                    </div>
+                    <div className="mt-1 flex items-center gap-3 text-xs text-slate-500">
+                      <span>
+                        {new Date(version.createdAt).toLocaleString()}
+                      </span>
+                      {version.generationProvider && (
+                        <>
+                          <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                            {version.generationProvider}
+                          </span>
+                          {version.generationModel && (
+                            <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                              {version.generationModel}
+                            </span>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <button
+                    onClick={() => onLoadVersion(version.id)}
+                    disabled={loadingVersion === version.id || version.id === outline?.id}
+                    className={`shrink-0 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+                      loadingVersion === version.id
+                        ? "bg-slate-100 text-slate-500 cursor-not-allowed"
+                        : version.id === outline?.id
+                        ? "bg-blue-100 text-blue-700 cursor-default"
+                        : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                    }`}
+                  >
+                    {loadingVersion === version.id ? (
+                      <Spinner className="h-3.5 w-3.5" />
+                    ) : version.id === outline?.id ? (
+                      "Active"
+                    ) : (
+                      "Load"
+                    )}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}

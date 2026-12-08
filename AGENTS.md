@@ -73,6 +73,11 @@ Before writing any code, read:
     push the verified work. Use `Phase N completed` for the phase's approval commit. For follow-up
     fixes to an already-approved phase, use `Phase N bug fixed`. Never use random or auto-generated
     commit names.
+12. **Use `Prompt.md` as the phase-by-phase coding prompt.** Before starting any phase, read the
+    corresponding Phase section in `Prompt.md` and use it as the authoritative specification for
+    that phase's implementation. The `Plan.md` provides architectural context and UI architecture
+    (including the 3-pane unified workspace), but `Prompt.md` is the authoritative phased build
+    specification.
 
 ## 4. Architecture constraints
 
@@ -174,6 +179,18 @@ and must deny cross-user access, including nested subcollections.
 - Professional, college-professor style. When in doubt, remove decoration.
 - Three templates maximum. Institution name/logo is optional header/footer, not a theme.
 
+## 6.5 NotebookLM-Style Unified Project Workspace (approved UI architecture)
+
+The project page at `/projects/[projectId]` is a single responsive 3-pane workspace:
+
+1. **Left Pane (Sources, collapsible):** Upload/add PDF, DOCX, PPTX, YouTube, and Article sources with real-time `chunksCompleted / totalChunks` and time-remaining progress. View status badges, delete/re-process sources without leaving the page.
+
+2. **Center Pane (Workspace Tabs — Intake | Outline | Slides):** Switch between Teacher Intake + Gap Questions, Outline Approval, and Slide Editor in place. Legacy `/projects/[projectId]/intake` redirects to `/projects/[projectId]?tab=intake` for backwards compatibility. The `Slides` tab remains locked until the outline is approved.
+
+3. **Right Pane (Studio & History, collapsible):** Generation triggers (Detect Gaps, Generate Outline, Generate Slides, Export PPTX) plus a versioned **History** feed of generated outlines and slide decks stored under `users/{uid}/projects/{projectId}/outlines` (and `decks` in later phases) so teachers can inspect or restore prior versions.
+
+Mobile uses a top-mounted pane switcher; desktop shows all three panes side-by-side with resizable splitters.
+
 ## 7. Definition of done (per phase)
 
 A phase is complete only when all of these are true:
@@ -251,4 +268,5 @@ Escalate to the user before:
 7. Summarise, state risks, and **wait for approval**.
 8. After the user approves, commit and push with `Phase N completed` (or `Phase N bug fixed` for
    follow-up fixes). See section 3, rule 11.
+9. **Before starting any phase, read the corresponding Phase section in `Prompt.md` and use it as the authoritative specification.** The `Plan.md` provides architectural context and UI architecture (including the 3-pane unified workspace), but `Prompt.md` is the authoritative phased build specification.
 
