@@ -18,9 +18,9 @@ export interface SourceAdapter {
 
 // Source input type union — all supported source types
 export type SourceInput =
-  | { type: "pdf"; file: File }
+  | { type: "pdf"; file: File; pageOffset?: number }
   | { type: "docx"; file: File }
-  | { type: "pptx"; file: File }
+  | { type: "pptx"; file: File; pageOffset?: number }
   | { type: "youtube"; url: string }
   | { type: "article"; url: string };
 

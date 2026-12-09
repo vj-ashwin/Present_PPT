@@ -1,4 +1,8 @@
 import { z } from "zod";
+import {
+  SOURCE_MAX_FILE_BYTES,
+  SOURCE_MAX_PARTS,
+} from "@/lib/sources/upload-limits";
 
 // --- YouTube URL Schema ---
 // Requirements:
@@ -143,8 +147,55 @@ export type YouTubeUrl = z.infer<typeof youtubeUrlSchema>;
 export type ArticleUrl = z.infer<typeof articleUrlSchema>;
 // Input type union for the adapter registry
 export type SourceInput =
-  | { type: "pdf"; file: File }
+  | { type: "pdf"; file: File; pageOffset?: number }
   | { type: "docx"; file: File }
-  | { type: "pptx"; file: File }
+  | { type: "pptx"; file: File; pageOffset?: number }
   | { type: "youtube"; url: YouTubeUrl }
   | { type: "article"; url: ArticleUrl };
+
+// --- Split file ingestion schemas ---
+// Large PDF, DOCX, and PPTX files are uploaded as ordered parts. The browser
+// creates the parent source first, appends parts, then finalizes the unified
+// source so citations and history point at one document.
+
+export const fileIngestionInitSchema = z.object({
+  action: z.literal("init"),
+  type: z.enum(["pdf", "docx", "pptx"]),
+  fileName: z.string().trim().min(1).max(255),
+  fileSize: z
+    .number()
+    .int()
+    .positive()
+    .max(SOURCE_MAX_FILE_BYTES),
+  totalParts: z.number().int().min(1).max(SOURCE_MAX_PARTS),
+  totalPages: z.number().int().min(1).max(100_000).optional(),
+});
+
+export const fileIngestionFinalizeSchema = z.object({
+  action: z.literal("finalize"),
+  parentSourceId: z.string().trim().min(1).max(200),
+  status: z.enum(["ready", "failed"]),
+  error: z.string().trim().max(2000).optional(),
+});
+
+export const filePartFormSchema = z.object({
+  parentSourceId: z.string().trim().min(1).max(200),
+  partIndex: z.coerce.number().int().min(1).max(SOURCE_MAX_PARTS),
+  // PDF pages and PPTX slides use this as the original unit offset. DOCX has
+  // no page numbers, so the browser omits it and the default applies.
+  pageOffset: z.coerce.number().int().min(0).max(100_000).default(0),
+});
+
+export type FileIngestionInit = z.infer<typeof fileIngestionInitSchema>;
+export type FileIngestionFinalize = z.infer<
+  typeof fileIngestionFinalizeSchema
+>;
+export type FilePartForm = z.infer<typeof filePartFormSchema>;
+
+// Backwards-compatible aliases for callers written during the PDF-only phase.
+export const pdfIngestionInitSchema = fileIngestionInitSchema;
+export const pdfIngestionFinalizeSchema = fileIngestionFinalizeSchema;
+export const pdfPartFormSchema = filePartFormSchema;
+export type PdfIngestionInit = FileIngestionInit;
+export type PdfIngestionFinalize = FileIngestionFinalize;
+export type PdfPartForm = FilePartForm;

@@ -3,24 +3,40 @@ import {
   FieldValue,
   type DocumentReference,
 } from "firebase-admin/firestore";
+import type { ZodError } from "zod";
 import { ApiError, errorResponse, requireUserId } from "@/lib/firebase/api-auth";
 import { getAdminDb } from "@/lib/firebase/admin";
 import { getAdapters } from "@/lib/sources/registry";
 import type { NormalizedChunk, SourceInput } from "@/lib/sources/types";
 import { toSourceSummary } from "@/lib/projects/dto";
-import type { SourceType } from "@/lib/projects/types";
-import { articleUrlSchema, youtubeUrlSchema } from "@/lib/validation/source-schema";
+import type {
+  SourceEmbeddingProvider,
+  SourceType,
+} from "@/lib/projects/types";
+import {
+  articleUrlSchema,
+  fileIngestionFinalizeSchema,
+  fileIngestionInitSchema,
+  filePartFormSchema,
+  youtubeUrlSchema,
+  type FileIngestionFinalize,
+} from "@/lib/validation/source-schema";
 import {
   embedTexts,
   summarizeEmbeddingProviders,
   type EmbeddedText,
 } from "@/lib/retrieval/embedding";
+import {
+  DIRECT_FILE_MAX_BYTES,
+  FILE_PART_MAX_BYTES,
+  MAX_SOURCE_REQUEST_BYTES,
+  SOURCE_MAX_PARTS,
+} from "@/lib/sources/upload-limits";
 
 // Parsing and batch-embedding a full textbook can exceed one minute. Vercel
 // clamps this to the plan limit; local development has no such limit.
 export const maxDuration = 300;
 
-const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const CHUNK_DELETE_BATCH_SIZE = 400;
 // Firestore rejects a commit that carries too many embedded values (observed:
 // 61k values accepted, 77k rejected, regardless of vector dimensions). Keep a
@@ -31,10 +47,33 @@ const CHUNK_WRITE_MAX_DOCS = 50;
 // full textbook does not spend minutes in the saving stage.
 const CHUNK_WRITE_CONCURRENCY = 4;
 const SOURCE_TYPES = new Set<SourceType>(["pdf", "docx", "pptx", "youtube", "article"]);
+const EMBEDDING_PROVIDERS = new Set<SourceEmbeddingProvider>([
+  "gemini",
+  "nvidia",
+  "mixed",
+]);
 
 type RouteContext = {
   params: Promise<{ projectId: string }>;
 };
+
+type FilePartMeta = {
+  partIndex: number;
+  pageOffset?: number;
+};
+
+const FILE_SOURCE_TYPES = new Set<SourceType>(["pdf", "docx", "pptx"]);
+
+function isFileSourceType(type: SourceType): type is "pdf" | "docx" | "pptx" {
+  return FILE_SOURCE_TYPES.has(type);
+}
+
+function sourceTypeLabel(type: SourceType): string {
+  if (type === "docx") return "DOCX";
+  if (type === "pptx") return "PPTX";
+  if (type === "pdf") return "PDF";
+  return "Source";
+}
 
 function fileType(name: string): SourceType | null {
   const extension = name.toLowerCase().split(".").pop();
@@ -58,6 +97,32 @@ function initialSourceName(type: SourceType, url: string | null): string {
   return "Untitled source";
 }
 
+function firstIssue(error: ZodError, fallback: string): string {
+  return error.issues[0]?.message ?? fallback;
+}
+
+function numberOr(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+function storedEmbeddingProvider(
+  value: unknown,
+): SourceEmbeddingProvider | null {
+  return typeof value === "string" &&
+    EMBEDDING_PROVIDERS.has(value as SourceEmbeddingProvider)
+    ? (value as SourceEmbeddingProvider)
+    : null;
+}
+
+function mergeEmbeddingProviders(
+  current: SourceEmbeddingProvider | null,
+  next: SourceEmbeddingProvider | null,
+): SourceEmbeddingProvider | null {
+  if (!current) return next;
+  if (!next) return current;
+  return current === next ? current : "mixed";
+}
+
 async function deleteSourceChunks(
   projectRef: DocumentReference,
   sourceId: string,
@@ -77,6 +142,27 @@ async function deleteSourceChunks(
   }
 }
 
+async function deletePartChunks(
+  projectRef: DocumentReference,
+  sourceId: string,
+  partIndex: number,
+): Promise<void> {
+  const db = getAdminDb();
+  const snapshot = await projectRef
+    .collection("chunks")
+    .where("sourceId", "==", sourceId)
+    .where("partIndex", "==", partIndex)
+    .get();
+
+  for (let start = 0; start < snapshot.docs.length; start += CHUNK_DELETE_BATCH_SIZE) {
+    const batch = db.batch();
+    for (const document of snapshot.docs.slice(start, start + CHUNK_DELETE_BATCH_SIZE)) {
+      batch.delete(document.ref);
+    }
+    await batch.commit();
+  }
+}
+
 async function writeSourceChunks(
   projectRef: DocumentReference,
   sourceId: string,
@@ -84,6 +170,7 @@ async function writeSourceChunks(
   chunks: NormalizedChunk[],
   embedded: EmbeddedText[],
   onProgress?: (written: number) => void | Promise<void>,
+  part?: FilePartMeta,
 ): Promise<void> {
   const db = getAdminDb();
   const chunksCollection = projectRef.collection("chunks");
@@ -146,6 +233,14 @@ async function writeSourceChunks(
             embeddingProvider: embedding.provider,
             embeddingModel: embedding.model,
             embeddingDimensions: embedding.dimensions,
+            ...(part
+              ? {
+                  partIndex: part.partIndex,
+                  ...(part.pageOffset !== undefined
+                    ? { pageOffset: part.pageOffset }
+                    : {}),
+                }
+              : {}),
             createdAt: FieldValue.serverTimestamp(),
           });
         }
@@ -167,64 +262,519 @@ async function writeSourceChunks(
   }
 }
 
-export async function GET(request: NextRequest, context: RouteContext) {
+async function handleJsonSourceAction(
+  request: NextRequest,
+  projectRef: DocumentReference,
+): Promise<NextResponse> {
+  let body: unknown;
   try {
-    const uid = await requireUserId(request);
-    const { projectId } = await context.params;
-    const db = getAdminDb();
-    const projectRef = db
-      .collection("users")
-      .doc(uid)
-      .collection("projects")
-      .doc(projectId);
+    body = await request.json();
+  } catch {
+    throw new ApiError("The request body must be valid JSON.", 400);
+  }
 
-    const projectSnapshot = await projectRef.get();
-    if (!projectSnapshot.exists) {
-      throw new ApiError("Project not found.", 404);
+  const action =
+    body && typeof body === "object" && "action" in body
+      ? (body as { action?: unknown }).action
+      : null;
+
+  if (action === "init") {
+    const parsed = fileIngestionInitSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new ApiError(
+        firstIssue(parsed.error, "Invalid file upload request."),
+        400,
+      );
     }
 
-    const snapshot = await projectRef.collection("sources").get();
-    const sources = snapshot.docs
-      .map((document) => toSourceSummary(document.id, document.data()))
-      .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+    const data = parsed.data;
+    const sourceRef = projectRef.collection("sources").doc();
 
+    await sourceRef.set({
+      type: data.type,
+      name: data.fileName,
+      status: "processing",
+      stage: "parsing",
+      progress: 0,
+      chunksCompleted: 0,
+      totalChunks: 0,
+      chunkCount: 0,
+      chunksCount: 0,
+      url: null,
+      fileName: data.fileName,
+      error: null,
+      embeddingProvider: null,
+      totalParts: data.totalParts,
+      partsCompleted: 0,
+      totalPages: data.totalPages ?? null,
+      fileSize: data.fileSize,
+      startedAt: FieldValue.serverTimestamp(),
+      embeddingStartedAt: null,
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    const snapshot = await sourceRef.get();
     return NextResponse.json(
-      { sources },
-      { headers: { "Cache-Control": "no-store" } },
+      { source: toSourceSummary(sourceRef.id, snapshot.data() ?? {}) },
+      { status: 201 },
     );
+  }
+
+  if (action === "finalize") {
+    const parsed = fileIngestionFinalizeSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new ApiError(
+        firstIssue(parsed.error, "Invalid file finalize request."),
+        400,
+      );
+    }
+
+    return finalizeFileSource(projectRef, parsed.data);
+  }
+
+  throw new ApiError("Unknown source action. Use init or finalize.", 400);
+}
+
+async function finalizeFileSource(
+  projectRef: DocumentReference,
+  action: FileIngestionFinalize,
+): Promise<NextResponse> {
+  const sourceRef = projectRef.collection("sources").doc(action.parentSourceId);
+  const snapshot = await sourceRef.get();
+
+  if (!snapshot.exists) {
+    throw new ApiError("Source not found.", 404);
+  }
+
+  const data = snapshot.data() ?? {};
+  const rawType = typeof data.type === "string" ? data.type : "";
+  if (!SOURCE_TYPES.has(rawType as SourceType)) {
+    throw new ApiError("This source type cannot be finalized from parts.", 409);
+  }
+  const type = rawType as SourceType;
+  if (!isFileSourceType(type)) {
+    throw new ApiError(
+      "Only PDF, DOCX, and PPTX sources can be finalized from parts.",
+      409,
+    );
+  }
+  const label = sourceTypeLabel(type);
+
+  const totalParts = numberOr(data.totalParts, 0);
+  const partsCompleted = numberOr(data.partsCompleted, 0);
+
+  if (action.status === "failed") {
+    const fallbackPart = Math.min(partsCompleted + 1, Math.max(totalParts, 1));
+    const message =
+      action.error?.trim() ||
+      `Part ${fallbackPart} of ${Math.max(totalParts, 1)} could not be processed.`;
+
+    await sourceRef.update({
+      status: "failed",
+      stage: null,
+      progress: 0,
+      chunksCompleted: 0,
+      totalChunks: 0,
+      error: message,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    const failedSnapshot = await sourceRef.get();
+    return NextResponse.json({
+      error: message,
+      source: toSourceSummary(sourceRef.id, failedSnapshot.data() ?? {}),
+    }, { status: 422 });
+  }
+
+  if (data.status === "ready") {
+    return NextResponse.json({
+      source: toSourceSummary(sourceRef.id, data),
+    });
+  }
+
+  if (totalParts <= 0) {
+    throw new ApiError(
+      "This source was not initialized for split file upload.",
+      409,
+    );
+  }
+
+  if (partsCompleted < totalParts) {
+    throw new ApiError(
+      `Only ${partsCompleted} of ${totalParts} ${label} parts were uploaded. Upload the remaining parts before finalizing.`,
+      409,
+    );
+  }
+
+  const chunkCount = numberOr(data.chunkCount, 0);
+
+  if (chunkCount <= 0) {
+    const message =
+      type === "pdf"
+        ? "No extractable text was found in this PDF. Scanned PDFs need OCR, which is not enabled yet."
+        : type === "docx"
+          ? "No readable text was found in this DOCX file."
+          : "No readable text was found in this PPTX file.";
+
+    await sourceRef.update({
+      status: "failed",
+      stage: null,
+      progress: 0,
+      chunksCompleted: 0,
+      totalChunks: 0,
+      chunkCount: 0,
+      chunksCount: 0,
+      error: message,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    const failedSnapshot = await sourceRef.get();
+    return NextResponse.json(
+      {
+        error: message,
+        source: toSourceSummary(sourceRef.id, failedSnapshot.data() ?? {}),
+      },
+      { status: 422 },
+    );
+  }
+
+  await sourceRef.update({
+    status: "ready",
+    stage: null,
+    progress: 100,
+    chunksCompleted: chunkCount,
+    totalChunks: chunkCount,
+    chunkCount,
+    chunksCount: chunkCount,
+    partsCompleted: totalParts,
+    error: null,
+    embeddingStartedAt: null,
+    updatedAt: FieldValue.serverTimestamp(),
+  });
+
+  const completed = await sourceRef.get();
+  return NextResponse.json({
+    source: toSourceSummary(sourceRef.id, completed.data() ?? {}),
+  });
+}
+
+async function ingestFilePart(
+  projectRef: DocumentReference,
+  formData: FormData,
+  parentSourceId: string,
+): Promise<NextResponse> {
+  const rawPartIndex = formData.get("partIndex");
+  const rawPageOffset = formData.get("pageOffset");
+
+  if (typeof rawPartIndex !== "string") {
+    throw new ApiError("partIndex is required for split file parts.", 400);
+  }
+
+  const parsed = filePartFormSchema.safeParse({
+    parentSourceId,
+    partIndex: rawPartIndex,
+    pageOffset: typeof rawPageOffset === "string" ? rawPageOffset : undefined,
+  });
+
+  if (!parsed.success) {
+    throw new ApiError(
+      firstIssue(parsed.error, "Invalid file part metadata."),
+      400,
+    );
+  }
+
+  const { partIndex, pageOffset } = parsed.data;
+
+  if (partIndex > SOURCE_MAX_PARTS) {
+    throw new ApiError(
+      `This file needs more than ${SOURCE_MAX_PARTS} parts. Try a smaller file.`,
+      413,
+    );
+  }
+
+  const fileValue = formData.get("file");
+  const file = fileValue instanceof File ? fileValue : null;
+
+  if (!file) {
+    throw new ApiError("A file part is required.", 400);
+  }
+  if (file.size === 0) {
+    throw new ApiError("The uploaded file part is empty.", 400);
+  }
+  if (file.size > FILE_PART_MAX_BYTES) {
+    throw new ApiError(
+      "Each file part must be 3.5 MB or smaller. Split the file again in the browser.",
+      413,
+    );
+  }
+
+  const partType = fileType(file.name);
+  if (!partType) {
+    throw new ApiError("File parts must be .pdf, .docx, or .pptx files.", 400);
+  }
+
+  const sourceRef = projectRef.collection("sources").doc(parentSourceId);
+  const snapshot = await sourceRef.get();
+
+  if (!snapshot.exists) {
+    throw new ApiError("Source not found.", 404);
+  }
+
+  const sourceData = snapshot.data() ?? {};
+  const rawSourceType =
+    typeof sourceData.type === "string" ? sourceData.type : "";
+  if (!SOURCE_TYPES.has(rawSourceType as SourceType)) {
+    throw new ApiError("This source cannot be uploaded in parts.", 409);
+  }
+  const sourceType = rawSourceType as SourceType;
+  if (!isFileSourceType(sourceType)) {
+    throw new ApiError("Only file sources can be uploaded in parts.", 409);
+  }
+  if (sourceType !== partType) {
+    throw new ApiError(
+      `This ${sourceTypeLabel(sourceType)} upload expects .${sourceType} parts.`,
+      409,
+    );
+  }
+  if (sourceType !== "docx" && typeof rawPageOffset !== "string") {
+    throw new ApiError(
+      "pageOffset is required for PDF and PPTX parts.",
+      400,
+    );
+  }
+  const label = sourceTypeLabel(sourceType);
+
+  const totalParts = numberOr(sourceData.totalParts, 0);
+  const partsCompleted = numberOr(sourceData.partsCompleted, 0);
+
+  if (totalParts <= 0) {
+    throw new ApiError(
+      "This source was not initialized for split file upload.",
+      409,
+    );
+  }
+  if (partIndex > totalParts) {
+    throw new ApiError(
+      `Part ${partIndex} is outside this ${totalParts}-part upload.`,
+      400,
+    );
+  }
+  if (partIndex > partsCompleted + 1) {
+    throw new ApiError(
+      `Upload part ${partsCompleted + 1} next; parts must arrive in order.`,
+      409,
+    );
+  }
+
+  if (partIndex <= partsCompleted || sourceData.status === "ready") {
+    return NextResponse.json({
+      source: toSourceSummary(sourceRef.id, sourceData),
+    });
+  }
+
+  if (sourceData.status === "failed") {
+    throw new ApiError(
+      `This ${label} upload already failed. Start the upload again.`,
+      409,
+    );
+  }
+
+  try {
+    await sourceRef.update({
+      status: "processing",
+      stage: "parsing",
+      error: null,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    // A retried part may have left rows behind from a failed write. Clearing
+    // this part first keeps retries idempotent without touching earlier parts.
+    await deletePartChunks(projectRef, sourceRef.id, partIndex);
+
+    const adapters = getAdapters();
+    const chunks =
+      sourceType === "pdf"
+        ? await adapters.pdf.ingest({ type: "pdf", file, pageOffset })
+        : sourceType === "pptx"
+          ? await adapters.pptx.ingest({ type: "pptx", file, pageOffset })
+          : await adapters.docx.ingest({ type: "docx", file });
+    const usableChunks = chunks.filter((chunk) => chunk.text.trim().length > 0);
+
+    let embedded: EmbeddedText[] = [];
+    let partProvider: SourceEmbeddingProvider | null = null;
+
+    if (usableChunks.length > 0) {
+      await sourceRef.update({
+        stage: "embedding",
+        chunksCompleted: 0,
+        totalChunks: usableChunks.length,
+        progress: 0,
+        embeddingStartedAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+
+      const progressSourceRef = sourceRef;
+      embedded = await embedTexts(
+        usableChunks.map((chunk) => chunk.text),
+        {
+          onProgress: async ({ completed, total }) => {
+            try {
+              await progressSourceRef.update({
+                stage: "embedding",
+                chunksCompleted: completed,
+                totalChunks: total,
+                progress:
+                  total > 0 ? Math.round((completed / total) * 100) : 0,
+                updatedAt: FieldValue.serverTimestamp(),
+              });
+            } catch (progressError) {
+              // Progress writes are diagnostics; the next batch retries them.
+              console.error(
+                `Could not update ${label} part embedding progress:`,
+                progressError,
+              );
+            }
+          },
+        },
+      );
+
+      partProvider = summarizeEmbeddingProviders(embedded);
+
+      await sourceRef.update({
+        stage: "saving",
+        chunksCompleted: 0,
+        totalChunks: embedded.length,
+        progress: 0,
+        embeddingProvider: mergeEmbeddingProviders(
+          storedEmbeddingProvider(sourceData.embeddingProvider),
+          partProvider,
+        ),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    }
+
+    const normalizedChunks = usableChunks.map((chunk) => ({
+      ...chunk,
+      sourceId: sourceRef.id,
+    }));
+
+    if (normalizedChunks.length > 0) {
+      await writeSourceChunks(
+        projectRef,
+        sourceRef.id,
+        sourceType,
+        normalizedChunks,
+        embedded,
+        async (written) => {
+          try {
+            await sourceRef.update({
+              chunksCompleted: written,
+              totalChunks: embedded.length,
+              progress:
+                embedded.length > 0
+                  ? Math.round((written / embedded.length) * 100)
+                  : 0,
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+          } catch (progressError) {
+            console.error(
+              `Could not update ${label} part saving progress:`,
+              progressError,
+            );
+          }
+        },
+        {
+          partIndex,
+          ...(sourceType === "docx" ? {} : { pageOffset }),
+        },
+      );
+    }
+
+    const previousChunkCount = numberOr(sourceData.chunkCount, 0);
+    const nextChunkCount = previousChunkCount + normalizedChunks.length;
+
+    await sourceRef.update({
+      status: "processing",
+      stage: "parsing",
+      progress: Math.round((partIndex / totalParts) * 100),
+      chunksCompleted: 0,
+      totalChunks: 0,
+      chunkCount: nextChunkCount,
+      chunksCount: nextChunkCount,
+      partsCompleted: partIndex,
+      embeddingProvider: mergeEmbeddingProviders(
+        storedEmbeddingProvider(sourceData.embeddingProvider),
+        partProvider,
+      ),
+      error: null,
+      embeddingStartedAt: null,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    const updated = await sourceRef.get();
+    return NextResponse.json({
+      source: toSourceSummary(sourceRef.id, updated.data() ?? {}),
+    });
   } catch (error) {
-    return errorResponse(error);
+    if (error instanceof ApiError) {
+      throw error;
+    }
+
+    const message =
+      error instanceof Error
+        ? error.message
+        : `The ${label} part could not be processed.`;
+
+    console.error(
+      `${label} part ${partIndex} failed for source ${sourceRef.id}:`,
+      error,
+    );
+
+    try {
+      await deletePartChunks(projectRef, sourceRef.id, partIndex);
+    } catch (cleanupError) {
+      console.error(
+        `Could not clean up failed ${label} part chunks:`,
+        cleanupError,
+      );
+    }
+
+    try {
+      await sourceRef.update({
+        status: "failed",
+        stage: null,
+        progress: 0,
+        chunksCompleted: 0,
+        totalChunks: 0,
+        error: message,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      const failedSnapshot = await sourceRef.get();
+      return NextResponse.json(
+        {
+          error: message,
+          source: toSourceSummary(sourceRef.id, failedSnapshot.data() ?? {}),
+        },
+        { status: 422 },
+      );
+    } catch (updateError) {
+      console.error(
+        `Could not mark ${label} part source as failed:`,
+        updateError,
+      );
+      throw error;
+    }
   }
 }
 
-export async function POST(request: NextRequest, context: RouteContext) {
+async function handleDirectSourceUpload(
+  projectRef: DocumentReference,
+  formData: FormData,
+): Promise<NextResponse> {
   let sourceRef: DocumentReference | undefined;
-  let projectRef: DocumentReference | undefined;
 
   try {
-    const uid = await requireUserId(request);
-    const { projectId } = await context.params;
-    const db = getAdminDb();
-    projectRef = db
-      .collection("users")
-      .doc(uid)
-      .collection("projects")
-      .doc(projectId);
-
-    const projectSnapshot = await projectRef.get();
-    if (!projectSnapshot.exists) {
-      throw new ApiError("Project not found.", 404);
-    }
-
-    const contentLength = Number(request.headers.get("content-length") ?? "");
-    if (
-      Number.isFinite(contentLength) &&
-      contentLength > MAX_FILE_BYTES + 1024 * 1024
-    ) {
-      throw new ApiError("Files must be 10 MB or smaller.", 413);
-    }
-
-    const formData = await request.formData();
     const requestedSourceId = formData.get("sourceId");
     const existingSourceId =
       typeof requestedSourceId === "string" && requestedSourceId.length > 0
@@ -303,8 +853,11 @@ export async function POST(request: NextRequest, context: RouteContext) {
       throw new ApiError("The uploaded file is empty.", 400);
     }
 
-    if (file && file.size > MAX_FILE_BYTES) {
-      throw new ApiError("Files must be 10 MB or smaller.", 413);
+    if (file && file.size > DIRECT_FILE_MAX_BYTES) {
+      throw new ApiError(
+        "Direct uploads must be 3.5 MB or smaller. Large PDF, DOCX, and PPTX files are split automatically in the browser.",
+        413,
+      );
     }
 
     if (file) {
@@ -386,10 +939,13 @@ export async function POST(request: NextRequest, context: RouteContext) {
         chunksCompleted: 0,
         totalChunks: 0,
         chunkCount: 0,
+        chunksCount: 0,
         url: url ?? null,
         fileName: file?.name ?? existingFileName,
         error: null,
         embeddingProvider: null,
+        totalParts: 1,
+        partsCompleted: 0,
         startedAt: FieldValue.serverTimestamp(),
         embeddingStartedAt: null,
         updatedAt: FieldValue.serverTimestamp(),
@@ -412,7 +968,11 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
     const usableChunks = chunks.filter((chunk) => chunk.text.trim().length > 0);
     if (usableChunks.length === 0) {
-      throw new Error("The source did not produce any readable text.");
+      throw new Error(
+        type === "pdf"
+          ? "No extractable text was found in this PDF. Scanned PDFs need OCR, which is not enabled yet."
+          : "The source did not produce any readable text.",
+      );
     }
 
     await sourceRef.update({
@@ -506,6 +1066,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
       chunksCompleted: normalizedChunks.length,
       totalChunks: normalizedChunks.length,
       chunkCount: normalizedChunks.length,
+      chunksCount: normalizedChunks.length,
+      partsCompleted: 1,
       embeddingProvider,
       error: null,
       updatedAt: FieldValue.serverTimestamp(),
@@ -528,7 +1090,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
     console.error("Source ingestion failed:", error);
 
-    if (sourceRef && projectRef) {
+    if (sourceRef) {
       try {
         // Embeddings are written only after every chunk succeeds, but a partial
         // batch write can still leave rows behind. Remove them so a failed
@@ -548,6 +1110,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
           chunksCompleted: 0,
           totalChunks: 0,
           chunkCount: 0,
+          chunksCount: 0,
           embeddingProvider: null,
           error: message,
           updatedAt: FieldValue.serverTimestamp(),
@@ -566,6 +1129,81 @@ export async function POST(request: NextRequest, context: RouteContext) {
     }
 
     return errorResponse(error, 422);
+  }
+}
+
+export async function GET(request: NextRequest, context: RouteContext) {
+  try {
+    const uid = await requireUserId(request);
+    const { projectId } = await context.params;
+    const db = getAdminDb();
+    const projectRef = db
+      .collection("users")
+      .doc(uid)
+      .collection("projects")
+      .doc(projectId);
+
+    const projectSnapshot = await projectRef.get();
+    if (!projectSnapshot.exists) {
+      throw new ApiError("Project not found.", 404);
+    }
+
+    const snapshot = await projectRef.collection("sources").get();
+    const sources = snapshot.docs
+      .map((document) => toSourceSummary(document.id, document.data()))
+      .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+
+    return NextResponse.json(
+      { sources },
+      { headers: { "Cache-Control": "no-store" } },
+    );
+  } catch (error) {
+    return errorResponse(error);
+  }
+}
+
+export async function POST(request: NextRequest, context: RouteContext) {
+  try {
+    const uid = await requireUserId(request);
+    const { projectId } = await context.params;
+    const db = getAdminDb();
+    const projectRef = db
+      .collection("users")
+      .doc(uid)
+      .collection("projects")
+      .doc(projectId);
+
+    const projectSnapshot = await projectRef.get();
+    if (!projectSnapshot.exists) {
+      throw new ApiError("Project not found.", 404);
+    }
+
+    const contentType = request.headers.get("content-type") ?? "";
+    if (contentType.toLowerCase().includes("application/json")) {
+      return await handleJsonSourceAction(request, projectRef);
+    }
+
+    const contentLength = Number(request.headers.get("content-length") ?? "");
+    if (
+      Number.isFinite(contentLength) &&
+      contentLength > MAX_SOURCE_REQUEST_BYTES
+    ) {
+      throw new ApiError(
+        "Each upload request must stay below 4 MB. Large PDF, DOCX, and PPTX files are split automatically in the browser.",
+        413,
+      );
+    }
+
+    const formData = await request.formData();
+    const parentSourceId = formData.get("parentSourceId");
+
+    if (typeof parentSourceId === "string" && parentSourceId.trim().length > 0) {
+      return await ingestFilePart(projectRef, formData, parentSourceId.trim());
+    }
+
+    return await handleDirectSourceUpload(projectRef, formData);
+  } catch (error) {
+    return errorResponse(error);
   }
 }
 
@@ -592,10 +1230,13 @@ export async function DELETE(request: NextRequest, context: RouteContext) {
       throw new ApiError("Source not found.", 404);
     }
 
+    // A split textbook can own hundreds of embedded chunk rows. Delete them in
+    // sequential 400-document batches before removing the source document so
+    // Firestore never receives a 500-write commit in one go.
     await deleteSourceChunks(projectRef, sourceId);
     await sourceRef.delete();
 
-    return NextResponse.json({ success: true, sourceId });
+    return NextResponse.json({ deleted: true, sourceId });
   } catch (error) {
     return errorResponse(error);
   }

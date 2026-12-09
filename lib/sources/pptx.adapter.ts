@@ -43,6 +43,7 @@ export class PptxAdapter implements SourceAdapter {
     }
 
     const arrayBuffer = await input.file.arrayBuffer();
+    const pageOffset = Math.max(0, input.pageOffset ?? 0);
     const zip = await JSZip.loadAsync(arrayBuffer);
     const slideNames = Object.keys(zip.files)
       .filter((name) => /^ppt\/slides\/slide\d+\.xml$/.test(name))
@@ -71,7 +72,9 @@ export class PptxAdapter implements SourceAdapter {
         chunks.push(
           ...chunkPlainText(text, input.file.name, {
             kind: "page",
-            page: index + 1,
+            // Split uploads carry the original slide index so citations keep
+            // pointing at the slide in the full deck, not the local part.
+            page: pageOffset + index + 1,
           }),
         );
       }

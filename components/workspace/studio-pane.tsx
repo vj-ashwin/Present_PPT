@@ -1,11 +1,14 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { Spinner } from "@/components/ui/spinner";
+import { apiFetch, ApiClientError } from "@/lib/api/client";
 import type { Outline } from "@/lib/validation/outline-schema";
 import type { DeckWithMeta } from "@/lib/validation/slide-schema";
 import type { SlideGenerationProgress } from "@/lib/projects/progress";
 import { SlideGenerationProgressView } from "./slide-generation-progress";
+import { rasterizeMermaidSvgs } from "@/lib/visuals/mermaid-rasterize";
 
 export type ActiveGeneration =
   | "generate-outline"
@@ -21,6 +24,7 @@ interface OutlineWithMeta extends Outline {
 }
 
 interface StudioPaneProps {
+  projectId: string;
   outline: OutlineWithMeta | null;
   deck: DeckWithMeta | null;
   deckHistory: Array<{ versionId: string; title: string; slideCount: number; createdAt: string; generationProvider?: string | null; generationModel?: string | null }>;
@@ -48,6 +52,7 @@ interface StudioPaneProps {
 }
 
 export function StudioPane({
+  projectId,
   outline,
   deck,
   deckHistory,
@@ -65,7 +70,9 @@ export function StudioPane({
   onDismissError,
   history,
 }: StudioPaneProps) {
+  const router = useRouter();
   const [notice, setNotice] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
 
   const busy = activeGeneration !== null;
   const generatingOutline = activeGeneration === "generate-outline";
@@ -73,8 +80,52 @@ export function StudioPane({
   const generatingSlides = activeGeneration === "generate-slides";
 
   const handleExportPPTX = async () => {
-    setNotice("PPTX export will be available in Phase 7.");
-    // TODO: Implement in Phase 7
+    if (!deck || exporting) return;
+
+    setExporting(true);
+    setNotice("Preparing export…");
+
+    try {
+      // Rasterize any visible Mermaid SVGs in the DOM to 2x PNG data URLs
+      const mermaidPngDataUrls = await rasterizeMermaidSvgs();
+
+      const response = await apiFetch(`/api/projects/${projectId}/export`, {
+        method: "POST",
+        body: JSON.stringify({ mermaidPngDataUrls }),
+      });
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}));
+        throw new ApiClientError(
+          errorData.error ?? `Export failed with status ${response.status}`,
+          response.status,
+        );
+      }
+
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = response.headers.get("Content-Disposition")?.split("filename=")[1]?.replace(/"/g, "") ?? "lecture-deck.pptx";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+
+      setNotice(`Exported "${deck.title}" as .pptx successfully.`);
+    } catch (error) {
+      if (error instanceof ApiClientError && error.status === 401) {
+        router.push("/signin");
+        return;
+      }
+      setNotice(
+        error instanceof Error
+          ? `Export failed: ${error.message}`
+          : "Export failed. Please try again.",
+      );
+    } finally {
+      setExporting(false);
+    }
   };
 
   const dismissAlert = () => {

@@ -8,12 +8,13 @@ generators, Present_PPT is built around teacher control: the AI asks clarifying 
 proposes an outline, cites its sources, and never generates a slide until the teacher approves
 the plan.
 
-> **Status:** Phase 6 complete and approved; a batched-generation bug fix is awaiting browser
-> verification. Google sign-in, project management, real source ingestion (PDF, DOCX, PPTX,
+> **Status:** Phase 7 complete and approved; PPTX export engine with theme system, custom `.pptx`
+> theme import, Mermaid auto-fit, DOCX/PPTX browser splitting up to 100 MB, and batched source
+> deletion are working. Google sign-in, project management, real source ingestion (PDF, DOCX, PPTX,
 > YouTube, article), retrieval-backed intake, outline approval, licensed visuals, full deck
-> generation from an approved outline, and the slide editor (live preview, per-slide regeneration,
-> source passages, autosave) work end to end. Specs live in [`Plan.md`](./Plan.md) and
-> [`Prompt.md`](./Prompt.md).
+> generation from an approved outline, the slide editor (live preview, per-slide regeneration,
+> source passages, autosave), and professional PPTX export work end to end. Specs live in
+> [`Plan.md`](./Plan.md) and [`Prompt.md`](./Prompt.md).
 
 ---
 
@@ -64,6 +65,23 @@ chunks and their embeddings are stored under the project. Per-source status (`qu
 `chunksCompleted / totalChunks` progress plus an estimated time remaining. Sources can be added,
 removed, and re-processed when their original URL is recoverable; file sources must be re-uploaded.
 
+#### Large and multi-file uploads (PDF, DOCX, PPTX)
+
+- **All three file types** up to **100 MB** are supported. The browser splits any file larger than
+  the threshold:
+  - PDF: larger than 3.2 MB or 20 pages → sequential page ranges (≤ 3.5 MB, ≤ 25 pages)
+  - DOCX: larger than 3.2 MB → paragraph sections of ~15,000 characters
+  - PPTX: larger than 3.2 MB or 20 slides → batches of ~20 slides
+  Every part stays under Vercel's 4.5 MB body limit and 60-second function timeout.
+- Selected files upload one at a time through a visible queue (`File 1 of 3 • Part 2 of 5`) with an
+  ETA based on the observed upload rate.
+- Split files use a three-step server flow: `init` creates one parent source, `append-part` parses
+  and embeds each range with its 0-based page/slide offset, and `finalize` marks the unified source
+  `ready` with the total chunk count. Citations keep the original page numbers (PDF) or slide
+  numbers (PPTX). DOCX sections keep heading-path metadata.
+- The splitter lives in `lib/sources/client-file-splitter.ts`; shared caps are in
+  `lib/sources/upload-limits.ts`.
+
 ### Outline approval
 
 The agent proposes a slide-by-slide outline — title, one-line intent, layout type. The teacher can
@@ -99,9 +117,19 @@ stored. No Google Images scraping.
 - Per-slide "regenerate with instruction".
 - Click a slide to inspect its source passages.
 - Autosave.
-- `.pptx` export via PptxGenJS, diagrams embedded as images, speaker notes included.
-- Three restrained templates: white background, one accent color, one or two fonts, left-aligned,
-  generous whitespace.
+- **Theme system**: four built-in academic themes (Academic Classic, Modern Slate, Clean Minimal,
+  Warm Lecture) with distinct palettes, header/accent bars, typography pairings, and proper
+  two-column Concept+Diagram layouts (bullets left, diagram right).
+- **Custom `.pptx` theme import**: upload any PowerPoint or Canva-exported `.pptx` file; the app
+  parses `ppt/theme/theme1.xml` and `ppt/slideMasters/slideMaster1.xml` via JSZip to extract
+  the color scheme (background, primary, accent, text) and font family, then applies it
+  immediately to the live 16:9 preview and persists it for export.
+- `.pptx` export via PptxGenJS (16:9 widescreen): all 8 layouts rendered faithfully, Mermaid
+  diagrams rasterized client-side to 2× PNG for crisp output, speaker notes and formatted
+  citations embedded in PowerPoint's native notes pane, sanitized filename download.
+- Mermaid diagrams auto-fit their container: hardcoded `width`/`height` stripped, `viewBox`
+  preserved, `object-fit: contain` at max 290px height; generation prompted for compact
+  `flowchart TD/LR` labels (≤ 6 words/node, ≤ 8 nodes) that fit 16:9 slides.
 
 ---
 
@@ -115,8 +143,9 @@ stored. No Google Images scraping.
 | Storage | None in Phase 2 — uploads are parsed on the server and only extracted chunks are stored |
 | Generation | Gemini API, structured JSON output, behind a swappable provider interface |
 | Embeddings | Gemini `gemini-embedding-001` (768 dimensions) in batches of up to 100 texts / ~20k tokens, with NVIDIA NIM fallback after Gemini quota retries |
-| Export | PptxGenJS |
-| Diagrams | Mermaid → SVG |
+| Export | PptxGenJS (16:9, theme-aware, Mermaid→PNG rasterization) |
+| Diagrams | Mermaid → SVG (auto-fit, viewBox-preserving) |
+| Themes | 4 built-in + custom `.pptx` import (JSZip XML parsing) |
 | Hosting | Vercel (Hobby/free tier) |
 | Long jobs | Vercel/Netlify free-tier functions; Firebase stays on the Spark plan |
 

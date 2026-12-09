@@ -143,35 +143,66 @@ export function processingStageLabel(
   source: Pick<
     SourceSummary,
     "stage" | "type" | "chunksCompleted" | "totalChunks"
-  >,
+  > &
+    Partial<Pick<SourceSummary, "totalParts" | "partsCompleted">>,
 ): string {
+  const partSuffix = sourcePartSuffix(source);
+
   if (source.stage === "parsing") {
     if (source.type === "youtube") return "Fetching transcript…";
     if (source.type === "article") return "Extracting article…";
-    return "Parsing document…";
+    return `Parsing document…${partSuffix}`;
   }
 
   if (source.stage === "embedding") {
     if (source.totalChunks <= 0) {
-      return "Preparing chunks for embedding…";
+      return `Preparing chunks for embedding…${partSuffix}`;
     }
 
     const completed = Math.min(source.chunksCompleted, source.totalChunks);
     const remaining = Math.max(0, source.totalChunks - completed);
 
-    return `Embedding chunks: ${completed} / ${source.totalChunks} completed (${remaining} remaining)`;
+    return `Embedding chunks: ${completed} / ${source.totalChunks} completed (${remaining} remaining)${partSuffix}`;
   }
 
   if (source.stage === "saving") {
     if (source.totalChunks <= 0) {
-      return "Saving chunks…";
+      return `Saving chunks…${partSuffix}`;
     }
 
     const completed = Math.min(source.chunksCompleted, source.totalChunks);
-    return `Saving chunks: ${completed} / ${source.totalChunks} stored`;
+    return `Saving chunks: ${completed} / ${source.totalChunks} stored${partSuffix}`;
   }
 
-  return "Processing on the server…";
+  return `Processing on the server…${partSuffix}`;
+}
+
+function sourcePartSuffix(
+  source: Partial<Pick<SourceSummary, "totalParts" | "partsCompleted">>,
+): string {
+  const totalParts = source.totalParts ?? 0;
+  if (totalParts <= 1) return "";
+
+  const completed = Math.min(
+    Math.max(source.partsCompleted ?? 0, 0),
+    totalParts,
+  );
+  const currentPart = Math.min(completed + 1, totalParts);
+
+  return ` · Part ${currentPart} of ${totalParts}`;
+}
+
+/** Ready/failed sources show how many parts of the book were ingested. */
+export function sourcePartsLabel(
+  source: Pick<SourceSummary, "totalParts" | "partsCompleted">,
+): string | null {
+  if (source.totalParts <= 1) return null;
+
+  const completed = Math.min(
+    Math.max(source.partsCompleted, 0),
+    source.totalParts,
+  );
+  return `${completed} of ${source.totalParts} parts`;
 }
 
 export function embeddingProviderLabel(

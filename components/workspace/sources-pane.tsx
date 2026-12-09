@@ -13,7 +13,16 @@ import {
   estimateRemainingSeconds,
   formatRemainingSeconds,
   processingStageLabel,
+  sourcePartsLabel,
 } from "@/lib/projects/progress";
+import {
+  DIRECT_FILE_MAX_BYTES,
+  FILE_SPLIT_THRESHOLD_BYTES,
+  PPTX_SPLIT_THRESHOLD_SLIDES,
+  PDF_SPLIT_THRESHOLD_PAGES,
+  SOURCE_MAX_FILE_BYTES,
+} from "@/lib/sources/upload-limits";
+import { splitFileForUpload } from "@/lib/sources/client-file-splitter";
 import type {
   ProjectSummary,
   SourceSummary,
@@ -34,9 +43,122 @@ const SOURCE_TYPE_LABELS: Record<SourceType, string> = {
   article: "Article",
 };
 
-function fileSourceType(file: File) {
+const FILE_MIME_TYPES: Record<FileSourceType, string> = {
+  pdf: "application/pdf",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+};
+
+type FileSourceType = Extract<SourceType, "pdf" | "docx" | "pptx">;
+type UploadStage =
+  | "waiting"
+  | "splitting"
+  | "uploading"
+  | "finalizing"
+  | "done"
+  | "failed";
+
+interface UploadQueueItem {
+  id: string;
+  fileName: string;
+  fileSize: number;
+  type: FileSourceType | null;
+  fileIndex: number;
+  fileCount: number;
+  stage: UploadStage;
+  totalParts: number | null;
+  partsCompleted: number;
+  startedAt: number | null;
+  error: string | null;
+}
+
+function fileSourceType(file: File): FileSourceType | null {
   const extension = file.name.toLowerCase().split(".").pop() ?? "";
   return FILE_TYPES[extension] ?? null;
+}
+
+function formatFileSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+/** Blob accepts only ArrayBuffer-backed views; splitter bytes are generic. */
+function bytesToArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy.buffer;
+}
+
+function isActiveUploadStage(stage: UploadStage): boolean {
+  return (
+    stage === "waiting" ||
+    stage === "splitting" ||
+    stage === "uploading" ||
+    stage === "finalizing"
+  );
+}
+
+function uploadRemainingSeconds(
+  item: UploadQueueItem,
+  nowMs: number,
+): number | null {
+  if (!item.startedAt || !item.totalParts || item.totalParts <= 1) return null;
+  if (item.partsCompleted <= 0 || item.partsCompleted >= item.totalParts) {
+    return null;
+  }
+
+  const elapsedMs = nowMs - item.startedAt;
+  if (elapsedMs <= 0) return null;
+
+  const millisecondsPerPart = elapsedMs / item.partsCompleted;
+  const remainingParts = item.totalParts - item.partsCompleted;
+
+  return Math.max(
+    1,
+    Math.ceil((millisecondsPerPart * remainingParts) / 1000),
+  );
+}
+
+function uploadStatusText(item: UploadQueueItem, nowMs: number): string {
+  const fileLabel = `File ${item.fileIndex} of ${item.fileCount}`;
+
+  if (item.stage === "waiting") {
+    return `${fileLabel} • Waiting in queue`;
+  }
+
+  if (item.stage === "splitting") {
+    const typeLabel = item.type ? SOURCE_TYPE_LABELS[item.type] : "File";
+    return `${fileLabel} • Splitting ${typeLabel} in the browser…`;
+  }
+
+  if (item.stage === "uploading") {
+    const partLabel =
+      item.totalParts && item.totalParts > 1
+        ? `Part ${Math.min(item.partsCompleted + 1, item.totalParts)} of ${item.totalParts}`
+        : "Uploading document…";
+    const remainingSeconds = uploadRemainingSeconds(item, nowMs);
+    return [
+      fileLabel,
+      partLabel,
+      remainingSeconds !== null
+        ? formatRemainingSeconds(remainingSeconds)
+        : null,
+    ]
+      .filter(Boolean)
+      .join(" • ");
+  }
+
+  if (item.stage === "finalizing") {
+    return `${fileLabel} • Finalizing source…`;
+  }
+
+  if (item.stage === "done") {
+    return `${fileLabel} • Added to project`;
+  }
+
+  return `${fileLabel} • Upload failed`;
 }
 
 function isSourceBody(value: unknown): value is { source: SourceSummary } {
@@ -71,12 +193,17 @@ export function SourcesPane({ projectId, project, onSourcesChange }: SourcesPane
   const [now, setNow] = useState(() => Date.now());
   const [progressWarning, setProgressWarning] = useState<string | null>(null);
 
-  const [file, setFile] = useState<File | null>(null);
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [fileInputKey, setFileInputKey] = useState(0);
+  const [uploadQueue, setUploadQueue] = useState<UploadQueueItem[]>([]);
+  const [queueRunning, setQueueRunning] = useState(false);
   const [youTubeUrl, setYouTubeUrl] = useState("");
   const [articleUrl, setArticleUrl] = useState("");
 
   const hasProcessing = sources.some((source) => source.status === "processing");
+  const hasActiveUpload = uploadQueue.some((item) =>
+    isActiveUploadStage(item.stage),
+  );
   const shouldPoll = hasProcessing || pendingAction !== null;
 
   useEffect(() => {
@@ -122,10 +249,10 @@ export function SourcesPane({ projectId, project, onSourcesChange }: SourcesPane
   }, [authLoading, projectId, router, shouldPoll, user, onSourcesChange]);
 
   useEffect(() => {
-    if (!hasProcessing) return;
+    if (!hasProcessing && !hasActiveUpload) return;
     const interval = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(interval);
-  }, [hasProcessing]);
+  }, [hasProcessing, hasActiveUpload]);
 
   useEffect(() => {
     if (authLoading || !user || !projectId) return;
@@ -155,9 +282,6 @@ export function SourcesPane({ projectId, project, onSourcesChange }: SourcesPane
           throw new Error("The project response was incomplete.");
         }
 
-        if (project) {
-          // Already loaded from parent
-        }
         setSources(sourcesBody.sources ?? []);
         onSourcesChange?.(sourcesBody.sources ?? []);
       } catch (error) {
@@ -194,6 +318,12 @@ export function SourcesPane({ projectId, project, onSourcesChange }: SourcesPane
     ]);
   };
 
+  const updateUploadItem = (id: string, patch: Partial<UploadQueueItem>) => {
+    setUploadQueue((current) =>
+      current.map((item) => (item.id === id ? { ...item, ...patch } : item)),
+    );
+  };
+
   const failAction = (error: unknown) => {
     if (error instanceof ApiClientError) {
       if (isSourceBody(error.body)) {
@@ -209,23 +339,44 @@ export function SourcesPane({ projectId, project, onSourcesChange }: SourcesPane
     );
   };
 
+  const sendSourceForm = async (formData: FormData): Promise<SourceSummary> => {
+    const response = await apiFetch(`/api/projects/${projectId}/sources`, {
+      method: "POST",
+      body: formData,
+    });
+    const body = (await response.json()) as { source?: SourceSummary };
+
+    if (!body.source) {
+      throw new Error("The server did not return the processed source.");
+    }
+
+    return body.source;
+  };
+
+  const sendSourceJson = async (
+    payload: Record<string, unknown>,
+  ): Promise<SourceSummary> => {
+    const response = await apiFetch(`/api/projects/${projectId}/sources`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    const body = (await response.json()) as { source?: SourceSummary };
+
+    if (!body.source) {
+      throw new Error("The server did not return the processed source.");
+    }
+
+    return body.source;
+  };
+
   const submitSource = async (formData: FormData, pendingName: string) => {
     setPendingAction(pendingName);
     setActionError(null);
 
     try {
-      const response = await apiFetch(`/api/projects/${projectId}/sources`, {
-        method: "POST",
-        body: formData,
-      });
-      const body = (await response.json()) as { source?: SourceSummary };
-
-      if (!body.source) {
-        throw new Error("The server did not return the processed source.");
-      }
-
-      upsertSource(body.source);
-      return body.source;
+      const source = await sendSourceForm(formData);
+      upsertSource(source);
+      return source;
     } catch (error) {
       failAction(error);
       return null;
@@ -234,29 +385,196 @@ export function SourcesPane({ projectId, project, onSourcesChange }: SourcesPane
     }
   };
 
+  const queueErrorMessage = (error: unknown): string => {
+    if (error instanceof ApiClientError && error.status === 401) {
+      router.replace("/signin");
+    }
+    return error instanceof Error
+      ? error.message
+      : "This file could not be added.";
+  };
+
+  const uploadQueueFile = async (
+    file: File,
+    item: UploadQueueItem,
+  ): Promise<void> => {
+    const type = fileSourceType(file);
+
+    if (!type) {
+      throw new Error("Only PDF, DOCX, and PPTX files are supported.");
+    }
+    if (file.size === 0) {
+      throw new Error("This file is empty.");
+    }
+    if (file.size > SOURCE_MAX_FILE_BYTES) {
+      throw new Error("Files must be 100 MB or smaller.");
+    }
+
+    updateUploadItem(item.id, {
+      startedAt: item.startedAt ?? Date.now(),
+      type,
+      stage: "splitting",
+      error: null,
+    });
+
+    const split = await splitFileForUpload(file);
+
+    if (!split.split && file.size <= DIRECT_FILE_MAX_BYTES) {
+      updateUploadItem(item.id, {
+        type,
+        stage: "uploading",
+        totalParts: 1,
+        partsCompleted: 0,
+      });
+
+      const formData = new FormData();
+      formData.append("type", type);
+      formData.append("file", file);
+
+      const source = await sendSourceForm(formData);
+      upsertSource(source);
+      updateUploadItem(item.id, {
+        type,
+        stage: "done",
+        totalParts: 1,
+        partsCompleted: 1,
+      });
+      return;
+    }
+
+    const totalParts = split.parts.length;
+    updateUploadItem(item.id, {
+      type,
+      totalParts,
+      partsCompleted: 0,
+      stage: "uploading",
+    });
+
+    const parent = await sendSourceJson({
+      action: "init",
+      type,
+      fileName: file.name,
+      fileSize: file.size,
+      totalParts,
+      ...(split.totalPages > 0 ? { totalPages: split.totalPages } : {}),
+    });
+    upsertSource(parent);
+
+    try {
+      for (let index = 0; index < split.parts.length; index += 1) {
+        const part = split.parts[index];
+        if (!part) {
+          throw new Error("The file split produced an empty part.");
+        }
+
+        updateUploadItem(item.id, {
+          stage: "uploading",
+          totalParts,
+          partsCompleted: index,
+        });
+
+        const formData = new FormData();
+        formData.append("parentSourceId", parent.id);
+        formData.append("partIndex", String(index + 1));
+        formData.append("pageOffset", String(part.pageOffset));
+        formData.append(
+          "file",
+          new Blob([bytesToArrayBuffer(part.bytes)], {
+            type: FILE_MIME_TYPES[type],
+          }),
+          // Keep the original file name so DOCX citation URLs and source names
+          // match the document the teacher uploaded, not a temporary part.
+          file.name,
+        );
+
+        const source = await sendSourceForm(formData);
+        upsertSource(source);
+        updateUploadItem(item.id, { partsCompleted: index + 1 });
+      }
+
+      updateUploadItem(item.id, { stage: "finalizing" });
+      const completed = await sendSourceJson({
+        action: "finalize",
+        parentSourceId: parent.id,
+        status: "ready",
+      });
+      upsertSource(completed);
+      updateUploadItem(item.id, {
+        stage: "done",
+        partsCompleted: totalParts,
+      });
+    } catch (error) {
+      const message = queueErrorMessage(error);
+
+      try {
+        await sendSourceJson({
+          action: "finalize",
+          parentSourceId: parent.id,
+          status: "failed",
+          error: message,
+        });
+      } catch (finalizeError) {
+        if (
+          finalizeError instanceof ApiClientError &&
+          isSourceBody(finalizeError.body)
+        ) {
+          upsertSource(finalizeError.body.source);
+        }
+      }
+
+      throw error;
+    }
+  };
+
   const handleFileSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setActionError(null);
 
-    if (!file) {
-      setActionError("Choose a PDF, DOCX, or PPTX file first.");
+    if (selectedFiles.length === 0) {
+      setActionError("Choose at least one PDF, DOCX, or PPTX file.");
       return;
     }
 
-    const sourceType = fileSourceType(file);
-    if (!sourceType) {
-      setActionError("Only PDF, DOCX, and PPTX files are supported.");
-      return;
-    }
+    const files = [...selectedFiles];
+    const queue: UploadQueueItem[] = files.map((file, index) => ({
+      id: `${Date.now()}-${index}-${Math.random().toString(36).slice(2)}`,
+      fileName: file.name,
+      fileSize: file.size,
+      type: fileSourceType(file),
+      fileIndex: index + 1,
+      fileCount: files.length,
+      stage: "waiting",
+      totalParts: null,
+      partsCompleted: 0,
+      startedAt: null,
+      error: null,
+    }));
 
-    const formData = new FormData();
-    formData.append("type", sourceType);
-    formData.append("file", file);
+    setUploadQueue(queue);
+    setSelectedFiles([]);
+    setFileInputKey((key) => key + 1);
+    setQueueRunning(true);
 
-    const source = await submitSource(formData, "file");
-    if (source) {
-      setFile(null);
-      setFileInputKey((key) => key + 1);
+    try {
+      for (let index = 0; index < files.length; index += 1) {
+        const file = files[index];
+        const item = queue[index];
+        if (!file || !item) continue;
+
+        try {
+          await uploadQueueFile(file, item);
+        } catch (error) {
+          const message = queueErrorMessage(error);
+          updateUploadItem(item.id, { stage: "failed", error: message });
+
+          if (error instanceof ApiClientError && isSourceBody(error.body)) {
+            upsertSource(error.body.source);
+          }
+        }
+      }
+    } finally {
+      setQueueRunning(false);
+      setReloadKey((key) => key + 1);
     }
   };
 
@@ -344,7 +662,13 @@ export function SourcesPane({ projectId, project, onSourcesChange }: SourcesPane
     await submitSource(formData, `retry-${source.id}`);
   };
 
-  const busy = pendingAction !== null;
+  const clearFinishedUploads = () => {
+    setUploadQueue((current) =>
+      current.filter((item) => isActiveUploadStage(item.stage)),
+    );
+  };
+
+  const busy = pendingAction !== null || queueRunning;
 
   if (authLoading || (loading && !project)) {
     return (
@@ -402,46 +726,164 @@ export function SourcesPane({ projectId, project, onSourcesChange }: SourcesPane
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
         <section>
           <p className="text-sm text-slate-600 mb-3">
-            Files are parsed on the server, split into citation-preserving chunks,
-            embedded in batches, and stored under your project. Large documents show
-            live chunk progress and an estimate of the remaining time.
+            Upload one or more books and documents. PDF, DOCX, and PPTX files up to{" "}
+            {Math.round(SOURCE_MAX_FILE_BYTES / (1024 * 1024))} MB are split
+            automatically in your browser, then reassembled on the server as one
+            unified source with page numbers, slides, and headings preserved for
+            citations.
           </p>
 
           <div className="space-y-3">
             <form onSubmit={handleFileSubmit} className="rounded-lg border border-slate-300 p-4">
-              <label htmlFor="document-file" className="block text-sm font-medium text-slate-700 mb-1">
-                Upload Document (PDF / DOCX / PPTX)
+              <label htmlFor="document-files" className="block text-sm font-medium text-slate-700 mb-1">
+                Upload Documents (PDF / DOCX / PPTX)
               </label>
               <input
                 key={fileInputKey}
-                id="document-file"
+                id="document-files"
                 type="file"
+                multiple
                 accept=".pdf,.docx,.pptx"
                 onChange={(event) => {
-                  setFile(event.target.files?.[0] ?? null);
+                  setSelectedFiles(Array.from(event.target.files ?? []));
                   setActionError(null);
                 }}
                 disabled={busy}
                 className="block w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 file:mr-3 file:rounded file:border-0 file:bg-slate-100 file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-slate-700 disabled:bg-slate-50"
               />
               <p className="mt-2 text-xs text-slate-500">
-                Maximum 10 MB. File contents are processed in memory and are not stored as public files.
+                Up to 100 MB per file. PDFs larger than{" "}
+                {formatFileSize(FILE_SPLIT_THRESHOLD_BYTES)} or{" "}
+                {PDF_SPLIT_THRESHOLD_PAGES} pages are split into sequential page
+                ranges, DOCX files into paragraph sections, and PPTX files into
+                batches of about {PPTX_SPLIT_THRESHOLD_SLIDES} slides. Each part
+                stays under Vercel&apos;s 4.5 MB body limit and 60-second function
+                timeout. Select multiple files to process them in order.
               </p>
+              {selectedFiles.length > 0 ? (
+                <p
+                  className="mt-2 break-all text-xs text-slate-600"
+                  aria-live="polite"
+                >
+                  {selectedFiles.length === 1
+                    ? selectedFiles[0]?.name
+                    : `${selectedFiles.length} files selected: ${selectedFiles
+                        .map((file) => file.name)
+                        .join(", ")}`}
+                </p>
+              ) : null}
               <button
                 type="submit"
-                disabled={busy || !file}
+                disabled={busy || selectedFiles.length === 0}
                 className="mt-3 inline-flex items-center justify-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
               >
-                {pendingAction === "file" ? (
+                {queueRunning ? (
                   <>
                     <Spinner className="h-3.5 w-3.5" />
                     Uploading…
                   </>
+                ) : selectedFiles.length > 1 ? (
+                  `Upload ${selectedFiles.length} Documents`
                 ) : (
                   "Upload Document"
                 )}
               </button>
             </form>
+
+            {uploadQueue.length > 0 ? (
+              <section aria-label="Upload queue">
+                <div className="mb-2 flex items-center justify-between gap-3">
+                  <h4 className="text-sm font-semibold text-slate-900">
+                    Upload queue
+                  </h4>
+                  {!queueRunning ? (
+                    <button
+                      type="button"
+                      onClick={clearFinishedUploads}
+                      className="text-xs font-medium text-slate-600 underline underline-offset-4 hover:text-slate-900"
+                    >
+                      Clear finished
+                    </button>
+                  ) : null}
+                </div>
+                <ul className="space-y-2">
+                  {uploadQueue.map((item) => {
+                    const active = isActiveUploadStage(item.stage);
+                    const percent =
+                      item.totalParts && item.totalParts > 0
+                        ? Math.round(
+                            (item.partsCompleted / item.totalParts) * 100,
+                          )
+                        : item.stage === "done"
+                          ? 100
+                          : 0;
+
+                    return (
+                      <li
+                        key={item.id}
+                        className="rounded-lg border border-slate-300 px-3 py-2"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-sm font-medium text-slate-900">
+                              {item.fileName}
+                            </p>
+                            <p
+                              className={`mt-0.5 text-xs ${
+                                item.stage === "failed"
+                                  ? "text-red-700"
+                                  : "text-slate-500"
+                              }`}
+                              aria-live="polite"
+                            >
+                              {active ? (
+                                <Spinner className="mr-1.5 inline h-3 w-3 align-[-2px]" />
+                              ) : null}
+                              {uploadStatusText(item, now)}
+                            </p>
+                            {item.error ? (
+                              <p className="mt-1 rounded-md bg-red-50 px-2 py-1 text-xs text-red-800">
+                                {item.error}
+                              </p>
+                            ) : null}
+                            {item.totalParts && item.totalParts > 1 ? (
+                              <div className="mt-2 max-w-sm space-y-1">
+                                <div
+                                  role="progressbar"
+                                  aria-label={`${item.fileName} parts uploaded`}
+                                  aria-valuemin={0}
+                                  aria-valuemax={item.totalParts}
+                                  aria-valuenow={Math.min(
+                                    item.partsCompleted,
+                                    item.totalParts,
+                                  )}
+                                  className="h-1.5 overflow-hidden rounded-full bg-slate-200"
+                                >
+                                  <div
+                                    className="h-full bg-blue-700"
+                                    style={{ width: `${percent}%` }}
+                                  />
+                                </div>
+                                <p className="text-xs text-slate-500">
+                                  {Math.min(
+                                    item.partsCompleted,
+                                    item.totalParts,
+                                  )}{" "}
+                                  of {item.totalParts} parts uploaded
+                                </p>
+                              </div>
+                            ) : null}
+                          </div>
+                          <span className="shrink-0 text-xs text-slate-500">
+                            {formatFileSize(item.fileSize)}
+                          </span>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            ) : null}
 
             <form onSubmit={handleYouTubeSubmit} className="rounded-lg border border-slate-300 p-4">
               <label htmlFor="youtube-url" className="block text-sm font-medium text-slate-700 mb-1">
@@ -541,6 +983,7 @@ export function SourcesPane({ projectId, project, onSourcesChange }: SourcesPane
                     ? estimateRemainingSeconds(source, now)
                     : null;
                 const providerLabel = embeddingProviderLabel(source.embeddingProvider);
+                const partsLabel = sourcePartsLabel(source);
 
                 return (
                   <li key={source.id} className="px-4 py-3">
@@ -565,12 +1008,12 @@ export function SourcesPane({ projectId, project, onSourcesChange }: SourcesPane
                           {source.status === "ready"
                             ? `${source.chunkCount} ${source.chunkCount === 1 ? "chunk" : "chunks"} embedded${
                                 providerLabel ? ` · via ${providerLabel}` : ""
-                              }`
+                              }${partsLabel ? ` · ${partsLabel}` : ""}`
                             : source.status === "processing"
                             ? processingStageLabel(source)
                             : source.status === "queued"
                             ? "Waiting to be processed"
-                            : "Processing failed"}
+                            : `Processing failed${partsLabel ? ` · ${partsLabel}` : ""}`}
                           {source.fileName ? ` · ${source.fileName}` : ""}
                         </p>
 

@@ -7,20 +7,33 @@ import { apiFetch, ApiClientError } from "@/lib/api/client";
 import type { Slide, Citation, DeckWithMeta } from "@/lib/validation/slide-schema";
 import { SlideDeckSchema } from "@/lib/validation/slide-schema";
 import type { SlideGenerationProgress } from "@/lib/projects/progress";
-import { LAYOUT_LABELS } from "./layouts";
+import type { ProjectSummary } from "@/lib/projects/types";
+import type { SlideTheme } from "@/lib/validation/theme-schema";
+import {
+  CUSTOM_SLIDE_THEME_ID,
+  DEFAULT_SLIDE_THEME_ID,
+  availableSlideThemes,
+  resolveSlideTheme,
+} from "@/lib/design/slide-themes";
+import { extractPptxTheme } from "@/lib/design/pptx-theme";
+import { SOURCE_MAX_FILE_BYTES } from "@/lib/sources/upload-limits";
 import { SlidePreview } from "./slide-preview";
 import { SlideEditorForm } from "./slide-editor-form";
 import { SlidePassages } from "./slide-passages";
 import { SlideList } from "./slide-list";
 import { SlideGenerationProgressView } from "./slide-generation-progress";
+import { rasterizeMermaidSvgs } from "@/lib/visuals/mermaid-rasterize";
 
 interface SlidesTabProps {
   projectId: string;
   projectSubject: string;
+  projectThemeId: string | null;
+  projectCustomTheme: SlideTheme | null;
   deck: DeckWithMeta | null;
   locked: boolean;
   active: boolean;
   onDeckChange: (deck: DeckWithMeta | null) => void;
+  onThemeChange: (themeId: string, customTheme: SlideTheme | null) => void;
   slideGeneration: SlideGenerationProgress | null;
   progressNow: number;
 }
@@ -83,16 +96,31 @@ function deckEditSignature(deck: DeckWithMeta | null): string {
 export function SlidesTab({
   projectId,
   projectSubject,
+  projectThemeId,
+  projectCustomTheme,
   deck,
   locked,
   active,
   onDeckChange,
+  onThemeChange,
   slideGeneration,
   progressNow,
 }: SlidesTabProps) {
   const router = useRouter();
 
   const [selectedSlideId, setSelectedSlideId] = useState<string | null>(null);
+
+  const [themeSaving, setThemeSaving] = useState(false);
+  const [themeImporting, setThemeImporting] = useState(false);
+  const [themeError, setThemeError] = useState<string | null>(null);
+  const [themeNotice, setThemeNotice] = useState<string | null>(null);
+  const themeFileRef = useRef<HTMLInputElement>(null);
+
+  // Theme selection is controlled by the parent via props so the dropdown,
+  // preview, and server always agree. Local state would need a sync effect
+  // which triggers cascading re-renders.
+  const themeId = projectThemeId ?? DEFAULT_SLIDE_THEME_ID;
+  const customTheme = projectCustomTheme;
   const [instruction, setInstruction] = useState("");
   const [regenerating, setRegenerating] = useState(false);
   const [regenError, setRegenError] = useState<string | null>(null);
@@ -385,6 +413,150 @@ export function SlidesTab({
     }
   };
 
+  const activeTheme = resolveSlideTheme(themeId, customTheme);
+  const themeOptions = availableSlideThemes(customTheme);
+
+  const persistTheme = async (
+    nextThemeId: string,
+    nextCustomTheme?: SlideTheme,
+    successMessage?: string,
+  ): Promise<boolean> => {
+    setThemeSaving(true);
+    setThemeError(null);
+    setThemeNotice(null);
+
+    try {
+      const response = await apiFetch(`/api/projects/${projectId}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          action: "set-theme",
+          themeId: nextThemeId,
+          ...(nextCustomTheme ? { customTheme: nextCustomTheme } : {}),
+        }),
+      });
+
+      const body = (await response.json()) as { project?: ProjectSummary };
+      if (!body.project) {
+        throw new Error("The server did not return the updated project.");
+      }
+
+      const savedThemeId = body.project.slideThemeId ?? DEFAULT_SLIDE_THEME_ID;
+      onThemeChange(savedThemeId, body.project.customSlideTheme);
+
+      const savedTheme = resolveSlideTheme(
+        savedThemeId,
+        body.project.customSlideTheme,
+      );
+      setThemeNotice(
+        successMessage ?? `Theme changed to ${savedTheme.name}.`,
+      );
+      return true;
+    } catch (error) {
+      if (error instanceof ApiClientError && error.status === 401) {
+        router.replace("/signin");
+        return false;
+      }
+
+      setThemeError(
+        error instanceof Error
+          ? error.message
+          : "The slide theme could not be saved.",
+      );
+      return false;
+    } finally {
+      setThemeSaving(false);
+    }
+  };
+
+  const [exporting, setExporting] = useState(false);
+
+  const handleExportPPTX = async () => {
+    if (!deck || exporting) return;
+
+    setExporting(true);
+    setThemeError(null);
+    setThemeNotice("Preparing export…");
+
+    try {
+      const mermaidPngDataUrls = await rasterizeMermaidSvgs();
+
+      const response = await apiFetch(`/api/projects/${projectId}/export`, {
+        method: "POST",
+        body: JSON.stringify({ mermaidPngDataUrls }),
+      });
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}));
+        throw new ApiClientError(
+          errorData.error ?? `Export failed with status ${response.status}`,
+          response.status,
+        );
+      }
+
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = response.headers.get("Content-Disposition")?.split("filename=")[1]?.replace(/"/g, "") ?? "lecture-deck.pptx";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+
+      setThemeNotice(`Exported "${deck.title}" as .pptx successfully.`);
+    } catch (error) {
+      if (error instanceof ApiClientError && error.status === 401) {
+        router.replace("/signin");
+        return;
+      }
+      setThemeError(
+        error instanceof Error
+          ? `Export failed: ${error.message}`
+          : "Export failed. Please try again.",
+      );
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleThemeFileSelected = async (
+    event: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+
+    if (!/\.pptx$/i.test(file.name)) {
+      setThemeError("Choose a .pptx file to import a theme.");
+      return;
+    }
+    if (file.size > SOURCE_MAX_FILE_BYTES) {
+      setThemeError("Theme files must be 100 MB or smaller.");
+      return;
+    }
+
+    setThemeImporting(true);
+    setThemeError(null);
+    setThemeNotice(null);
+
+    try {
+      const parsedTheme = await extractPptxTheme(file);
+      await persistTheme(
+        CUSTOM_SLIDE_THEME_ID,
+        parsedTheme,
+        `Imported "${parsedTheme.name}" and applied it to the deck.`,
+      );
+    } catch (error) {
+      setThemeError(
+        error instanceof Error
+          ? error.message
+          : "The .pptx theme could not be imported.",
+      );
+    } finally {
+      setThemeImporting(false);
+    }
+  };
+
   if (locked) {
     return (
       <div className="flex h-full flex-1 flex-col items-center justify-center p-8 text-center">
@@ -467,6 +639,64 @@ export function SlidesTab({
           </p>
 
           <div className="flex items-center gap-3">
+            {/* Theme selector */}
+            <div className="flex items-center gap-2">
+              <label
+                htmlFor="slide-theme-select"
+                className="text-xs text-slate-500"
+              >
+                Theme
+              </label>
+              <select
+                id="slide-theme-select"
+                value={themeId}
+                onChange={(event) => {
+                  const next = event.target.value;
+                  if (next === CUSTOM_SLIDE_THEME_ID && !customTheme) {
+                    setThemeError(
+                      "Import a .pptx theme before selecting the custom theme.",
+                    );
+                    return;
+                  }
+                  void persistTheme(next);
+                }}
+                disabled={themeSaving}
+                className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200 disabled:opacity-50"
+              >
+                {themeOptions.map((theme) => (
+                  <option key={theme.id} value={theme.id}>
+                    {theme.name}
+                  </option>
+                ))}
+              </select>
+              {themeSaving && <Spinner className="h-3.5 w-3.5" />}
+              <label
+                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-medium transition-colors ${
+                  themeImporting
+                    ? "border-blue-300 bg-blue-50 text-blue-700"
+                    : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                {themeImporting ? (
+                  <>
+                    <Spinner className="h-3.5 w-3.5" />
+                    Importing…
+                  </>
+                ) : (
+                  "Import .pptx Theme"
+                )}
+                <input
+                  ref={themeFileRef}
+                  type="file"
+                  accept=".pptx"
+                  className="sr-only"
+                  onChange={(event) => void handleThemeFileSelected(event)}
+                  disabled={themeImporting}
+                  aria-label="Import .pptx theme file"
+                />
+              </label>
+            </div>
+
             {saving ? (
               <span className="flex items-center gap-1.5 text-xs text-slate-500">
                 <Spinner className="h-3.5 w-3.5" />
@@ -490,6 +720,29 @@ export function SlidesTab({
             >
               Save now
             </button>
+
+            {deck && !locked && (
+              <button
+                type="button"
+                onClick={handleExportPPTX}
+                disabled={exporting}
+                className="inline-flex items-center gap-1.5 rounded-md bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-slate-400"
+              >
+                {exporting ? (
+                  <>
+                    <Spinner className="h-3.5 w-3.5" />
+                    Exporting…
+                  </>
+                ) : (
+                  <>
+                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                    </svg>
+                    Export .pptx
+                  </>
+                )}
+              </button>
+            )}
           </div>
         </div>
 
@@ -523,9 +776,41 @@ export function SlidesTab({
               </div>
             )}
 
+            {themeError && (
+              <div
+                role="alert"
+                className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+              >
+                {themeError}
+                <button
+                  type="button"
+                  onClick={() => setThemeError(null)}
+                  className="mt-2 font-medium underline underline-offset-4"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+
+            {themeNotice && (
+              <div
+                role="status"
+                className="rounded-md border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800"
+              >
+                {themeNotice}
+                <button
+                  type="button"
+                  onClick={() => setThemeNotice(null)}
+                  className="ml-3 font-medium underline underline-offset-4"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+
             {selectedSlide ? (
               <>
-                <SlidePreview slide={selectedSlide} />
+                <SlidePreview slide={selectedSlide} theme={activeTheme} />
 
                 <SlideEditorForm
                   key={`${deck.deckId}:${selectedSlide.id}`}

@@ -720,10 +720,19 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
                   projectSubject={
                     project?.subject?.trim() || project?.title?.trim() || ""
                   }
+                  projectThemeId={project?.slideThemeId ?? null}
+                  projectCustomTheme={project?.customSlideTheme ?? null}
                   deck={deck}
                   locked={!outlineApproved}
                   active={activeTab === "slides"}
                   onDeckChange={setDeck}
+                  onThemeChange={(themeId, customTheme) => {
+                    setProject((prev) =>
+                      prev
+                        ? { ...prev, slideThemeId: themeId, customSlideTheme: customTheme }
+                        : prev,
+                    );
+                  }}
                   slideGeneration={
                     activeGeneration === "generate-slides"
                       ? slideProgress
@@ -749,6 +758,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
               vertical
             />
             <StudioPane
+              projectId={projectId}
               outline={outline}
               deck={deck}
               deckHistory={deckHistory}

@@ -6,6 +6,7 @@ import {
   estimateRemainingSeconds,
   formatRemainingSeconds,
   processingStageLabel,
+  sourcePartsLabel,
 } from "@/lib/projects/progress";
 
 const EMBEDDING_STARTED_AT = "2026-01-01T00:00:00.000Z";
@@ -117,6 +118,43 @@ describe("source progress helpers", () => {
     ).toBe("Saving chunks: 600 / 600 stored");
   });
 
+  it("adds the current part to a split PDF's processing label", () => {
+    expect(
+      processingStageLabel({
+        stage: "parsing",
+        type: "pdf",
+        chunksCompleted: 0,
+        totalChunks: 0,
+        totalParts: 5,
+        partsCompleted: 1,
+      }),
+    ).toBe("Parsing document… · Part 2 of 5");
+
+    expect(
+      processingStageLabel({
+        stage: "embedding",
+        type: "pdf",
+        chunksCompleted: 10,
+        totalChunks: 40,
+        totalParts: 5,
+        partsCompleted: 4,
+      }),
+    ).toBe(
+      "Embedding chunks: 10 / 40 completed (30 remaining) · Part 5 of 5",
+    );
+  });
+
+  it("reports completed parts for ready and failed split sources", () => {
+    expect(sourcePartsLabel({ totalParts: 5, partsCompleted: 5 })).toBe(
+      "5 of 5 parts",
+    );
+    expect(sourcePartsLabel({ totalParts: 5, partsCompleted: 2 })).toBe(
+      "2 of 5 parts",
+    );
+    expect(sourcePartsLabel({ totalParts: 1, partsCompleted: 1 })).toBeNull();
+    expect(sourcePartsLabel({ totalParts: 0, partsCompleted: 0 })).toBeNull();
+  });
+
   it("labels embedding providers", () => {
     expect(embeddingProviderLabel("gemini")).toBe("Gemini");
     expect(embeddingProviderLabel("nvidia")).toBe("NVIDIA NIM");
@@ -139,6 +177,8 @@ describe("toSourceSummary progress fields", () => {
       error: null,
       chunksCompleted: 100,
       totalChunks: 400,
+      totalParts: 5,
+      partsCompleted: 2,
       startedAt: new Date("2026-01-01T00:00:00Z"),
       embeddingStartedAt: new Date("2026-01-01T00:00:10Z"),
       embeddingProvider: "nvidia",
@@ -152,6 +192,8 @@ describe("toSourceSummary progress fields", () => {
     expect(summary.startedAt).toBe("2026-01-01T00:00:00.000Z");
     expect(summary.embeddingStartedAt).toBe("2026-01-01T00:00:10.000Z");
     expect(summary.embeddingProvider).toBe("nvidia");
+    expect(summary.totalParts).toBe(5);
+    expect(summary.partsCompleted).toBe(2);
   });
 
   it("drops unknown stage and provider values instead of inventing them", () => {
@@ -169,5 +211,7 @@ describe("toSourceSummary progress fields", () => {
     expect(summary.chunksCompleted).toBe(0);
     expect(summary.totalChunks).toBe(0);
     expect(summary.startedAt).toBeNull();
+    expect(summary.totalParts).toBe(0);
+    expect(summary.partsCompleted).toBe(0);
   });
 });

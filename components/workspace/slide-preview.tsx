@@ -1,75 +1,421 @@
 "use client";
 
+import type { CSSProperties, ReactNode } from "react";
 import { getDisplayImageUrl } from "@/lib/visuals/image-url";
 import type { Slide } from "@/lib/validation/slide-schema";
 import { LAYOUT_LABELS } from "@/lib/validation/slide-schema";
+import type { SlideTheme } from "@/lib/validation/theme-schema";
 import { MermaidRenderer } from "./mermaid-renderer";
 
+interface SlidePreviewProps {
+  slide: Slide;
+  theme: SlideTheme;
+}
+
 /**
- * Read-only rendering of the current slide. It updates on every keystroke so
- * the form and the finished slide never drift apart.
+ * Read-only 16:9 rendering of the current slide. Sizes use container query
+ * units so the same markup stays proportional from the editor pane to a full
+ * projector preview. It updates on every keystroke.
  */
-export function SlidePreview({ slide }: { slide: Slide }) {
+export function SlidePreview({ slide, theme }: SlidePreviewProps) {
   const bullets = slide.bullets.filter((point) => point.trim());
-  const hasVisual = Boolean(slide.image || slide.mermaidCode);
+  const titleIsTitle = slide.layout === "Title";
+  const titleLength = slide.title.trim().length;
+  const titleScale = titleLength > 70 ? 0.72 : titleLength > 45 ? 0.85 : 1;
+  const titleSize = `${(titleIsTitle ? 6.2 : 4.3) * titleScale}cqw`;
+  const bulletSize = bullets.length > 5 ? "1.55cqw" : "1.75cqw";
+  const hasDiagram = Boolean(slide.mermaidCode);
+  const hasImage = Boolean(slide.image);
+
+  const bodyText: CSSProperties = {
+    fontFamily: theme.bodyFont,
+    color: theme.text,
+  };
+
+  const surfacePanel: CSSProperties = {
+    backgroundColor: theme.surface,
+    borderRadius: "0.8cqw",
+    padding: "1.6cqw 1.8cqw",
+    ...bodyText,
+  };
+
+  const bulletList = (items: string[], size = bulletSize): ReactNode => (
+    <ul className="space-y-[1.15cqw]">
+      {items.map((point, index) => (
+        <li
+          key={`${slide.id}-bullet-${index}`}
+          className="flex items-start"
+          style={{ gap: "1.15cqw", fontSize: size, lineHeight: 1.38 }}
+        >
+          <span
+            aria-hidden="true"
+            className="shrink-0"
+            style={{
+              width: "0.75cqw",
+              height: "0.75cqw",
+              marginTop: "0.58cqw",
+              borderRadius: "9999px",
+              backgroundColor: theme.accent,
+            }}
+          />
+          <span>{point}</span>
+        </li>
+      ))}
+    </ul>
+  );
+
+  const agendaList = (items: string[]): ReactNode => (
+    <ol className="space-y-[1.35cqw]">
+      {items.map((point, index) => (
+        <li
+          key={`${slide.id}-agenda-${index}`}
+          className="flex items-start"
+          style={{ gap: "1.4cqw", fontSize: "1.9cqw", lineHeight: 1.35 }}
+        >
+          <span
+            className="shrink-0 font-semibold tabular-nums"
+            style={{
+              color: theme.accent,
+              fontFamily: theme.headingFont,
+              minWidth: "2.6cqw",
+            }}
+          >
+            {String(index + 1).padStart(2, "0")}
+          </span>
+          <span>{point}</span>
+        </li>
+      ))}
+    </ol>
+  );
+
+  const subtitleBlock = (text: string): ReactNode => (
+    <p style={{ ...surfacePanel, fontSize: "1.95cqw", lineHeight: 1.4 }}>
+      {text}
+    </p>
+  );
+
+  const imagePanel = (): ReactNode =>
+    slide.image ? (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        src={getDisplayImageUrl(slide.image.url)}
+        alt={slide.image.attribution}
+        className="h-full w-full rounded-[0.8cqw] object-contain"
+        style={{ backgroundColor: theme.surface }}
+      />
+    ) : null;
+
+  const diagramPanel = (): ReactNode => (
+    <div
+      className="flex h-full min-h-0 w-full items-center justify-center overflow-hidden"
+      style={{ backgroundColor: theme.surface, borderRadius: "0.8cqw" }}
+    >
+      {hasDiagram ? (
+        <MermaidRenderer
+          code={slide.mermaidCode ?? ""}
+          type={slide.mermaidType ?? "flowchart"}
+          variant="slide"
+          maxHeight={290}
+          className="w-full"
+        />
+      ) : hasImage ? (
+        imagePanel()
+      ) : slide.suggestedVisual ? (
+        <p
+          className="px-[2cqw] text-center italic"
+          style={{ fontSize: "1.4cqw", color: theme.muted }}
+        >
+          {slide.suggestedVisual}
+        </p>
+      ) : (
+        <p
+          className="px-[2cqw] text-center italic"
+          style={{ fontSize: "1.4cqw", color: theme.muted }}
+        >
+          Diagram area
+        </p>
+      )}
+    </div>
+  );
+
+  const tableBlock = (): ReactNode => {
+    if (!slide.table) return bulletList(bullets);
+    const { headers, rows } = slide.table;
+
+    return (
+      <table
+        className="w-full border-collapse"
+        style={{ fontSize: "1.5cqw", lineHeight: 1.3 }}
+      >
+        <thead>
+          <tr>
+            {headers.map((header, index) => (
+              <th
+                key={`${slide.id}-head-${index}`}
+                className="px-[1.2cqw] py-[0.9cqw] text-left font-semibold"
+                style={{
+                  backgroundColor: theme.primary,
+                  color: theme.background,
+                  fontFamily: theme.headingFont,
+                }}
+              >
+                {header}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {(rows ?? []).map((row, rowIndex) => (
+            <tr key={`${slide.id}-row-${rowIndex}`}>
+              {headers.map((_, cellIndex) => (
+                <td
+                  key={`${slide.id}-cell-${rowIndex}-${cellIndex}`}
+                  className="px-[1.2cqw] py-[0.8cqw] align-top"
+                  style={{
+                    borderBottom: `0.1cqw solid ${theme.surface}`,
+                    color: theme.text,
+                  }}
+                >
+                  {row[cellIndex] ?? ""}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    );
+  };
+
+  const content = (): ReactNode => {
+    switch (slide.layout) {
+      case "Title":
+        return (
+          <div className="flex flex-1 flex-col justify-center">
+            {slide.subtitle ? (
+              <p
+                style={{
+                  fontSize: "2.2cqw",
+                  color: theme.muted,
+                  marginTop: "1.6cqw",
+                  maxWidth: "70%",
+                  lineHeight: 1.4,
+                }}
+              >
+                {slide.subtitle}
+              </p>
+            ) : null}
+          </div>
+        );
+
+      case "Agenda":
+        return <div className="flex-1 pt-[1cqw]">{agendaList(bullets)}</div>;
+
+      case "ConceptDiagram":
+        return (
+          <div
+            className="grid min-h-0 flex-1 grid-cols-2"
+            style={{ gap: "2.4cqw" }}
+          >
+            <div className="flex min-h-0 flex-col" style={{ gap: "1.6cqw" }}>
+              {slide.subtitle ? subtitleBlock(slide.subtitle) : null}
+              <div className="min-h-0">{bulletList(bullets)}</div>
+            </div>
+            {diagramPanel()}
+          </div>
+        );
+
+      case "WorkedExample":
+        return (
+          <div
+            className="flex min-h-0 flex-1 flex-col"
+            style={{ gap: "1.6cqw" }}
+          >
+            {slide.subtitle ? subtitleBlock(slide.subtitle) : null}
+            {slide.equation ? (
+              <p
+                className="rounded-[0.6cqw] px-[1.6cqw] py-[1.1cqw]"
+                style={{
+                  backgroundColor: theme.surface,
+                  color: theme.primary,
+                  fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                  fontSize: "2.2cqw",
+                }}
+              >
+                {slide.equation}
+              </p>
+            ) : null}
+            <div className="min-h-0">{bulletList(bullets)}</div>
+          </div>
+        );
+
+      case "ComparisonTable":
+        return <div className="min-h-0 flex-1">{tableBlock()}</div>;
+
+      case "TwoColumn": {
+        const left = slide.leftColumn?.filter((item) => item.trim()) ?? [];
+        const right = slide.rightColumn?.filter((item) => item.trim()) ?? [];
+        const half = Math.ceil(bullets.length / 2);
+        const leftItems = left.length > 0 ? left : bullets.slice(0, half);
+        const rightItems = right.length > 0 ? right : bullets.slice(half);
+
+        return (
+          <div
+            className="grid min-h-0 flex-1 grid-cols-2"
+            style={{ gap: "2.4cqw" }}
+          >
+            <div style={surfacePanel}>{bulletList(leftItems, "1.6cqw")}</div>
+            <div style={surfacePanel}>{bulletList(rightItems, "1.6cqw")}</div>
+          </div>
+        );
+      }
+
+      case "ExamQA":
+        return (
+          <div
+            className="flex min-h-0 flex-1 flex-col"
+            style={{ gap: "1.6cqw" }}
+          >
+            {slide.subtitle ? subtitleBlock(slide.subtitle) : null}
+            <div
+              className="min-h-0 overflow-hidden rounded-[0.8cqw] px-[1.8cqw] py-[1.4cqw]"
+              style={{ border: `0.12cqw solid ${theme.surface}` }}
+            >
+              {bulletList(bullets, "1.65cqw")}
+            </div>
+          </div>
+        );
+
+      default:
+        return (
+          <div
+            className="flex min-h-0 flex-1 flex-col"
+            style={{ gap: "1.6cqw" }}
+          >
+            {slide.subtitle ? subtitleBlock(slide.subtitle) : null}
+            <div className="min-h-0">{bulletList(bullets)}</div>
+          </div>
+        );
+    }
+  };
+
+  // Non-diagram slides can still carry a picked image. Show it beside the
+  // text so the 16:9 canvas is not left half empty.
+  const showSideImage =
+    hasImage && !hasDiagram && slide.layout !== "TwoColumn" && slide.layout !== "ComparisonTable";
 
   return (
     <div className="rounded-lg border border-slate-200 bg-slate-100 p-3">
-      <div className="rounded-md border border-slate-200 bg-white p-5 shadow-sm">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-[11px] font-medium uppercase tracking-wide text-slate-400">
+      <div
+        data-slide-id={slide.id}
+        className="relative mx-auto w-full overflow-hidden rounded-md border border-slate-200 shadow-sm"
+        style={{
+          aspectRatio: "16 / 9",
+          backgroundColor: theme.background,
+          containerType: "inline-size",
+          ...bodyText,
+        }}
+      >
+        {theme.headerStyle === "bar" ? (
+          <>
+            <div
+              aria-hidden="true"
+              className="absolute inset-x-0 top-0 z-10"
+              style={{ height: "1.15cqw", backgroundColor: theme.primary }}
+            />
+            <div
+              aria-hidden="true"
+              className="absolute inset-x-0 z-10"
+              style={{
+                top: "1.15cqw",
+                height: "0.3cqw",
+                backgroundColor: theme.accent,
+              }}
+            />
+          </>
+        ) : null}
+
+        {theme.headerStyle === "side" ? (
+          <div
+            aria-hidden="true"
+            className="absolute inset-y-0 left-0 z-10"
+            style={{ width: "1.1cqw", backgroundColor: theme.primary }}
+          />
+        ) : null}
+
+        <div
+          className="relative flex h-full flex-col"
+          style={{ padding: "3.6cqw 4.4cqw 2.4cqw" }}
+        >
+          <header className="shrink-0">
+            <p
+              style={{
+                fontSize: "1.05cqw",
+                letterSpacing: "0.14em",
+                textTransform: "uppercase",
+                color: theme.accent,
+                fontWeight: 600,
+              }}
+            >
               Slide {slide.order + 1} · {LAYOUT_LABELS[slide.layout]}
             </p>
-            <h3 className="mt-1 break-words text-2xl font-semibold leading-tight text-slate-900">
+            <h3
+              className="break-words"
+              style={{
+                marginTop: "0.9cqw",
+                fontFamily: theme.headingFont,
+                fontSize: titleSize,
+                lineHeight: 1.12,
+                color: theme.primary,
+                fontWeight: titleIsTitle ? 700 : 600,
+                letterSpacing: titleIsTitle ? "0.01em" : 0,
+              }}
+            >
               {slide.title.trim() || "Untitled slide"}
             </h3>
+            {theme.headerStyle === "rule" ? (
+              <div
+                aria-hidden="true"
+                style={{
+                  marginTop: "1.1cqw",
+                  height: "0.25cqw",
+                  width: "16%",
+                  backgroundColor: theme.accent,
+                }}
+              />
+            ) : null}
+          </header>
+
+          <div
+            className="mt-[2cqw] flex min-h-0 flex-1 flex-col"
+            style={{ gap: "1.6cqw" }}
+          >
+            {showSideImage ? (
+              <div
+                className="grid min-h-0 flex-1"
+                style={{ gridTemplateColumns: "1.4fr 1fr", gap: "2.4cqw" }}
+              >
+                <div className="min-h-0">{content()}</div>
+                {imagePanel()}
+              </div>
+            ) : (
+              content()
+            )}
           </div>
-          {slide.image && (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={getDisplayImageUrl(slide.image.url)}
-              alt={slide.image.attribution}
-              className="h-24 w-32 shrink-0 rounded border border-slate-200 object-cover"
-            />
-          )}
+
+          <footer
+            className="mt-[1cqw] flex shrink-0 items-center justify-between"
+            style={{ fontSize: "1cqw", color: theme.muted }}
+          >
+            <span>{theme.name}</span>
+            <span>
+              {slide.citations.length > 0
+                ? `${slide.citations.length} source ${
+                    slide.citations.length === 1 ? "citation" : "citations"
+                  }`
+                : ""}
+            </span>
+          </footer>
         </div>
-
-        <div className="mt-4">
-          {bullets.length > 0 ? (
-            <ul className="space-y-1.5">
-              {bullets.map((point, index) => (
-                <li
-                  key={`${slide.id}-bullet-${index}`}
-                  className="flex items-start gap-2 text-sm leading-relaxed text-slate-700"
-                >
-                  <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-slate-400" />
-                  <span>{point}</span>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="text-sm italic text-slate-400">
-              Add key points to see them here.
-            </p>
-          )}
-        </div>
-
-        {slide.mermaidCode && (
-          <div className="mt-4 max-h-56 overflow-hidden">
-            <MermaidRenderer
-              code={slide.mermaidCode}
-              type={slide.mermaidType ?? "flowchart"}
-              caption={slide.mermaidType ?? "flowchart"}
-            />
-          </div>
-        )}
-
-        {!hasVisual && slide.suggestedVisual && (
-          <p className="mt-4 rounded border border-dashed border-slate-300 bg-slate-50 px-3 py-2 text-xs italic text-slate-500">
-            Suggested visual: {slide.suggestedVisual}
-          </p>
-        )}
       </div>
 
       {slide.speakerNotes && (

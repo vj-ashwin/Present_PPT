@@ -219,7 +219,7 @@ Layout guidance:
 - Title: title + subtitle only, no bullets.
 - Agenda: 4-7 short bullets covering the lecture flow.
 - Definition: term in title, definition in subtitle, 3-5 supporting bullets.
-- ConceptDiagram: 4-6 concept bullets plus a clear Mermaid diagram.
+- ConceptDiagram: 3-5 concept bullets plus a compact Mermaid diagram that fits a 16:9 slide.
 - WorkedExample: problem statement in subtitle, step-by-step bullets, equation optional.
 - ComparisonTable: table with headers and 3-8 rows comparing criteria.
 - TwoColumn: leftColumn and rightColumn arrays with parallel content.
@@ -237,6 +237,7 @@ Rules:
 - speakerNotes: max 4000 characters.
 - If the batch spec has mermaidCode/mermaidType, copy them exactly into the slide.
 - ConceptDiagram must include a valid mermaidCode. If the batch spec has none, create a short flowchart that teaches the concept.
+- Mermaid fit: use only flowchart TD or flowchart LR, at most 8 nodes, node labels of at most 6 words, no subgraphs, no HTML, and no long sentences. The diagram is rendered beside the bullets on a 16:9 slide and must stay readable.
 - ComparisonTable must include a table object with headers and rows, not bullets alone.
 - Use exactly these field names: bullets, citations, speakerNotes, mermaidCode, mermaidType, table, leftColumn, rightColumn. Never use outline names such as keyPoints or sourceCitations.
 - If a slide has hasImage=true, do not invent an image. The existing image is preserved automatically.
@@ -646,7 +647,7 @@ function buildSlidePrompt(
     Title: "Title slide: title + subtitle only. No bullets.",
     Agenda: "Agenda slide: 4-7 short bullet items covering the lecture flow.",
     Definition: "Definition slide: concise term + definition in subtitle, 3-5 supporting bullets.",
-    ConceptDiagram: "Concept + Diagram: title, 4-6 bullets explaining the concept, mermaidCode for diagram.",
+    ConceptDiagram: "Concept + Diagram: title, 3-5 bullets explaining the concept, and a compact mermaidCode flowchart (max 8 short-labeled nodes) for the right-hand panel.",
     WorkedExample: "Worked Example: title, problem statement in subtitle, step-by-step bullets, equation if applicable.",
     ComparisonTable: "Comparison Table: title, table with headers and 3-8 rows comparing criteria.",
     TwoColumn: "Two-Column: title, leftColumn and rightColumn arrays (3-6 items each) for parallel content.",
@@ -708,7 +709,7 @@ Rules:
 - leftColumn/rightColumn: max 7 items each, at most 300 characters.
 - table: max 6 headers, max 12 rows, each cell at most 200 characters.
 - speakerNotes: put explanations, derivations, and extended answers here (max 4000 characters).
-- mermaidCode: valid Mermaid syntax for the given mermaidType. Keep diagrams clear and educational.
+- mermaidCode: valid Mermaid syntax for the given mermaidType. Use a compact flowchart TD or LR (max 8 nodes, short labels) so it fits beside the bullets on a 16:9 slide.
 - The existing image is preserved automatically; do not invent image URLs.
 - citations: 1-8 citations. Use ONLY sourceId and location values from passages above. Never invent sources.
 - estimatedMinutes: integer 1-30.

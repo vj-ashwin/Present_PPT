@@ -370,6 +370,7 @@ export function SlideItem({
   return (
     <div
       key={slide.id}
+      data-slide-id={slide.id}
       className="rounded-lg border border-slate-200 bg-white overflow-hidden"
     >
       <div className="p-4 border-b border-slate-100 flex items-start justify-between gap-4">

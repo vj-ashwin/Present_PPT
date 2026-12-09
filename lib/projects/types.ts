@@ -1,8 +1,12 @@
+import type { SlideTheme } from "@/lib/validation/theme-schema";
+
 export type ProjectSummary = {
   id: string;
   title: string;
   subject: string;
   durationMinutes: number;
+  slideThemeId: string | null;
+  customSlideTheme: SlideTheme | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -33,6 +37,8 @@ export type SourceSummary = {
   startedAt: string | null;
   embeddingStartedAt: string | null;
   embeddingProvider: SourceEmbeddingProvider | null;
+  totalParts: number;
+  partsCompleted: number;
   createdAt: string;
   updatedAt: string;
 };

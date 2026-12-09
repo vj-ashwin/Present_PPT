@@ -93,7 +93,7 @@ function buildMermaidPrompt(
   context?: string,
 ): string {
   const typeGuidance: Record<string, string> = {
-    flowchart: "Use flowchart TD (top-down) with clear node labels. Keep it simple: max 8 nodes, meaningful edges.",
+    flowchart: "Use flowchart TD or LR with short node labels (max 6 words each). Keep it simple: max 8 nodes, meaningful edges, and a shape that fits a 16:9 slide pane.",
     sequenceDiagram: "Use sequenceDiagram with participants and clear message arrows. Max 5 participants, 10 messages.",
     mindmap: "Use mindmap with a central node and 3-5 branches. Keep branch labels short.",
     "stateDiagram-v2": "Use stateDiagram-v2 with clear states and transitions. Max 6 states.",
@@ -126,9 +126,9 @@ CRITICAL RULES:
 - No markdown fences, no explanations.
 - Use only standard Mermaid syntax supported by mermaid@10+.
 - Node IDs must be alphanumeric (no spaces, no special chars).
-- Keep diagrams simple and readable.
+- Keep diagrams simple and readable; each node label must be at most 6 words.
 - Avoid: subgraphs, clickable links, custom CSS, advanced features that may not render.
-- For flowchart: use TD direction, simple node shapes (rectangles, diamonds).
+- For flowchart: use TD or LR direction, max 8 nodes, simple node shapes (rectangles, diamonds).
 - For mindmap: central topic, short branch labels.
 - For timeline: format "YYYY-MM : Event description".
 - For stateDiagram-v2: simple state names, clear transitions.`;

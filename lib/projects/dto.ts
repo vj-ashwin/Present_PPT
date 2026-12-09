@@ -1,3 +1,4 @@
+import { SlideThemeSchema } from "@/lib/validation/theme-schema";
 import type {
   ProjectSummary,
   SourceEmbeddingProvider,
@@ -48,12 +49,17 @@ export function toProjectSummary(
   id: string,
   data: Record<string, unknown>,
 ): ProjectSummary {
+  const parsedTheme = SlideThemeSchema.safeParse(data.customSlideTheme);
+
   return {
     id,
     title: typeof data.title === "string" ? data.title : "Untitled project",
     subject: typeof data.subject === "string" ? data.subject : "",
     durationMinutes:
       typeof data.durationMinutes === "number" ? data.durationMinutes : 0,
+    slideThemeId:
+      typeof data.slideThemeId === "string" ? data.slideThemeId : null,
+    customSlideTheme: parsedTheme.success ? parsedTheme.data : null,
     createdAt: toIsoString(data.createdAt),
     updatedAt: toIsoString(data.updatedAt ?? data.createdAt),
   };
@@ -106,6 +112,9 @@ export function toSourceSummary(
     startedAt: toNullableIsoString(data.startedAt),
     embeddingStartedAt: toNullableIsoString(data.embeddingStartedAt),
     embeddingProvider,
+    totalParts: typeof data.totalParts === "number" ? data.totalParts : 0,
+    partsCompleted:
+      typeof data.partsCompleted === "number" ? data.partsCompleted : 0,
     createdAt: toIsoString(data.createdAt),
     updatedAt: toIsoString(data.updatedAt ?? data.createdAt),
   };

@@ -15,23 +15,18 @@ export class PdfAdapter implements SourceAdapter {
     const { PDFParse } = await import("pdf-parse");
     const arrayBuffer = await input.file.arrayBuffer();
     const parser = new PDFParse({ data: new Uint8Array(arrayBuffer) });
+    const pageOffset = Math.max(0, input.pageOffset ?? 0);
 
     try {
       const result = await parser.getText({ pageJoiner: "" });
-      const chunks = result.pages.flatMap((page) =>
+      // A multi-part textbook upload keeps per-page citations correct by
+      // shifting the part's local page numbers onto the original book.
+      return result.pages.flatMap((page) =>
         chunkPlainText(page.text, input.file.name, {
           kind: "page",
-          page: page.num,
+          page: page.num + pageOffset,
         }),
       );
-
-      if (chunks.length === 0) {
-        throw new Error(
-          "No extractable text was found in this PDF. Scanned PDFs need OCR, which is not enabled yet.",
-        );
-      }
-
-      return chunks;
     } finally {
       await parser.destroy();
     }

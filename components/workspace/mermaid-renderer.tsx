@@ -1,13 +1,17 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Spinner } from "@/components/ui/spinner";
+import { fitMermaidSvg } from "@/lib/visuals/mermaid-svg";
 
 interface MermaidRendererProps {
   code: string;
   type: string;
   caption?: string;
   className?: string;
+  /** `card` is the editor view; `slide` fills a 16:9 content panel. */
+  variant?: "card" | "slide";
+  maxHeight?: number;
 }
 
 type RenderStatus = "loading" | "ready" | "error";
@@ -66,6 +70,8 @@ export function MermaidRenderer({
   type,
   caption,
   className = "",
+  variant = "card",
+  maxHeight = 290,
 }: MermaidRendererProps) {
   const [result, setResult] = useState<RenderResult | null>(null);
 
@@ -81,10 +87,17 @@ export function MermaidRenderer({
     : resultMatchesCode
       ? result.error ?? null
       : null;
-  const svgMarkup =
+  const rawSvg =
     !isEmpty && resultMatchesCode && result?.status === "ready"
       ? result.svg ?? ""
       : "";
+
+  // Strip fixed Mermaid pixel dimensions before React inserts the markup so
+  // the diagram fits its pane instead of overflowing or clipping.
+  const fittedSvg = useMemo(
+    () => (rawSvg ? fitMermaidSvg(rawSvg, maxHeight) : ""),
+    [rawSvg, maxHeight],
+  );
 
   useEffect(() => {
     if (!code.trim()) return;
@@ -122,26 +135,40 @@ export function MermaidRenderer({
     };
   }, [code]);
 
+  const slideVariant = variant === "slide";
+  const rootClassName = slideVariant
+    ? `flex h-full w-full min-h-0 flex-col ${className}`
+    : `rounded-lg border border-slate-200 bg-white p-3 ${className}`;
+  const outputHeight = slideVariant ? "h-full" : "h-[230px]";
+
   return (
-    <div className={`rounded-lg border border-slate-200 bg-white p-3 ${className}`}>
-      {caption && (
-        <p className="mb-2 text-center text-sm font-medium text-slate-700">
+    <div className={rootClassName}>
+      {caption ? (
+        <p
+          className={`mb-2 text-center font-medium text-slate-700 ${
+            slideVariant ? "text-[11px]" : "text-sm"
+          }`}
+        >
           {caption}
         </p>
-      )}
+      ) : null}
 
       <div
         data-diagram-type={type}
         aria-label={caption ?? "Mermaid diagram"}
         aria-busy={status === "loading"}
-        className={`mermaid-output min-h-[200px] w-full overflow-auto ${
-          status === "ready" ? "block" : "hidden"
+        className={`mermaid-output ${outputHeight} w-full overflow-hidden ${
+          status === "ready" ? "flex items-center justify-center" : "hidden"
         }`}
-        dangerouslySetInnerHTML={{ __html: svgMarkup }}
+        dangerouslySetInnerHTML={{ __html: fittedSvg }}
       />
 
       {status === "loading" && (
-        <div className="flex min-h-[200px] items-center justify-center">
+        <div
+          className={`flex items-center justify-center ${
+            slideVariant ? "min-h-[120px] flex-1" : "min-h-[200px]"
+          }`}
+        >
           <div className="flex flex-col items-center gap-2 text-slate-500">
             <Spinner className="h-8 w-8" />
             <span className="text-sm">Rendering diagram…</span>

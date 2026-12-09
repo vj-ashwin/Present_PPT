@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import JSZip from "jszip";
+import { PDFDocument, StandardFonts } from "pdf-lib";
 import type { NormalizedChunk, SourceAdapter, SourceInput } from "@/lib/sources/types";
 import {
   findAdapter,
@@ -7,6 +8,7 @@ import {
   type AdapterRegistry,
 } from "@/lib/sources/registry";
 import { chunkPlainText } from "@/lib/sources/html-chunker";
+import { PdfAdapter } from "@/lib/sources/pdf.adapter";
 import { PptxAdapter } from "@/lib/sources/pptx.adapter";
 
 const registry: AdapterRegistry = getAdapters();
@@ -79,6 +81,48 @@ describe("NormalizedChunk locations", () => {
       "timestamp",
       "url",
     ]);
+  });
+});
+
+describe("PdfAdapter", () => {
+  async function makePdf(pages: string[]): Promise<File> {
+    const document = await PDFDocument.create();
+    const font = await document.embedFont(StandardFonts.Helvetica);
+
+    for (const text of pages) {
+      const page = document.addPage([400, 500]);
+      if (text) {
+        page.drawText(text, { x: 40, y: 450, size: 14, font });
+      }
+    }
+
+    const bytes = await document.save();
+    const fileBytes = new Uint8Array(bytes.byteLength);
+    fileBytes.set(bytes);
+    return new File([fileBytes.buffer], "textbook.pdf", {
+      type: "application/pdf",
+    });
+  }
+
+  it("offsets page citations for split parts", async () => {
+    const file = await makePdf(["Part page one", "Part page two"]);
+    const chunks = await new PdfAdapter().ingest({
+      type: "pdf",
+      file,
+      pageOffset: 24,
+    });
+
+    expect(chunks.map((chunk) => chunk.location)).toEqual([
+      { kind: "page", page: 25 },
+      { kind: "page", page: 26 },
+    ]);
+  });
+
+  it("returns no chunks for blank pages so a blank part does not fail a book", async () => {
+    const file = await makePdf(["", ""]);
+    const chunks = await new PdfAdapter().ingest({ type: "pdf", file });
+
+    expect(chunks).toEqual([]);
   });
 });
 
