@@ -6,6 +6,7 @@ export interface ExportOptions {
   deck: SlideDeck;
   theme: SlideTheme;
   mermaidPngDataUrls?: Record<string, string>;
+  slideImages?: Record<string, { base64: string; contentType: string }>;
   institutionName?: string | null;
   institutionLogoDataUrl?: string | null;
 }
@@ -72,7 +73,7 @@ function formatAllCitations(citations: Citation[]): string {
  * Builds a PPTX buffer from a slide deck using the active theme.
  */
 export async function buildPptxBuffer(options: ExportOptions): Promise<Buffer> {
-  const { deck, theme, mermaidPngDataUrls = {}, institutionName = null, institutionLogoDataUrl = null } = options;
+  const { deck, theme, mermaidPngDataUrls = {}, slideImages = {}, institutionName = null, institutionLogoDataUrl = null } = options;
 
   const pres = new PptxGenJS();
   pres.layout = "LAYOUT_WIDE";
@@ -308,8 +309,27 @@ export async function buildPptxBuffer(options: ExportOptions): Promise<Buffer> {
             h: rightW * 0.75, // 4:3-ish, will be contained
             sizing: { type: "contain", w: rightW, h: CONTENT_HEIGHT_IN - 1.5 },
           });
+        } else if (slideImages[slide.id]) {
+          // Use fetched slide image
+          const img = slideImages[slide.id];
+          pptxSlide.addImage({
+            data: `data:${img.contentType};base64,${img.base64}`,
+            x: rightX,
+            y: titleY + 0.5,
+            w: rightW,
+            h: rightW * 0.75,
+            sizing: { type: "contain", w: rightW, h: CONTENT_HEIGHT_IN - 1.5 },
+          });
         } else if (slide.image) {
-          // External images would need server-side fetch + base64 encoding
+          // Fallback: try direct URL (may not work in all environments)
+          pptxSlide.addImage({
+            data: slide.image.url,
+            x: rightX,
+            y: titleY + 0.5,
+            w: rightW,
+            h: rightW * 0.75,
+            sizing: { type: "contain", w: rightW, h: CONTENT_HEIGHT_IN - 1.5 },
+          });
         }
         break;
       }
@@ -513,7 +533,28 @@ export async function buildPptxBuffer(options: ExportOptions): Promise<Buffer> {
 
     // --- IMAGES (non-ConceptDiagram layouts) ---
     if (slide.image && slide.layout !== "ConceptDiagram") {
-      // External images would need server-side fetch + base64 encoding
+      if (slideImages[slide.id]) {
+        const img = slideImages[slide.id];
+        pptxSlide.addImage({
+          data: `data:${img.contentType};base64,${img.base64}`,
+          x: contentX,
+          y: currentY,
+          w: contentW * 0.5,
+          h: contentW * 0.5 * 0.75,
+          sizing: { type: "contain", w: contentW * 0.5, h: contentW * 0.5 * 0.75 },
+        });
+      } else if (slide.image) {
+        // Fallback: try direct URL
+        pptxSlide.addImage({
+          data: slide.image.url,
+          x: contentX,
+          y: currentY,
+          w: contentW * 0.5,
+          h: contentW * 0.5 * 0.75,
+          sizing: { type: "contain", w: contentW * 0.5, h: contentW * 0.5 * 0.75 },
+        });
+      }
+      currentY += contentW * 0.5 * 0.75 + 0.3;
     }
 
     // --- FOOTER ---

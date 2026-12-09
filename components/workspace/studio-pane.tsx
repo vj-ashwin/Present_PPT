@@ -8,7 +8,7 @@ import type { Outline } from "@/lib/validation/outline-schema";
 import type { DeckWithMeta } from "@/lib/validation/slide-schema";
 import type { SlideGenerationProgress } from "@/lib/projects/progress";
 import { SlideGenerationProgressView } from "./slide-generation-progress";
-import { rasterizeMermaidSvgs } from "@/lib/visuals/mermaid-rasterize";
+import { rasterizeAllDeckDiagrams } from "@/lib/visuals/mermaid-rasterize";
 
 export type ActiveGeneration =
   | "generate-outline"
@@ -86,8 +86,8 @@ export function StudioPane({
     setNotice("Preparing export…");
 
     try {
-      // Rasterize any visible Mermaid SVGs in the DOM to 2x PNG data URLs
-      const mermaidPngDataUrls = await rasterizeMermaidSvgs();
+      // Rasterize ALL Mermaid diagrams in the deck (not just visible ones)
+      const mermaidPngDataUrls = await rasterizeAllDeckDiagrams(deck);
 
       const response = await apiFetch(`/api/projects/${projectId}/export`, {
         method: "POST",
@@ -288,16 +288,37 @@ export function StudioPane({
 
           <button
             onClick={handleExportPPTX}
-            disabled
-            className="w-full rounded-md bg-slate-100 text-slate-500 px-4 py-3 text-sm font-medium cursor-not-allowed"
+            disabled={!deck || deck.slides.length === 0 || exporting}
+            className={`w-full rounded-md px-4 py-3 text-sm font-medium transition-colors text-left ${
+              exporting
+                ? "bg-emerald-700 text-white cursor-wait"
+                : !deck || deck.slides.length === 0
+                  ? "bg-slate-100 text-slate-500 cursor-not-allowed"
+                  : "bg-emerald-700 text-white hover:bg-emerald-800"
+            }`}
           >
             <div className="flex items-center justify-between">
-              <span>Export PPTX</span>
+              <span>
+                {exporting ? (
+                  <>
+                    <Spinner className="inline h-4 w-4 mr-2" />
+                    Exporting .pptx…
+                  </>
+                ) : (
+                  "Export PPTX"
+                )}
+              </span>
               <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
               </svg>
             </div>
-            <p className="mt-1 text-xs text-slate-500">Available in Phase 7.</p>
+            <p className="mt-1 text-xs opacity-70">
+              {exporting
+                ? "Generating PowerPoint file…"
+                : !deck || deck.slides.length === 0
+                  ? "Generate a slide deck first to enable export."
+                  : "Downloads the current deck as a .pptx file with theme, diagrams, and images."}
+            </p>
           </button>
         </section>
 

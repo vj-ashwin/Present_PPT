@@ -72,6 +72,98 @@ export async function rasterizeMermaidSvgs(): Promise<Record<string, string>> {
   return result;
 }
 
+/**
+ * Rasterizes ALL Mermaid diagrams in a deck by rendering each slide's
+ * mermaidCode to SVG via mermaid.js, then converting to PNG.
+ * This ensures ALL slides' diagrams are included in the export, not just
+ * the ones currently visible in the DOM.
+ */
+export async function rasterizeAllDeckDiagrams(deck: {
+  slides: Array<{
+    id: string;
+    mermaidCode?: string;
+    mermaidType?: string;
+  }>;
+}): Promise<Record<string, string>> {
+  const result: Record<string, string> = {};
+
+  // Load mermaid dynamically
+  const mermaid = await loadMermaid();
+
+  for (const slide of deck.slides) {
+    if (!slide.mermaidCode) continue;
+
+    try {
+      // Render mermaid to SVG
+      const renderId = `present-ppt-export-${slide.id}-${Date.now()}`;
+      const { svg } = await mermaid.render(renderId, slide.mermaidCode);
+
+      // Parse the SVG to get dimensions
+      const parser = new DOMParser();
+      const svgDoc = parser.parseFromString(svg, "image/svg+xml");
+      const svgElement = svgDoc.querySelector("svg");
+      if (!svgElement) continue;
+
+      // Get dimensions from viewBox or fallback
+      let width = 800;
+      let height = 600;
+      const viewBox = svgElement.getAttribute("viewBox");
+      if (viewBox) {
+        const [, , vbWidth, vbHeight] = viewBox.split(" ").map(Number);
+        if (Number.isFinite(vbWidth) && Number.isFinite(vbHeight)) {
+          width = vbWidth;
+          height = vbHeight;
+        }
+      }
+
+      // Create canvas at 2x DPR
+      const dpr = 2;
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(width * dpr);
+      canvas.height = Math.round(height * dpr);
+      const ctx = canvas.getContext("2d");
+      if (!ctx) continue;
+
+      // White background
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.scale(dpr, dpr);
+
+      // Draw SVG to canvas via blob URL
+      const svgBlob = new Blob([svg], { type: "image/svg+xml" });
+      const svgUrl = URL.createObjectURL(svgBlob);
+
+      try {
+        const img = await loadImage(svgUrl);
+        ctx.drawImage(img, 0, 0, width, height);
+
+        // Convert to PNG data URL
+        const pngDataUrl = canvas.toDataURL("image/png");
+        result[slide.id] = pngDataUrl;
+      } catch (err) {
+        console.warn(`Failed to rasterize Mermaid for slide ${slide.id}:`, err);
+      } finally {
+        URL.revokeObjectURL(svgUrl);
+      }
+    } catch (err) {
+      console.warn(`Failed to render Mermaid for slide ${slide.id}:`, err);
+    }
+  }
+
+  return result;
+}
+
+async function loadMermaid() {
+  const mermaid = await import("mermaid");
+  mermaid.default.initialize({
+    startOnLoad: false,
+    securityLevel: "loose",
+    theme: "default",
+    fontFamily: '"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+  });
+  return mermaid.default;
+}
+
 function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();

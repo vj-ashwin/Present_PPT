@@ -22,7 +22,7 @@ import { SlideEditorForm } from "./slide-editor-form";
 import { SlidePassages } from "./slide-passages";
 import { SlideList } from "./slide-list";
 import { SlideGenerationProgressView } from "./slide-generation-progress";
-import { rasterizeMermaidSvgs } from "@/lib/visuals/mermaid-rasterize";
+import { rasterizeAllDeckDiagrams } from "@/lib/visuals/mermaid-rasterize";
 
 interface SlidesTabProps {
   projectId: string;
@@ -471,14 +471,15 @@ export function SlidesTab({
   const [exporting, setExporting] = useState(false);
 
   const handleExportPPTX = async () => {
-    if (!deck || exporting) return;
+    if (!deck || deck.slides.length === 0 || exporting) return;
 
     setExporting(true);
     setThemeError(null);
     setThemeNotice("Preparing export…");
 
     try {
-      const mermaidPngDataUrls = await rasterizeMermaidSvgs();
+      // Rasterize ALL Mermaid diagrams in the deck
+      const mermaidPngDataUrls = await rasterizeAllDeckDiagrams(deck);
 
       const response = await apiFetch(`/api/projects/${projectId}/export`, {
         method: "POST",

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildPptxBuffer } from "@/lib/export/pptx";
 import type { SlideDeck } from "@/lib/validation/slide-schema";
 import type { SlideTheme } from "@/lib/validation/theme-schema";
+import { rasterizeAllDeckDiagrams } from "@/lib/visuals/mermaid-rasterize";
 
 function makeTheme(overrides: Partial<SlideTheme> = {}): SlideTheme {
   return {
@@ -240,5 +241,100 @@ describe("Phase 7 - PPTX Export", () => {
     const buffer = await buildPptxBuffer({ deck, theme });
 
     expect(buffer).toBeInstanceOf(Buffer);
+  });
+
+  it("embeds mermaid diagrams from mermaidPngDataUrls in ConceptDiagram slides", async () => {
+    const deck = makeDeck({
+      slides: [
+        {
+          id: "slide-1",
+          order: 0,
+          layout: "ConceptDiagram",
+          title: "Test Diagram",
+          bullets: ["Step 1", "Step 2"],
+          mermaidCode: "flowchart TD\n  A --> B",
+          mermaidType: "flowchart",
+          citations: [],
+          estimatedMinutes: 3,
+        },
+      ],
+    });
+    const theme = makeTheme();
+    const mermaidPngDataUrls = {
+      "slide-1": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+    };
+
+    const buffer = await buildPptxBuffer({
+      deck,
+      theme,
+      mermaidPngDataUrls,
+    });
+
+    expect(buffer).toBeInstanceOf(Buffer);
+    expect(buffer.length).toBeGreaterThan(0);
+  });
+
+  it("embeds slide images from slideImages in ConceptDiagram slides", async () => {
+    const deck = makeDeck({
+      slides: [
+        {
+          id: "slide-1",
+          order: 0,
+          layout: "ConceptDiagram",
+          title: "Test Image",
+          bullets: ["Point 1"],
+          citations: [],
+          estimatedMinutes: 3,
+        },
+      ],
+    });
+    const theme = makeTheme();
+    const slideImages = {
+      "slide-1": {
+        base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+        contentType: "image/png",
+      },
+    };
+
+    const buffer = await buildPptxBuffer({
+      deck,
+      theme,
+      slideImages,
+    });
+
+    expect(buffer).toBeInstanceOf(Buffer);
+    expect(buffer.length).toBeGreaterThan(0);
+  });
+
+  it("embeds slide images in non-ConceptDiagram slides", async () => {
+    const deck = makeDeck({
+      slides: [
+        {
+          id: "slide-1",
+          order: 0,
+          layout: "Definition",
+          title: "Test with Image",
+          bullets: ["Point 1"],
+          citations: [],
+          estimatedMinutes: 3,
+        },
+      ],
+    });
+    const theme = makeTheme();
+    const slideImages = {
+      "slide-1": {
+        base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+        contentType: "image/png",
+      },
+    };
+
+    const buffer = await buildPptxBuffer({
+      deck,
+      theme,
+      slideImages,
+    });
+
+    expect(buffer).toBeInstanceOf(Buffer);
+    expect(buffer.length).toBeGreaterThan(0);
   });
 });
