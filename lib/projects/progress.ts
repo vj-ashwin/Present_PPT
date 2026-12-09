@@ -59,6 +59,86 @@ export function formatRemainingSeconds(seconds: number): string {
     : `~${minutes}m ${remainder}s remaining`;
 }
 
+export type SlideGenerationStage =
+  | "generating"
+  | "saving"
+  | "completed"
+  | "failed";
+
+export interface SlideGenerationProgress {
+  stage: SlideGenerationStage;
+  slidesCompleted: number;
+  totalSlides: number;
+  currentBatch: number;
+  totalBatches: number;
+  startedAt: string | null;
+  updatedAt: string | null;
+  error: string | null;
+}
+
+export interface SlideGenerationProgressUpdate {
+  stage: Extract<SlideGenerationStage, "generating" | "saving">;
+  slidesCompleted: number;
+  totalSlides: number;
+  currentBatch: number;
+  totalBatches: number;
+}
+
+export function slideGenerationPercent(
+  progress: Pick<SlideGenerationProgress, "stage" | "slidesCompleted" | "totalSlides">,
+): number | null {
+  if (progress.totalSlides <= 0) return null;
+  if (progress.stage === "completed") return 100;
+
+  const percent = Math.round(
+    (progress.slidesCompleted / progress.totalSlides) * 100,
+  );
+  return Math.min(100, Math.max(0, percent));
+}
+
+export function slideGenerationLabel(
+  progress: Pick<
+    SlideGenerationProgress,
+    "slidesCompleted" | "totalSlides"
+  >,
+): string {
+  const completed = Math.min(progress.slidesCompleted, progress.totalSlides);
+  const remaining = Math.max(0, progress.totalSlides - completed);
+  return `Generating slides: ${completed} / ${progress.totalSlides} completed (${remaining} remaining)`;
+}
+
+/**
+ * Estimates remaining slide-generation time from the observed per-slide rate
+ * since generation started. Batches update two inputs at a time, so the UI also
+ * ticks a clock to keep the estimate counting down between polls.
+ */
+export function estimateSlideRemainingSeconds(
+  progress: Pick<
+    SlideGenerationProgress,
+    "stage" | "slidesCompleted" | "totalSlides" | "startedAt"
+  >,
+  nowMs: number,
+): number | null {
+  if (progress.stage !== "generating") return null;
+  if (progress.slidesCompleted <= 0) return null;
+  if (progress.totalSlides <= progress.slidesCompleted) return null;
+  if (!progress.startedAt) return null;
+
+  const startedAtMs = Date.parse(progress.startedAt);
+  if (!Number.isFinite(startedAtMs)) return null;
+
+  const elapsedMs = nowMs - startedAtMs;
+  if (elapsedMs <= 0) return null;
+
+  const millisecondsPerSlide = elapsedMs / progress.slidesCompleted;
+  const remainingSlides = progress.totalSlides - progress.slidesCompleted;
+
+  return Math.max(
+    1,
+    Math.ceil((millisecondsPerSlide * remainingSlides) / 1000),
+  );
+}
+
 export function processingStageLabel(
   source: Pick<
     SourceSummary,

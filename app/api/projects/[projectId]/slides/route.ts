@@ -2,22 +2,36 @@ import { NextResponse, type NextRequest } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { ApiError, errorResponse, requireUserId } from "@/lib/firebase/api-auth";
 import { getAdminDb } from "@/lib/firebase/admin";
-import { generateSlideDeck, regenerateSlide, type SlideGenerationInput, type SingleSlideRegenerationInput } from "@/lib/generation/slides";
 import {
-  loadActiveOutline,
-  saveActiveOutline,
-  serializeOutlineResponse,
-} from "@/lib/outline/store";
+  generateSlideDeck,
+  regenerateSlide,
+  SLIDE_BATCH_SIZE,
+} from "@/lib/generation/slides";
+import { loadActiveOutline } from "@/lib/outline/store";
 import { loadIntakeAndGaps } from "@/lib/outline/route-helpers";
-import { SlideDeckSchema, SlideDeckVersionSchema, type SlideDeck, type Slide, type LayoutType } from "@/lib/validation/slide-schema";
+import {
+  getChunksBySourceIds,
+  type RetrievedChunk,
+} from "@/lib/retrieval/vector";
+import { selectPassagesForCitations } from "@/lib/retrieval/citations";
+import {
+  SlideDeckSchema,
+  type SlideDeck,
+  type Slide,
+  type LayoutType,
+} from "@/lib/validation/slide-schema";
+import type { SlideGenerationProgress } from "@/lib/projects/progress";
 
-export const maxDuration = 120;
+// Batched generation makes up to four sequential provider calls. Hobby-plan
+// deployments may clamp this, but the route should not cut off a valid run.
+export const maxDuration = 300;
 
 type RouteContext = {
   params: Promise<{ projectId: string }>;
 };
 
 const ACTIVE_DECK_ID = "active";
+const PROGRESS_DOC_ID = "progress";
 const DECK_HISTORY_LIMIT = 20;
 
 interface DeckVersionSummary {
@@ -29,18 +43,35 @@ interface DeckVersionSummary {
   generationModel: string | null;
 }
 
+interface SourcePassageResponse {
+  id: string;
+  sourceId: string;
+  sourceName: string;
+  sourceType: string | null;
+  location: RetrievedChunk["location"];
+  headingPath: string[];
+  text: string;
+}
+
 function mapOutlineLayoutToDeck(layout: string): LayoutType {
   const mapping: Record<string, LayoutType> = {
     Title: "Title",
+    Agenda: "Agenda",
     Definition: "Definition",
     ConceptDiagram: "ConceptDiagram",
     FormulaExample: "WorkedExample",
+    WorkedExample: "WorkedExample",
     ComparisonTable: "ComparisonTable",
     Flowchart: "ConceptDiagram",
+    TwoColumn: "TwoColumn",
     Summary: "Summary",
     ExamQA: "ExamQA",
   };
   return mapping[layout] ?? "Definition";
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 async function getProjectRef(uid: string, projectId: string) {
@@ -67,22 +98,32 @@ function toIsoString(value: unknown): string | null {
     try {
       const date = ts.toDate();
       if (date instanceof Date && !Number.isNaN(date.getTime())) return date.toISOString();
-    } catch { }
+    } catch {
+      // Fall through to the raw seconds representation.
+    }
   }
   const seconds = ts._seconds ?? ts.seconds;
   if (typeof seconds === "number") return new Date(seconds * 1000).toISOString();
   return null;
 }
 
-async function loadActiveDeck(projectRef: FirebaseFirestore.DocumentReference): Promise<{ versionId: string; data: Record<string, unknown> } | null> {
+async function loadActiveDeck(
+  projectRef: FirebaseFirestore.DocumentReference,
+): Promise<{ versionId: string; data: Record<string, unknown> } | null> {
   const snapshot = await projectRef.collection("decks").doc(ACTIVE_DECK_ID).get();
   if (!snapshot.exists) return null;
   const data = snapshot.data() ?? {};
-  const versionId = typeof data.versionId === "string" && data.versionId.trim() ? data.versionId : ACTIVE_DECK_ID;
+  const versionId =
+    typeof data.versionId === "string" && data.versionId.trim()
+      ? data.versionId
+      : ACTIVE_DECK_ID;
   return { versionId, data };
 }
 
-async function loadDeckHistory(projectRef: FirebaseFirestore.DocumentReference): Promise<DeckVersionSummary[]> {
+async function loadDeckHistory(
+  projectRef: FirebaseFirestore.DocumentReference,
+): Promise<DeckVersionSummary[]> {
+  // The progress document has no createdAt, so the orderBy query excludes it.
   const snapshot = await projectRef
     .collection("decks")
     .orderBy("createdAt", "desc")
@@ -100,21 +141,157 @@ async function loadDeckHistory(projectRef: FirebaseFirestore.DocumentReference):
         slideCount: Array.isArray(data.slides) ? data.slides.length : 0,
         createdAt: toIsoString(data.createdAt) ?? "",
         generationProvider:
-          typeof data.generationProvider === "string" ? data.generationProvider : null,
+          typeof data.generationProvider === "string"
+            ? data.generationProvider
+            : null,
         generationModel:
-          typeof data.generationModel === "string" ? data.generationModel : null,
+          typeof data.generationModel === "string"
+            ? data.generationModel
+            : null,
       };
     });
 }
 
-function serializeDeckResponse(deck: SlideDeck, versionId: string, raw: Record<string, unknown>, updatedAt = new Date().toISOString()): Record<string, unknown> {
+function serializeDeckResponse(
+  deck: SlideDeck,
+  versionId: string,
+  raw: Record<string, unknown>,
+  updatedAt = new Date().toISOString(),
+): Record<string, unknown> {
   return {
     ...deck,
     versionId,
     createdAt: toIsoString(raw.createdAt) ?? updatedAt,
     updatedAt,
-    generationProvider: typeof raw.generationProvider === "string" ? raw.generationProvider : null,
-    generationModel: typeof raw.generationModel === "string" ? raw.generationModel : null,
+    generationProvider:
+      typeof raw.generationProvider === "string"
+        ? raw.generationProvider
+        : null,
+    generationModel:
+      typeof raw.generationModel === "string" ? raw.generationModel : null,
+  };
+}
+
+function toSlideProgress(
+  raw: Record<string, unknown> | undefined,
+): SlideGenerationProgress | null {
+  if (!raw) return null;
+
+  if (
+    raw.stage !== "generating" &&
+    raw.stage !== "saving" &&
+    raw.stage !== "completed" &&
+    raw.stage !== "failed"
+  ) {
+    return null;
+  }
+
+  const count = (value: unknown): number =>
+    typeof value === "number" && Number.isFinite(value)
+      ? Math.max(0, Math.floor(value))
+      : 0;
+
+  return {
+    stage: raw.stage,
+    slidesCompleted: count(raw.slidesCompleted),
+    totalSlides: count(raw.totalSlides),
+    currentBatch: count(raw.currentBatch),
+    totalBatches: count(raw.totalBatches),
+    startedAt: toIsoString(raw.startedAt),
+    updatedAt: toIsoString(raw.updatedAt),
+    error: typeof raw.error === "string" ? raw.error : null,
+  };
+}
+
+async function loadSlideProgress(
+  projectRef: FirebaseFirestore.DocumentReference,
+): Promise<SlideGenerationProgress | null> {
+  const snapshot = await projectRef.collection("decks").doc(PROGRESS_DOC_ID).get();
+  if (!snapshot.exists) return null;
+  return toSlideProgress(snapshot.data());
+}
+
+async function markSlideProgress(
+  projectRef: FirebaseFirestore.DocumentReference,
+  update: Record<string, unknown>,
+): Promise<void> {
+  await projectRef
+    .collection("decks")
+    .doc(PROGRESS_DOC_ID)
+    .set(
+      {
+        ...update,
+        updatedAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true },
+    );
+}
+
+/**
+ * Writes the active deck and its history version in one batch. Both docs keep
+ * their createdAt/provider metadata; only updatedAt is refreshed.
+ */
+async function persistActiveDeck(
+  projectRef: FirebaseFirestore.DocumentReference,
+  activeVersionId: string,
+  deck: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const db = getAdminDb();
+  const updatedDeck = { ...deck, updatedAt: FieldValue.serverTimestamp() };
+
+  const batch = db.batch();
+  if (activeVersionId !== ACTIVE_DECK_ID) {
+    batch.set(projectRef.collection("decks").doc(activeVersionId), updatedDeck);
+  }
+  batch.set(projectRef.collection("decks").doc(ACTIVE_DECK_ID), {
+    ...updatedDeck,
+    versionId: activeVersionId,
+  });
+  await batch.commit();
+
+  return updatedDeck;
+}
+
+function slidesErrorResponse(error: unknown): NextResponse {
+  if (error instanceof ApiError) {
+    return errorResponse(error);
+  }
+
+  // Unknown failures (provider limits, malformed LLM output, Firestore) must
+  // surface their real cause; the generic fallback hides too much.
+  console.error("Slides API request failed:", error);
+  return NextResponse.json(
+    { error: errorMessage(error) || "The slides request failed." },
+    { status: 500 },
+  );
+}
+
+async function loadValidatedActiveDeck(
+  projectRef: FirebaseFirestore.DocumentReference,
+): Promise<{
+  versionId: string;
+  raw: Record<string, unknown>;
+  deck: SlideDeck;
+} | null> {
+  const active = await loadActiveDeck(projectRef);
+  if (!active) return null;
+
+  const parsed = SlideDeckSchema.safeParse(active.data);
+  if (!parsed.success) {
+    throw new ApiError(
+      "The active deck is invalid. Generate it again before editing.",
+      422,
+    );
+  }
+
+  return {
+    versionId: active.versionId,
+    raw: active.data,
+    deck: {
+      ...active.data,
+      ...parsed.data,
+      versionId: active.versionId,
+    } as SlideDeck,
   };
 }
 
@@ -125,20 +302,104 @@ export async function GET(request: NextRequest, context: RouteContext) {
 
     const projectRef = await getProjectRef(uid, projectId);
 
-    const [active, history] = await Promise.all([
-      loadActiveDeck(projectRef),
-      loadDeckHistory(projectRef),
-    ]);
+    if (request.nextUrl.searchParams.get("progress") === "1") {
+      return NextResponse.json(
+        { progress: await loadSlideProgress(projectRef) },
+        { headers: { "Cache-Control": "no-store" } },
+      );
+    }
+
+    const slideId = request.nextUrl.searchParams.get("slideId");
+    if (slideId) {
+      const active = await loadValidatedActiveDeck(projectRef);
+      if (!active) {
+        throw new ApiError("No active deck found. Generate one first.", 404);
+      }
+
+      const slide = active.deck.slides.find(
+        (candidate) => candidate.id === slideId,
+      );
+      if (!slide) {
+        throw new ApiError("Slide not found in the active deck.", 404);
+      }
+
+      const sourceIds = [
+        ...new Set(slide.citations.map((citation) => citation.sourceId)),
+      ];
+
+      const chunks =
+        sourceIds.length > 0
+          ? await getChunksBySourceIds(uid, projectId, sourceIds)
+          : [];
+
+      const selected = selectPassagesForCitations(slide.citations, chunks, {
+        maxPerCitation: 1,
+        maxTotal: 8,
+      }).map((match) => match.chunk as RetrievedChunk);
+
+      const sourceMeta = new Map<string, { name: string; type: string | null }>();
+      await Promise.all(
+        sourceIds.map(async (sourceId) => {
+          const snapshot = await projectRef
+            .collection("sources")
+            .doc(sourceId)
+            .get();
+          const data = snapshot.data();
+          sourceMeta.set(sourceId, {
+            name:
+              typeof data?.name === "string" && data.name.trim()
+                ? data.name
+                : "Source",
+            type: typeof data?.type === "string" ? data.type : null,
+          });
+        }),
+      );
+
+      const passages: SourcePassageResponse[] = selected.map((chunk) => ({
+        id: chunk.chunkId,
+        sourceId: chunk.sourceId,
+        sourceName: sourceMeta.get(chunk.sourceId)?.name ?? "Source",
+        sourceType: sourceMeta.get(chunk.sourceId)?.type ?? null,
+        location: chunk.location,
+        headingPath: chunk.headingPath,
+        text: chunk.text,
+      }));
+
+      return NextResponse.json(
+        { passages },
+        { headers: { "Cache-Control": "no-store" } },
+      );
+    }
+
+    const active = await loadActiveDeck(projectRef);
+
+    if (active) {
+      const parsed = SlideDeckSchema.safeParse(active.data);
+      if (!parsed.success) {
+        throw new ApiError(
+          "The active deck is invalid. Generate it again.",
+          422,
+        );
+      }
+    }
+
+    const history = await loadDeckHistory(projectRef);
 
     return NextResponse.json(
       {
-        deck: active ? serializeDeckResponse(active.data as SlideDeck, active.versionId, active.data) : null,
+        deck: active
+          ? serializeDeckResponse(
+              SlideDeckSchema.parse(active.data),
+              active.versionId,
+              active.data,
+            )
+          : null,
         history,
       },
       { headers: { "Cache-Control": "no-store" } },
     );
   } catch (error) {
-    return errorResponse(error);
+    return slidesErrorResponse(error);
   }
 }
 
@@ -159,54 +420,112 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
     const { intake, gapAnswers } = await loadIntakeAndGaps(projectRef);
     if (!intake) {
-      throw new ApiError("No structured intake found. Complete the intake form first.", 400);
+      throw new ApiError(
+        "No structured intake found. Complete the intake form first.",
+        400,
+      );
     }
 
-    const { deck, provider, model, passagesUsed } = await generateSlideDeck({
-      uid,
-      projectId,
-      outline: {
-        title: activeOutline.data.title,
-        learningObjectives: activeOutline.data.learningObjectives,
-        slides: activeOutline.data.slides.map((s) => ({
-          ...s,
-          layoutType: mapOutlineLayoutToDeck(s.layoutType),
-        })),
-      },
-      intake,
-      gapAnswers,
-    });
+    const outlineSlides = activeOutline.data.slides.map((slide) => ({
+      ...slide,
+      layoutType: mapOutlineLayoutToDeck(slide.layoutType),
+    }));
+    const totalSlides = outlineSlides.length;
+    const totalBatches = Math.ceil(totalSlides / SLIDE_BATCH_SIZE);
+    const startedAt = new Date().toISOString();
+    let progressStarted = false;
 
-    const versionRef = projectRef.collection("decks").doc();
-    const versionId = versionRef.id;
-    const now = new Date().toISOString();
-    const deckDoc = {
-      ...deck,
-      versionId,
-      createdAt: FieldValue.serverTimestamp(),
-      updatedAt: FieldValue.serverTimestamp(),
-    };
+    try {
+      await markSlideProgress(projectRef, {
+        stage: "generating",
+        slidesCompleted: 0,
+        totalSlides,
+        currentBatch: 0,
+        totalBatches,
+        startedAt,
+        error: null,
+      });
+      progressStarted = true;
 
-    const batch = getAdminDb().batch();
-    batch.set(versionRef, deckDoc);
-    batch.set(projectRef.collection("decks").doc(ACTIVE_DECK_ID), { ...deckDoc, versionId });
-    await batch.commit();
+      const { deck, provider, model, passagesUsed, warnings } =
+        await generateSlideDeck({
+          uid,
+          projectId,
+          outline: {
+            id: activeOutline.id,
+            title: activeOutline.data.title,
+            learningObjectives: activeOutline.data.learningObjectives,
+            slides: outlineSlides,
+          },
+          intake,
+          gapAnswers,
+          onProgress: async (update) => {
+            await markSlideProgress(projectRef, { ...update });
+          },
+        });
 
-    const history = await loadDeckHistory(projectRef);
+      const versionRef = projectRef.collection("decks").doc();
+      const versionId = versionRef.id;
+      const now = new Date().toISOString();
+      const deckDoc = {
+        ...deck,
+        versionId,
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      };
 
-    return NextResponse.json(
-      {
-        deck: serializeDeckResponse(deck, versionId, deckDoc, now),
-        history,
-        provider,
-        model,
-        passagesUsed,
-        message: "Slide deck generated successfully.",
-      },
-      { status: 201, headers: { "Cache-Control": "no-store" } },
-    );
+      const batch = getAdminDb().batch();
+      batch.set(versionRef, deckDoc);
+      batch.set(projectRef.collection("decks").doc(ACTIVE_DECK_ID), {
+        ...deckDoc,
+        versionId,
+      });
+      await batch.commit();
+
+      await markSlideProgress(projectRef, {
+        stage: "completed",
+        slidesCompleted: totalSlides,
+        totalSlides,
+        currentBatch: totalBatches,
+        totalBatches,
+        error: null,
+      });
+
+      const history = await loadDeckHistory(projectRef);
+
+      return NextResponse.json(
+        {
+          deck: serializeDeckResponse(deck, versionId, deckDoc, now),
+          history,
+          provider,
+          model,
+          passagesUsed,
+          warnings,
+          message:
+            warnings.length > 0
+              ? "Slide deck generated with outline fallback for some batches."
+              : "Slide deck generated successfully.",
+        },
+        { status: 201, headers: { "Cache-Control": "no-store" } },
+      );
+    } catch (error) {
+      if (progressStarted) {
+        try {
+          await markSlideProgress(projectRef, {
+            stage: "failed",
+            error: errorMessage(error).slice(0, 800),
+          });
+        } catch (progressError) {
+          console.error(
+            "Failed to persist slide generation failure:",
+            progressError,
+          );
+        }
+      }
+      throw error;
+    }
   } catch (error) {
-    return errorResponse(error);
+    return slidesErrorResponse(error);
   }
 }
 
@@ -216,7 +535,6 @@ export async function PUT(request: NextRequest, context: RouteContext) {
     const { projectId } = await context.params;
 
     const projectRef = await getProjectRef(uid, projectId);
-    const db = getAdminDb();
 
     let body: unknown;
     try {
@@ -228,12 +546,12 @@ export async function PUT(request: NextRequest, context: RouteContext) {
     const payload = body as Record<string, unknown>;
     const action = typeof payload.action === "string" ? payload.action : "";
 
-    const active = await loadActiveDeck(projectRef);
+    const active = await loadValidatedActiveDeck(projectRef);
     if (!active) {
       throw new ApiError("No active deck found. Generate one first.", 404);
     }
 
-    const currentDeck = active.data as SlideDeck & { versionId?: string };
+    const currentDeck = active.deck as SlideDeck & { versionId?: string };
 
     if (action === "save-edits") {
       const edits = payload.deck;
@@ -246,30 +564,39 @@ export async function PUT(request: NextRequest, context: RouteContext) {
         const issue = parsed.error.issues[0];
         const field = issue?.path.join(".");
         throw new ApiError(
-          issue ? (field ? `${field}: ${issue.message}` : issue.message) : "Invalid deck data.",
+          issue
+            ? field
+              ? `${field}: ${issue.message}`
+              : issue.message
+            : "Invalid deck data.",
           400,
         );
       }
 
       const updatedDeck = {
-        ...currentDeck,
+        ...active.raw,
         ...parsed.data,
-        versionId: currentDeck.versionId ?? active.versionId,
-        updatedAt: FieldValue.serverTimestamp(),
+        versionId: active.versionId,
       };
 
-      const batch = db.batch();
-      if (active.versionId !== ACTIVE_DECK_ID) {
-        batch.set(projectRef.collection("decks").doc(active.versionId), updatedDeck);
-      }
-      batch.set(projectRef.collection("decks").doc(ACTIVE_DECK_ID), { ...updatedDeck, versionId: active.versionId });
-      await batch.commit();
+      const stored = await persistActiveDeck(
+        projectRef,
+        active.versionId,
+        updatedDeck,
+      );
 
       const history = await loadDeckHistory(projectRef);
 
       return NextResponse.json(
         {
-          deck: serializeDeckResponse(updatedDeck, active.versionId, updatedDeck),
+          deck: serializeDeckResponse(
+            {
+              ...parsed.data,
+              versionId: active.versionId,
+            } as SlideDeck,
+            active.versionId,
+            stored,
+          ),
           history,
           message: "Deck edits saved.",
         },
@@ -278,36 +605,51 @@ export async function PUT(request: NextRequest, context: RouteContext) {
     }
 
     if (action === "reorder-slides") {
-      const slideIds = payload.slideIds as string[];
-      if (!Array.isArray(slideIds) || slideIds.length !== currentDeck.slides.length) {
-        throw new ApiError("slideIds must be an array matching the current slide count.", 400);
+      const slideIds = payload.slideIds;
+      if (
+        !Array.isArray(slideIds) ||
+        slideIds.length !== currentDeck.slides.length ||
+        !slideIds.every((id): id is string => typeof id === "string")
+      ) {
+        throw new ApiError(
+          "slideIds must be an array matching the current slide count.",
+          400,
+        );
       }
 
-      const slideMap = new Map(currentDeck.slides.map((s) => [s.id, s]));
-      const reordered = slideIds.map((id, idx) => {
+      const slideMap = new Map(
+        currentDeck.slides.map((slide) => [slide.id, slide]),
+      );
+      const reordered = slideIds.map((id, index) => {
         const slide = slideMap.get(id);
         if (!slide) throw new ApiError(`Slide ${id} not found.`, 400);
-        return { ...slide, order: idx };
+        return { ...slide, order: index };
       });
 
       const updatedDeck = {
+        ...active.raw,
         ...currentDeck,
         slides: reordered,
-        updatedAt: FieldValue.serverTimestamp(),
       };
 
-      const batch = db.batch();
-      if (active.versionId !== ACTIVE_DECK_ID) {
-        batch.set(projectRef.collection("decks").doc(active.versionId), updatedDeck);
-      }
-      batch.set(projectRef.collection("decks").doc(ACTIVE_DECK_ID), { ...updatedDeck, versionId: active.versionId });
-      await batch.commit();
-
+      const stored = await persistActiveDeck(
+        projectRef,
+        active.versionId,
+        updatedDeck,
+      );
       const history = await loadDeckHistory(projectRef);
 
       return NextResponse.json(
         {
-          deck: serializeDeckResponse(updatedDeck, active.versionId, updatedDeck),
+          deck: serializeDeckResponse(
+            {
+              ...currentDeck,
+              slides: reordered,
+              versionId: active.versionId,
+            } as SlideDeck,
+            active.versionId,
+            stored,
+          ),
           history,
           message: "Slides reordered.",
         },
@@ -326,29 +668,40 @@ export async function PUT(request: NextRequest, context: RouteContext) {
         throw new ApiError("Invalid slide data.", 400);
       }
 
-      const insertAt = typeof payload.at === "number" ? payload.at : currentDeck.slides.length;
+      const insertAt =
+        typeof payload.at === "number"
+          ? Math.min(Math.max(0, Math.floor(payload.at)), currentDeck.slides.length)
+          : currentDeck.slides.length;
       const newSlides = [...currentDeck.slides];
       newSlides.splice(insertAt, 0, { ...parsed.data, order: insertAt });
-      newSlides.forEach((s, i) => (s.order = i));
+      newSlides.forEach((slide, index) => {
+        slide.order = index;
+      });
 
       const updatedDeck = {
+        ...active.raw,
         ...currentDeck,
         slides: newSlides,
-        updatedAt: FieldValue.serverTimestamp(),
       };
 
-      const batch = db.batch();
-      if (active.versionId !== ACTIVE_DECK_ID) {
-        batch.set(projectRef.collection("decks").doc(active.versionId), updatedDeck);
-      }
-      batch.set(projectRef.collection("decks").doc(ACTIVE_DECK_ID), { ...updatedDeck, versionId: active.versionId });
-      await batch.commit();
-
+      const stored = await persistActiveDeck(
+        projectRef,
+        active.versionId,
+        updatedDeck,
+      );
       const history = await loadDeckHistory(projectRef);
 
       return NextResponse.json(
         {
-          deck: serializeDeckResponse(updatedDeck, active.versionId, updatedDeck),
+          deck: serializeDeckResponse(
+            {
+              ...currentDeck,
+              slides: newSlides,
+              versionId: active.versionId,
+            } as SlideDeck,
+            active.versionId,
+            stored,
+          ),
           history,
           message: "Slide added.",
         },
@@ -360,30 +713,40 @@ export async function PUT(request: NextRequest, context: RouteContext) {
       const slideId = typeof payload.slideId === "string" ? payload.slideId : "";
       if (!slideId) throw new ApiError("slideId is required.", 400);
 
-      const newSlides = currentDeck.slides.filter((s) => s.id !== slideId);
+      const newSlides = currentDeck.slides.filter(
+        (slide) => slide.id !== slideId,
+      );
       if (newSlides.length === currentDeck.slides.length) {
         throw new ApiError("Slide not found.", 404);
       }
-      newSlides.forEach((s, i) => (s.order = i));
+      newSlides.forEach((slide, index) => {
+        slide.order = index;
+      });
 
       const updatedDeck = {
+        ...active.raw,
         ...currentDeck,
         slides: newSlides,
-        updatedAt: FieldValue.serverTimestamp(),
       };
 
-      const batch = db.batch();
-      if (active.versionId !== ACTIVE_DECK_ID) {
-        batch.set(projectRef.collection("decks").doc(active.versionId), updatedDeck);
-      }
-      batch.set(projectRef.collection("decks").doc(ACTIVE_DECK_ID), { ...updatedDeck, versionId: active.versionId });
-      await batch.commit();
-
+      const stored = await persistActiveDeck(
+        projectRef,
+        active.versionId,
+        updatedDeck,
+      );
       const history = await loadDeckHistory(projectRef);
 
       return NextResponse.json(
         {
-          deck: serializeDeckResponse(updatedDeck, active.versionId, updatedDeck),
+          deck: serializeDeckResponse(
+            {
+              ...currentDeck,
+              slides: newSlides,
+              versionId: active.versionId,
+            } as SlideDeck,
+            active.versionId,
+            stored,
+          ),
           history,
           message: "Slide deleted.",
         },
@@ -393,36 +756,54 @@ export async function PUT(request: NextRequest, context: RouteContext) {
 
     if (action === "regenerate-slide") {
       const slideId = typeof payload.slideId === "string" ? payload.slideId : "";
-      const instruction = typeof payload.instruction === "string" ? payload.instruction.trim() : "";
+      const instruction =
+        typeof payload.instruction === "string"
+          ? payload.instruction.trim()
+          : "";
       if (!slideId) throw new ApiError("slideId is required.", 400);
-      if (!instruction) throw new ApiError("Describe how the slide should change.", 400);
+      if (!instruction) {
+        throw new ApiError("Describe how the slide should change.", 400);
+      }
 
+      const { intake } = await loadIntakeAndGaps(projectRef);
       const { slide, provider, model, passagesUsed } = await regenerateSlide({
         uid,
         projectId,
         deck: currentDeck,
         slideId,
         instruction,
+        intake: intake ?? undefined,
       });
 
       const updatedDeck = {
+        ...active.raw,
         ...currentDeck,
-        slides: currentDeck.slides.map((s) => (s.id === slideId ? slide : s)),
-        updatedAt: FieldValue.serverTimestamp(),
+        slides: currentDeck.slides.map((candidate) =>
+          candidate.id === slideId ? slide : candidate,
+        ),
       };
 
-      const batch = db.batch();
-      if (active.versionId !== ACTIVE_DECK_ID) {
-        batch.set(projectRef.collection("decks").doc(active.versionId), updatedDeck);
-      }
-      batch.set(projectRef.collection("decks").doc(ACTIVE_DECK_ID), { ...updatedDeck, versionId: active.versionId });
-      await batch.commit();
-
+      const stored = await persistActiveDeck(
+        projectRef,
+        active.versionId,
+        updatedDeck,
+      );
       const history = await loadDeckHistory(projectRef);
 
       return NextResponse.json(
         {
-          deck: serializeDeckResponse(updatedDeck, active.versionId, updatedDeck),
+          deck: serializeDeckResponse(
+            {
+              ...currentDeck,
+              slides: currentDeck.slides.map((candidate) =>
+                candidate.id === slideId ? slide : candidate,
+              ),
+              versionId: active.versionId,
+            } as SlideDeck,
+            active.versionId,
+            stored,
+          ),
+          history,
           provider,
           model,
           passagesUsed,
@@ -433,28 +814,50 @@ export async function PUT(request: NextRequest, context: RouteContext) {
     }
 
     if (action === "load-version") {
-      const versionId = typeof payload.versionId === "string" ? payload.versionId.trim() : "";
+      const versionId =
+        typeof payload.versionId === "string"
+          ? payload.versionId.trim()
+          : "";
       if (!versionId || versionId === ACTIVE_DECK_ID) {
-        throw new ApiError("Choose a saved deck version, not the active pointer.", 400);
+        throw new ApiError(
+          "Choose a saved deck version, not the active pointer.",
+          400,
+        );
       }
 
-      const versionSnap = await projectRef.collection("decks").doc(versionId).get();
-      if (!versionSnap.exists) throw new ApiError("Deck version not found.", 404);
+      const versionSnap = await projectRef
+        .collection("decks")
+        .doc(versionId)
+        .get();
+      if (!versionSnap.exists) {
+        throw new ApiError("Deck version not found.", 404);
+      }
 
       const versionData = versionSnap.data() ?? {};
+      const parsedVersion = SlideDeckSchema.safeParse(versionData);
+      if (!parsedVersion.success) {
+        throw new ApiError("The selected deck version is invalid.", 422);
+      }
 
       await projectRef.collection("decks").doc(ACTIVE_DECK_ID).set({
         ...versionData,
+        ...parsedVersion.data,
         versionId,
         updatedAt: FieldValue.serverTimestamp(),
       });
 
       const history = await loadDeckHistory(projectRef);
 
-      const loadedDeck = { ...versionData, versionId } as SlideDeck & { versionId: string };
       return NextResponse.json(
         {
-          deck: serializeDeckResponse(loadedDeck, versionId, versionData),
+          deck: serializeDeckResponse(
+            {
+              ...parsedVersion.data,
+              versionId,
+            } as SlideDeck,
+            versionId,
+            versionData,
+          ),
           history,
           message: "Version loaded as active deck.",
         },
@@ -467,6 +870,6 @@ export async function PUT(request: NextRequest, context: RouteContext) {
       400,
     );
   } catch (error) {
-    return errorResponse(error);
+    return slidesErrorResponse(error);
   }
 }

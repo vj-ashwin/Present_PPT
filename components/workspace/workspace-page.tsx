@@ -6,12 +6,13 @@ import { LoadingState } from "@/components/ui/loading-state";
 import { useRequireAuth } from "@/components/ui/use-auth";
 import { apiFetch, ApiClientError } from "@/lib/api/client";
 import { OutlineSchema, type Outline } from "@/lib/validation/outline-schema";
-import { SlideDeckSchema, type SlideDeck, type DeckWithMeta } from "@/lib/validation/slide-schema";
+import { SlideDeckSchema, type DeckWithMeta } from "@/lib/validation/slide-schema";
 import { SourcesPane } from "./sources-pane";
 import { IntakeTab } from "./intake-tab";
 import { OutlineTab } from "./outline-tab";
 import { SlidesTab } from "./slides-tab";
-import { StudioPane } from "./studio-pane";
+import { StudioPane, type ActiveGeneration } from "./studio-pane";
+import type { SlideGenerationProgress } from "@/lib/projects/progress";
 import {
   usePaneState,
   PaneToggle,
@@ -110,7 +111,11 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<CenterTab>("intake");
-  const [generating, setGenerating] = useState(false);
+  const [activeGeneration, setActiveGeneration] =
+    useState<ActiveGeneration | null>(null);
+  const [slideProgress, setSlideProgress] =
+    useState<SlideGenerationProgress | null>(null);
+  const [now, setNow] = useState(() => Date.now());
   const [loadingVersion, setLoadingVersion] = useState<string | null>(null);
   const [loadingDeckVersion, setLoadingDeckVersion] = useState<string | null>(null);
   const [studioError, setStudioError] = useState<string | null>(null);
@@ -126,6 +131,54 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
       setTimeout(() => setActiveTab(tab), 0);
     }
   }, [searchParams]);
+
+  // Poll only the lightweight progress document while slides are generating.
+  useEffect(() => {
+    if (activeGeneration !== "generate-slides") return;
+
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const poll = async () => {
+      try {
+        const response = await apiFetch(
+          `/api/projects/${projectId}/slides?progress=1`,
+        );
+        const body = (await response.json()) as {
+          progress?: SlideGenerationProgress | null;
+        };
+
+        if (!cancelled && body.progress) {
+          setSlideProgress(body.progress);
+        }
+      } catch (error) {
+        if (error instanceof ApiClientError && error.status === 401) {
+          cancelled = true;
+          router.replace("/signin");
+          return;
+        }
+        // A progress read must never interrupt the generation request.
+      } finally {
+        if (!cancelled) {
+          timer = setTimeout(() => void poll(), 1500);
+        }
+      }
+    };
+
+    timer = setTimeout(() => void poll(), 800);
+
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [activeGeneration, projectId, router]);
+
+  // Tick the clock so the estimate counts down between progress polls.
+  useEffect(() => {
+    if (activeGeneration !== "generate-slides") return;
+    const interval = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(interval);
+  }, [activeGeneration]);
 
   // Load project, outline, and deck data
   useEffect(() => {
@@ -233,8 +286,8 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
   };
 
   const handleGenerateOutline = async () => {
-    if (generating) return;
-    setGenerating(true);
+    if (activeGeneration) return;
+    setActiveGeneration("generate-outline");
     setStudioError(null);
 
     try {
@@ -264,13 +317,13 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
         err instanceof Error ? err.message : "Failed to generate outline.",
       );
     } finally {
-      setGenerating(false);
+      setActiveGeneration(null);
     }
   };
 
   const handleRegenerateOutline = async () => {
-    if (generating) return;
-    setGenerating(true);
+    if (activeGeneration) return;
+    setActiveGeneration("regenerate-outline");
     setStudioError(null);
 
     try {
@@ -300,12 +353,12 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
         err instanceof Error ? err.message : "Failed to regenerate outline.",
       );
     } finally {
-      setGenerating(false);
+      setActiveGeneration(null);
     }
   };
 
   const handleLoadVersion = async (outlineId: string) => {
-    if (loadingVersion) return;
+    if (loadingVersion || activeGeneration) return;
     setLoadingVersion(outlineId);
     setStudioError(null);
 
@@ -344,8 +397,23 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
   };
 
   const handleGenerateSlides = async () => {
-    if (generating) return;
-    setGenerating(true);
+    if (activeGeneration) return;
+
+    const totalSlides = outline?.slides.length ?? 0;
+    const startedAt = new Date().toISOString();
+
+    setActiveGeneration("generate-slides");
+    setSlideProgress({
+      stage: "generating",
+      slidesCompleted: 0,
+      totalSlides,
+      currentBatch: 0,
+      totalBatches: 0,
+      startedAt,
+      updatedAt: startedAt,
+      error: null,
+    });
+    setNow(Date.now());
     setStudioError(null);
 
     try {
@@ -360,6 +428,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
         provider?: string;
         model?: string;
         passagesUsed?: number;
+        warnings?: string[];
       };
 
       const parsed = toDeckWithMeta(data.deck);
@@ -369,6 +438,10 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
 
       if (Array.isArray(data.history)) {
         setDeckHistory(data.history as DeckEntry[]);
+      }
+
+      if (Array.isArray(data.warnings) && data.warnings.length > 0) {
+        console.warn("Slide generation used outline fallback:", data.warnings);
       }
 
       handleTabChange("slides");
@@ -382,12 +455,12 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
         err instanceof Error ? err.message : "Failed to generate slides.",
       );
     } finally {
-      setGenerating(false);
+      setActiveGeneration(null);
     }
   };
 
   const handleLoadDeckVersion = async (versionId: string) => {
-    if (loadingDeckVersion) return;
+    if (loadingDeckVersion || activeGeneration) return;
     setLoadingDeckVersion(versionId);
     setStudioError(null);
 
@@ -651,6 +724,12 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
                   locked={!outlineApproved}
                   active={activeTab === "slides"}
                   onDeckChange={setDeck}
+                  slideGeneration={
+                    activeGeneration === "generate-slides"
+                      ? slideProgress
+                      : null
+                  }
+                  progressNow={now}
                 />
               </div>
             </div>
@@ -678,7 +757,9 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
               onLoadOutlineVersion={handleLoadVersion}
               onGenerateSlides={handleGenerateSlides}
               onLoadDeckVersion={handleLoadDeckVersion}
-              generating={generating}
+              activeGeneration={activeGeneration}
+              slideProgress={slideProgress}
+              now={now}
               loadingVersion={loadingVersion}
               loadingDeckVersion={loadingDeckVersion}
               error={studioError}

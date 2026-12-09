@@ -4,13 +4,15 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Spinner } from "@/components/ui/spinner";
 import { apiFetch, ApiClientError } from "@/lib/api/client";
-import type { SlideDeck, Slide, Citation, DeckWithMeta } from "@/lib/validation/slide-schema";
+import type { Slide, Citation, DeckWithMeta } from "@/lib/validation/slide-schema";
 import { SlideDeckSchema } from "@/lib/validation/slide-schema";
+import type { SlideGenerationProgress } from "@/lib/projects/progress";
 import { LAYOUT_LABELS } from "./layouts";
 import { SlidePreview } from "./slide-preview";
 import { SlideEditorForm } from "./slide-editor-form";
 import { SlidePassages } from "./slide-passages";
 import { SlideList } from "./slide-list";
+import { SlideGenerationProgressView } from "./slide-generation-progress";
 
 interface SlidesTabProps {
   projectId: string;
@@ -19,6 +21,8 @@ interface SlidesTabProps {
   locked: boolean;
   active: boolean;
   onDeckChange: (deck: DeckWithMeta | null) => void;
+  slideGeneration: SlideGenerationProgress | null;
+  progressNow: number;
 }
 
 interface SavedSnapshot {
@@ -83,6 +87,8 @@ export function SlidesTab({
   locked,
   active,
   onDeckChange,
+  slideGeneration,
+  progressNow,
 }: SlidesTabProps) {
   const router = useRouter();
 
@@ -408,6 +414,28 @@ export function SlidesTab({
   }
 
   if (!deck) {
+    if (slideGeneration) {
+      return (
+        <div className="flex h-full flex-1 flex-col items-center justify-center p-8">
+          <div className="w-full max-w-md rounded-lg border border-slate-200 bg-white p-6">
+            <h3 className="text-lg font-medium text-slate-900">
+              Generating your slide deck
+            </h3>
+            <p className="mt-1 text-sm text-slate-600">
+              Slides are written in batches from your approved outline and
+              source passages.
+            </p>
+            <div className="mt-4">
+              <SlideGenerationProgressView
+                progress={slideGeneration}
+                now={progressNow}
+              />
+            </div>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="flex h-full flex-1 flex-col items-center justify-center p-8 text-center">
         <h3 className="text-lg font-medium text-slate-900">No slide deck yet</h3>
@@ -467,6 +495,18 @@ export function SlidesTab({
 
         <div className="min-h-0 flex-1 overflow-y-auto">
           <div className="space-y-4 p-4">
+            {slideGeneration && (
+              <div
+                role="status"
+                className="rounded-md border border-emerald-200 bg-emerald-50 px-4 py-3"
+              >
+                <SlideGenerationProgressView
+                  progress={slideGeneration}
+                  now={progressNow}
+                />
+              </div>
+            )}
+
             {saveError && (
               <div
                 role="alert"

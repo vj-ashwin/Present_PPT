@@ -4,6 +4,13 @@ import { useState } from "react";
 import { Spinner } from "@/components/ui/spinner";
 import type { Outline } from "@/lib/validation/outline-schema";
 import type { DeckWithMeta } from "@/lib/validation/slide-schema";
+import type { SlideGenerationProgress } from "@/lib/projects/progress";
+import { SlideGenerationProgressView } from "./slide-generation-progress";
+
+export type ActiveGeneration =
+  | "generate-outline"
+  | "regenerate-outline"
+  | "generate-slides";
 
 interface OutlineWithMeta extends Outline {
   id: string;
@@ -22,7 +29,9 @@ interface StudioPaneProps {
   onLoadOutlineVersion: (outlineId: string) => void;
   onGenerateSlides: () => void;
   onLoadDeckVersion: (versionId: string) => void;
-  generating: boolean;
+  activeGeneration: ActiveGeneration | null;
+  slideProgress: SlideGenerationProgress | null;
+  now: number;
   loadingVersion: string | null;
   loadingDeckVersion: string | null;
   error?: string | null;
@@ -47,7 +56,9 @@ export function StudioPane({
   onLoadOutlineVersion,
   onGenerateSlides,
   onLoadDeckVersion,
-  generating,
+  activeGeneration,
+  slideProgress,
+  now,
   loadingVersion,
   loadingDeckVersion,
   error,
@@ -56,13 +67,14 @@ export function StudioPane({
 }: StudioPaneProps) {
   const [notice, setNotice] = useState<string | null>(null);
 
+  const busy = activeGeneration !== null;
+  const generatingOutline = activeGeneration === "generate-outline";
+  const regeneratingOutline = activeGeneration === "regenerate-outline";
+  const generatingSlides = activeGeneration === "generate-slides";
+
   const handleExportPPTX = async () => {
     setNotice("PPTX export will be available in Phase 7.");
     // TODO: Implement in Phase 7
-  };
-
-  const handleGenerateSlides = async () => {
-    onGenerateSlides();
   };
 
   const dismissAlert = () => {
@@ -108,16 +120,18 @@ export function StudioPane({
 
           <button
             onClick={onGenerateOutline}
-            disabled={generating || !!outline}
+            disabled={busy || !!outline}
             className={`w-full rounded-md px-4 py-3 text-sm font-medium transition-colors text-left ${
-              generating || !!outline
-                ? "bg-slate-100 text-slate-500 cursor-not-allowed"
-                : "bg-blue-700 text-white hover:bg-blue-800"
+              generatingOutline
+                ? "bg-blue-700 text-white cursor-wait"
+                : busy || !!outline
+                  ? "bg-slate-100 text-slate-500 cursor-not-allowed"
+                  : "bg-blue-700 text-white hover:bg-blue-800"
             }`}
           >
             <div className="flex items-center justify-between">
               <span>
-                {generating ? (
+                {generatingOutline ? (
                   <>
                     <Spinner className="inline h-4 w-4 mr-2" />
                     Generating outline…
@@ -133,27 +147,29 @@ export function StudioPane({
               </svg>
             </div>
             <p className="mt-1 text-xs opacity-70">
-              {generating
+              {generatingOutline
                 ? "Creating outline from sources and intake…"
                 : outline
-                ? "An outline already exists. Use Regenerate to create a new version."
-                : "Creates a new outline from your sources and structured intake."}
+                  ? "An outline already exists. Use Regenerate to create a new version."
+                  : "Creates a new outline from your sources and structured intake."}
             </p>
           </button>
 
           {outline && (
             <button
               onClick={onRegenerateOutline}
-              disabled={generating}
+              disabled={busy}
               className={`w-full rounded-md px-4 py-3 text-sm font-medium transition-colors text-left ${
-                generating
-                  ? "bg-slate-100 text-slate-500 cursor-not-allowed"
-                  : "border border-slate-300 text-slate-700 hover:bg-slate-50"
+                regeneratingOutline
+                  ? "border border-blue-300 bg-blue-50 text-blue-800 cursor-wait"
+                  : busy
+                    ? "bg-slate-100 text-slate-500 cursor-not-allowed"
+                    : "border border-slate-300 text-slate-700 hover:bg-slate-50"
               }`}
             >
               <div className="flex items-center justify-between">
                 <span>
-                  {generating ? (
+                  {regeneratingOutline ? (
                     <>
                       <Spinner className="inline h-4 w-4 mr-2" />
                       Regenerating…
@@ -173,17 +189,19 @@ export function StudioPane({
           )}
 
           <button
-            onClick={handleGenerateSlides}
-            disabled={!outline?.approved || generating}
+            onClick={onGenerateSlides}
+            disabled={!outline?.approved || busy}
             className={`w-full rounded-md px-4 py-3 text-sm font-medium transition-colors text-left ${
-              !outline?.approved || generating
-                ? "bg-slate-100 text-slate-500 cursor-not-allowed"
-                : "bg-emerald-700 text-white hover:bg-emerald-800"
+              generatingSlides
+                ? "bg-emerald-700 text-white cursor-wait"
+                : !outline?.approved || busy
+                  ? "bg-slate-100 text-slate-500 cursor-not-allowed"
+                  : "bg-emerald-700 text-white hover:bg-emerald-800"
             }`}
           >
             <div className="flex items-center justify-between">
               <span>
-                {generating ? (
+                {generatingSlides ? (
                   <>
                     <Spinner className="inline h-4 w-4 mr-2" />
                     Generating slides…
@@ -195,18 +213,26 @@ export function StudioPane({
                 )}
               </span>
               <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 17l-4-4 4-4m6 0l4-4-4-4M17 17l4-4-4-4" />
+                <rect x="3" y="4" width="18" height="12" rx="1.5" strokeWidth={2} />
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 16v4M8 20h8" />
               </svg>
             </div>
             <p className="mt-1 text-xs opacity-70">
-              {generating
-                ? "Creating full slide deck from approved outline…"
+              {generatingSlides
+                ? "Writing the deck in batches from your approved outline…"
                 : deck
-                ? "A slide deck already exists. Use the Slides tab to edit or regenerate."
-                : outline?.approved
-                ? "Creates a full slide deck from your approved outline and sources."
-                : "Approve the outline first to unlock slide generation."}
+                  ? "A slide deck already exists. Use the Slides tab to edit or regenerate."
+                  : outline?.approved
+                    ? "Creates a full slide deck from your approved outline and sources."
+                    : "Approve the outline first to unlock slide generation."}
             </p>
+            {generatingSlides && slideProgress ? (
+              <SlideGenerationProgressView
+                progress={slideProgress}
+                now={now}
+                variant="onDark"
+              />
+            ) : null}
           </button>
 
           <button

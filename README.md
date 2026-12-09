@@ -8,12 +8,12 @@ generators, Present_PPT is built around teacher control: the AI asks clarifying 
 proposes an outline, cites its sources, and never generates a slide until the teacher approves
 the plan.
 
-> **Status:** Phase 6 implemented and awaiting approval. Google sign-in, project management, real
-> source ingestion (PDF, DOCX, PPTX, YouTube, article), retrieval-backed intake, outline approval,
-> licensed visuals, and the slide editor (live preview, per-slide regeneration, source passages,
-> autosave) work end to end. Generating a full deck from an approved outline is still an open item;
-> the editor currently operates on slide data already stored in the outline. Specs live in
-> [`Plan.md`](./Plan.md) and [`Prompt.md`](./Prompt.md).
+> **Status:** Phase 6 complete and approved; a batched-generation bug fix is awaiting browser
+> verification. Google sign-in, project management, real source ingestion (PDF, DOCX, PPTX,
+> YouTube, article), retrieval-backed intake, outline approval, licensed visuals, full deck
+> generation from an approved outline, and the slide editor (live preview, per-slide regeneration,
+> source passages, autosave) work end to end. Specs live in [`Plan.md`](./Plan.md) and
+> [`Prompt.md`](./Prompt.md).
 
 ---
 
@@ -78,6 +78,12 @@ just in prompts:
 - max 5 bullets per slide
 - max 8 words per bullet
 - long explanations go to speaker notes
+
+A full deck is generated in sequential batches of up to four slides per provider call, so a long
+outline does not overflow a single response. Each batch is repaired and validated before merging;
+a failed batch falls back to its approved outline content instead of aborting the whole deck. The
+Studio pane and Slides tab show live `slidesCompleted / totalSlides` progress with an estimated
+time remaining, sourced from a lightweight `decks/progress` document.
 
 Fixed layout set: **Title**, **Definition**, **Concept + Diagram**, **Formula + Example**,
 **Comparison table**, **Flowchart**, **Summary**, **Exam Q&A**.
@@ -154,13 +160,18 @@ Secrets live in environment variables only and are never sent to the client.
 users/{uid}/projects/{projectId}
   ├─ sources/{sourceId}     status, type, filename/url, timestamps, errors
   ├─ chunks/{chunkId}       text, embedding, sourceId, location, headingPath
-  ├─ intake                 structured answers from the clarifying stage
-  ├─ outline                approved slide-by-slide outline
-  └─ slides/{slideId}       layout JSON, speaker notes, citations, assets
+  ├─ intake/answers         structured answers from the clarifying stage
+  ├─ intake/gaps            gap questions and teacher answers
+  ├─ outlines/{outlineId}   approved slide-by-slide outline versions
+  ├─ outlines/active        pointer to the loaded outline version
+  ├─ decks/{deckId}         generated deck versions with slides, notes, citations
+  ├─ decks/active           pointer to the loaded deck version
+  └─ decks/progress         live generation counts, stage, and estimate inputs
 ```
 
-Every document is scoped to a single user. Firestore rules must enforce that a user can read and
-write only their own tree.
+Every document is scoped to a single user. Source, chunk, outline, and deck collections are
+server-only: clients read them through authenticated API routes, and Firestore rules deny direct
+nested access.
 
 ### Source adapter contract
 
@@ -328,7 +339,7 @@ browser.
 | 3 | Retrieval and clarifying-questions intake | Complete — approved |
 | 4 | Outline generation with approval screen | Complete — approved |
 | 5 | Slide JSON generation, limits validator, diagrams, images | Complete — approved |
-| 6 | Editor: live preview, per-slide regeneration, citations, autosave | Implemented — awaiting approval |
+| 6 | Editor: live preview, per-slide regeneration, citations, autosave | Complete — approved |
 | 7 | Templates, institution branding, `.pptx` export | Planned |
 | 8 | Notebook-link adapter (feature-flagged, riskiest, deliberately last) | Planned |
 
