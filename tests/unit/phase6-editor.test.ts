@@ -213,7 +213,7 @@ describe("Phase 6 - editor data layer", () => {
         original,
         {
           title: "Neuron signalling",
-          layoutType: "Flowchart",
+          layoutType: "WorkedExample",
           keyPoints: ["Signal travels"],
           sourceCitations: [pageCitation],
           estimatedMinutes: 5,

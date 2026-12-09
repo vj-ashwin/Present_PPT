@@ -45,12 +45,13 @@ export function pickDiagramType(layout: LayoutType, title: string, keyPoints: st
   const text = `${title} ${keyPoints.join(" ")}`.toLowerCase();
 
   // First, check layout-specific types (layout only, no keywords)
-  if (layout === "Flowchart") return "flowchart";
   if (layout === "ComparisonTable") return "flowchart";
   if (layout === "ConceptDiagram") return "mindmap";
-  if (layout === "FormulaExample") return "flowchart";
   if (layout === "ExamQA") return "flowchart";
   if (layout === "Summary") return "mindmap";
+  if (layout === "Agenda") return "flowchart";
+  if (layout === "WorkedExample") return "flowchart";
+  if (layout === "TwoColumn") return "flowchart";
 
   // Then, check content-based keywords (for Definition and other layouts)
   if (/\b(timeline|history|evolution|chronology|over time)\b/.test(text)) {

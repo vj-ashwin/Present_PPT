@@ -23,7 +23,7 @@ const CONTENT_HEIGHT_IN = SLIDE_HEIGHT_IN - 2 * MARGIN_IN; // 6.2"
 const TOP_MARGIN_Y = 0.0;
 const HEADER_ZONE_Y = 0.35;
 const BREADCRUMB_Y = 0.48;
-const TITLE_Y = 0.72;
+const TITLE_Y = 0.65; // Moved up slightly for better spacing
 const DIVIDER_RULE_Y = 1.38;
 const CONTENT_ZONE_Y = 1.55;
 const CONTENT_ZONE_H = 5.30;
@@ -155,24 +155,31 @@ export async function buildPptxBuffer(options: ExportOptions): Promise<Buffer> {
     const bodyClr = options?.bodyColor ?? textColor;
 
     slide.addShape(pres.ShapeType.rect, { x, y, w, h, fill: { color: bg }, line: { color: border, width: 1.0 } });
-    slide.addText(title, { x: x + 0.2, y: y + 0.15, w: w - 0.4, h: 0.4, fontSize: 14, bold: true, color: titleClr, fontFace: headingFont.name, align: "left" });
-    slide.addText(body, { x: x + 0.2, y: y + 0.5, w: w - 0.4, h: h - 0.65, fontSize: 12, color: bodyClr, fontFace: bodyFont.name, align: "left", valign: "top", lineSpacing: 1.4 });
+    slide.addText(title, { x: x + 0.2, y: y + 0.15, w: w - 0.4, h: 0.4, fontSize: 16, bold: true, color: titleClr, fontFace: headingFont.name, align: "left" });
+    slide.addText(body, { x: x + 0.2, y: y + 0.5, w: w - 0.4, h: h - 0.65, fontSize: 15, color: bodyClr, fontFace: bodyFont.name, align: "left", valign: "top", lineSpacingMultiple: 1.25, paraSpaceAfter: 10 });
+  }
+
+  function getBulletFontSize(bulletCount: number): number {
+    if (bulletCount <= 4) return 20;
+    if (bulletCount <= 7) return 18;
+    return 16;
   }
 
   function renderBulletCard(slide: PptxGenJS.Slide, x: number, y: number, w: number, h: number, bullets: string[], options?: { fontSize?: number; color?: string; fontFace?: string; stripeColor?: string }): void {
-    const fontSize = options?.fontSize ?? 12;
+    const bulletCount = bullets.length;
+    const fontSize = options?.fontSize ?? getBulletFontSize(bullets.length);
     const color = options?.color ?? textColor;
     const fontFace = options?.fontFace ?? bodyFont.name;
     const stripeColor = options?.stripeColor ?? accentColor;
 
     slide.addShape(pres.ShapeType.rect, { x, y, w, h, fill: { color: surfaceColor }, line: { color: surfaceBorderColor, width: 0.75 } });
-    slide.addShape(pres.ShapeType.rect, { x, y, w: 0.12, h, fill: { color: stripeColor }, line: { color: "none" } });
+    slide.addShape(pres.ShapeType.rect, { x, y, w: 0.12, h, fill: { color: accentColor }, line: { color: "none" } });
 
     let bulletY = y + 0.15;
-    const bulletGap = 0.42;
+    const bulletGap = 0.45;
     for (const bullet of bullets) {
-      if (bulletY + 0.35 > y + h) break;
-      slide.addText(`• ${bullet}`, { x: x + 0.25, y: bulletY, w: w - 0.35, h: 0.35, fontSize, color, fontFace, align: "left", lineSpacing: 1.35 });
+      if (bulletY + 0.4 > y + h) break;
+      slide.addText(`• ${bullet}`, { x: x + 0.25, y: bulletY, w: w - 0.35, h: 0.4, fontSize, color, fontFace, align: "left", lineSpacingMultiple: 1.25, paraSpaceAfter: 10 });
       bulletY += bulletGap;
     }
   }
@@ -198,12 +205,12 @@ export async function buildPptxBuffer(options: ExportOptions): Promise<Buffer> {
     const contentX = MARGIN_IN + (theme.headerStyle === "side" ? 0.12 : 0);
     const contentW = CONTENT_WIDTH_IN - (theme.headerStyle === "side" ? 0.12 : 0);
 
-    // Header zone: breadcrumb + title + divider
-    const breadcrumbText = `${theme.name} · Slide ${index + 1} / ${deck.slides.length}`;
-    pptxSlide.addText(breadcrumbText, { x: contentX, y: BREADCRUMB_Y, w: contentW, h: 0.25, fontSize: 10, color: mutedColor, fontFace: bodyFont.name, align: "left" });
+    // Header zone: single clean breadcrumb (no duplicate in footer)
+    const breadcrumbText = `Slide ${index + 1} / ${deck.slides.length}`;
+    pptxSlide.addText(breadcrumbText, { x: contentX, y: BREADCRUMB_Y, w: contentW, h: 0.25, fontSize: 11, color: mutedColor, fontFace: bodyFont.name, align: "left" });
 
-    const titleFontSize = slide.layout === "Title" ? 36 : 26;
-    pptxSlide.addText(slide.title, { x: contentX, y: TITLE_Y, w: contentW, h: 0.58, fontSize: titleFontSize, bold: true, color: primaryColor, fontFace: headingFont.name, align: "left", valign: "bottom" });
+    const titleFontSize = slide.layout === "Title" ? 40 : 28;
+    pptxSlide.addText(slide.title, { x: contentX, y: TITLE_Y, w: contentW, h: 0.65, fontSize: titleFontSize, bold: true, color: primaryColor, fontFace: headingFont.name, align: "left", valign: "bottom" });
 
     if (theme.headerStyle === "rule") {
       pptxSlide.addShape(pres.ShapeType.rect, { x: contentX, y: DIVIDER_RULE_Y, w: contentW * 0.18, h: 0.02, fill: { color: accentColor }, line: { color: "none" } });
@@ -219,24 +226,24 @@ export async function buildPptxBuffer(options: ExportOptions): Promise<Buffer> {
     // Layout-specific content
     switch (slide.layout) {
       case "Title": {
-        pptxSlide.addText(slide.title, { x: contentX, y: 2.2, w: contentW, h: 1.2, fontSize: 36, bold: true, color: primaryColor, fontFace: headingFont.name, align: "center", valign: "middle" });
-        pptxSlide.addShape(pres.ShapeType.rect, { x: contentX + contentW * 0.25, y: 3.5, w: contentW * 0.5, h: 0.04, fill: { color: accentColor }, line: { color: "none" } });
+        pptxSlide.addText(slide.title, { x: contentX, y: 2.0, w: contentW, h: 1.4, fontSize: 40, bold: true, color: primaryColor, fontFace: headingFont.name, align: "center", valign: "middle" });
+        pptxSlide.addShape(pres.ShapeType.rect, { x: contentX + contentW * 0.25, y: 3.6, w: contentW * 0.5, h: 0.04, fill: { color: accentColor }, line: { color: "none" } });
         if (slide.subtitle) {
-          pptxSlide.addText(slide.subtitle, { x: contentX + contentW * 0.15, y: 3.7, w: contentW * 0.7, h: 0.6, fontSize: 18, color: mutedColor, fontFace: bodyFont.name, align: "center", lineSpacing: 1.5 });
+          pptxSlide.addText(slide.subtitle, { x: contentX + contentW * 0.15, y: 3.8, w: contentW * 0.7, h: 0.7, fontSize: 20, color: mutedColor, fontFace: bodyFont.name, align: "center", lineSpacing: 1.5 });
         }
         if (slide.bullets.length > 0) {
           const cardCount = Math.min(slide.bullets.length, 4);
           const cardW = (contentW - (cardCount - 1) * 0.2) / cardCount;
           const cardH = 1.1;
           const startX = contentX + (contentW - (cardCount * cardW + (cardCount - 1) * 0.2)) / 2;
-          const cardY = 4.5;
+          const cardY = 4.6;
           for (let i = 0; i < cardCount; i += 1) {
             const cardX = startX + i * (cardW + 0.2);
             const bullet = slide.bullets[i];
             pptxSlide.addShape(pres.ShapeType.rect, { x: cardX, y: cardY, w: cardW, h: cardH, fill: { color: surfaceColor }, line: { color: surfaceBorderColor, width: 0.75 } });
             pptxSlide.addShape(pres.ShapeType.rect, { x: cardX + 0.15, y: cardY + 0.15, w: 0.08, h: 0.08, fill: { color: accentColor }, line: { color: "none" } });
-            pptxSlide.addText(`${i + 1}`, { x: cardX + 0.15, y: cardY + 0.15, w: 0.15, h: 0.15, fontSize: 10, bold: true, color: "#FFFFFF", fontFace: headingFont.name, align: "center" });
-            pptxSlide.addText(bullet, { x: cardX + 0.25, y: cardY + 0.15, w: cardW - 0.4, h: cardH - 0.3, fontSize: 12, color: textColor, fontFace: bodyFont.name, align: "left", valign: "top", lineSpacing: 1.4 });
+            pptxSlide.addText(`${i + 1}`, { x: cardX + 0.15, y: cardY + 0.15, w: 0.15, h: 0.15, fontSize: 12, bold: true, color: "#FFFFFF", fontFace: headingFont.name, align: "center" });
+            pptxSlide.addText(bullet, { x: cardX + 0.25, y: cardY + 0.15, w: cardW - 0.4, h: cardH - 0.3, fontSize: 14, color: textColor, fontFace: bodyFont.name, align: "left", valign: "top", lineSpacing: 1.4 });
           }
         }
         break;
@@ -244,13 +251,13 @@ export async function buildPptxBuffer(options: ExportOptions): Promise<Buffer> {
 
       case "Agenda": {
         const itemCount = slide.bullets.length;
-        const itemH = Math.min(0.75, (CONTENT_ZONE_BOTTOM - currentY - 0.2) / Math.max(itemCount, 1));
+        const itemH = Math.min(0.85, (CONTENT_ZONE_BOTTOM - currentY - 0.2) / Math.max(itemCount, 1));
         for (let i = 0; i < itemCount; i += 1) {
           const bullet = slide.bullets[i];
-          const itemY = currentY + i * (itemH + 0.1);
-          pptxSlide.addShape(pres.ShapeType.rect, { x: contentX, y: itemY, w: 0.55, h: itemH, fill: { color: primaryColor }, line: { color: "none" } });
-          pptxSlide.addText(`${i + 1}`, { x: contentX, y: itemY + 0.05, w: 0.55, h: itemH, fontSize: 20, bold: true, color: "#FFFFFF", fontFace: headingFont.name, align: "center", valign: "middle" });
-          pptxSlide.addText(bullet, { x: contentX + 0.7, y: itemY + 0.05, w: contentW - 0.7, h: itemH - 0.1, fontSize: 18, bold: true, color: accentColor, fontFace: headingFont.name, align: "left", valign: "middle" });
+          const itemY = currentY + i * (itemH + 0.12);
+          pptxSlide.addShape(pres.ShapeType.rect, { x: contentX, y: itemY, w: 0.6, h: itemH, fill: { color: primaryColor }, line: { color: "none" } });
+          pptxSlide.addText(`${i + 1}`, { x: contentX, y: itemY + 0.05, w: 0.6, h: itemH, fontSize: 22, bold: true, color: "#FFFFFF", fontFace: headingFont.name, align: "center", valign: "middle" });
+          pptxSlide.addText(bullet, { x: contentX + 0.75, y: itemY + 0.08, w: contentW - 0.8, h: itemH - 0.1, fontSize: 20, bold: true, color: accentColor, fontFace: headingFont.name, align: "left", valign: "middle" });
         }
         break;
       }
@@ -371,7 +378,7 @@ export async function buildPptxBuffer(options: ExportOptions): Promise<Buffer> {
               { type: "solid", color: primaryColor, pt: 1 },
               { type: "solid", color: primaryColor, pt: 1 },
             ];
-            return { text: h, options: { fontSize: 13, bold: true, color: "#FFFFFF", fill: { color: primaryColor }, fontFace: headingFont.name, align: "center" as const, valign: "middle" as const, border, margin: [8, 12, 8, 12] as [number, number, number, number] } };
+            return { text: h, options: { fontSize: 16, bold: true, color: "#FFFFFF", fill: { color: primaryColor }, fontFace: headingFont.name, align: "center" as const, valign: "middle" as const, border, margin: [8, 12, 8, 12] as [number, number, number, number] } };
           });
           const dataRows = rows.map((row, ri) => {
             return row.map((cell) => {
@@ -381,15 +388,15 @@ export async function buildPptxBuffer(options: ExportOptions): Promise<Buffer> {
                 { type: "solid", color: "D1D5DB", pt: 0.75 },
                 { type: "solid", color: "D1D5DB", pt: 0.75 },
               ];
-              return { text: cell, options: { fontSize: 12, color: textColor, fontFace: bodyFont.name, align: "left" as const, valign: "middle" as const, border, fill: { color: ri % 2 === 1 ? surfaceColor : "#FFFFFF" }, margin: [8, 12, 8, 12] as [number, number, number, number] } };
+              return { text: cell, options: { fontSize: 14, color: textColor, fontFace: bodyFont.name, align: "left" as const, valign: "middle" as const, border, fill: { color: ri % 2 === 1 ? surfaceColor : "#FFFFFF" }, margin: [8, 12, 8, 12] as [number, number, number, number] } };
             });
           });
           const tableData = [headerRows, ...dataRows];
 
-          pptxSlide.addTable(tableData, { x: contentX, y: Math.max(currentY, CONTENT_ZONE_Y), w: contentW, colW: colW.map(w => (w / colW.reduce((a, b) => a + b, 0)) * contentW), rowH: 0.7, fontFace: bodyFont.name });
+          pptxSlide.addTable(tableData, { x: contentX, y: Math.max(currentY, CONTENT_ZONE_Y), w: contentW, colW: colW.map(w => (w / colW.reduce((a, b) => a + b, 0)) * contentW), rowH: 0.8, fontFace: bodyFont.name });
 
           if (rows.length < 4 && slide.bullets.length > 0) {
-            const takeawayY = Math.max(currentY, CONTENT_ZONE_Y) + (rows.length + 1) * 0.7 + 0.2 + 0.2;
+            const takeawayY = Math.max(currentY, CONTENT_ZONE_Y) + (rows.length + 1) * 0.8 + 0.2 + 0.2;
             renderCallout(pptxSlide, contentX, takeawayY, contentW, 1.15, "Key Takeaway", slide.bullets[0], { titleColor: primaryColor, bodyColor: textColor, bgColor: surfaceColor, borderColor: accentColor });
           }
         } else if (slide.bullets.length > 0) {

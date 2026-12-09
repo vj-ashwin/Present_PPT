@@ -153,8 +153,18 @@ describe("Phase 5 - Visuals (Mermaid + Wikimedia)", () => {
   });
 
   describe("pickDiagramType", () => {
-    it("picks flowchart for Flowchart layout", () => {
-      const slide = { ...baseSlide, layoutType: "Flowchart" as LayoutType };
+    it("picks flowchart for Agenda layout", () => {
+      const slide = { ...baseSlide, layoutType: "Agenda" as LayoutType };
+      expect(pickDiagramType(slide.layoutType, slide.title, slide.keyPoints)).toBe("flowchart");
+    });
+
+    it("picks flowchart for WorkedExample layout", () => {
+      const slide = { ...baseSlide, layoutType: "WorkedExample" as LayoutType };
+      expect(pickDiagramType(slide.layoutType, slide.title, slide.keyPoints)).toBe("flowchart");
+    });
+
+    it("picks flowchart for TwoColumn layout", () => {
+      const slide = { ...baseSlide, layoutType: "TwoColumn" as LayoutType };
       expect(pickDiagramType(slide.layoutType, slide.title, slide.keyPoints)).toBe("flowchart");
     });
 

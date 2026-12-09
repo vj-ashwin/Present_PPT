@@ -440,6 +440,93 @@ function mergeBatchSlide(
   };
 }
 
+/**
+ * Auto-fills missing visuals for slides that lack images or Mermaid diagrams.
+ * Searches for relevant images on Wikimedia/Wikipedia, or generates a Mermaid
+ * diagram for process/sequence/hierarchy content.
+ */
+async function autoFillSlideVisuals(
+  slide: Slide,
+  uid: string,
+  projectId: string,
+): Promise<Slide> {
+  // Skip if slide already has an image or Mermaid diagram
+  if (slide.image || slide.mermaidCode) return slide;
+
+  // Skip Title and ComparisonTable layouts (they don't need visuals in the same way)
+  if (slide.layout === "Title" || slide.layout === "ComparisonTable") {
+    return slide;
+  }
+
+  try {
+    // Import dynamically to avoid circular dependencies
+    const { searchImages } = await import("@/lib/visuals/wikimedia");
+    const { generateMermaidDiagram } = await import("@/lib/visuals/mermaid");
+
+    // Build search keywords from slide title + suggestedVisual
+    const keywords = [
+      slide.title,
+      slide.suggestedVisual ?? "",
+      ...slide.bullets.slice(0, 2),
+    ]
+      .filter(Boolean)
+      .join(" ");
+
+    if (!keywords.trim()) return slide;
+
+    // 1. Try to find a relevant image
+    const searchResult = await searchImages(keywords, 3, 0);
+    if (searchResult.images.length > 0) {
+      const image = searchResult.images[0];
+      return {
+        ...slide,
+        image,
+        suggestedVisual: undefined, // Clear suggested visual since we have an image
+      };
+    }
+
+    // 2. If no image found, try to generate a Mermaid diagram for process/sequence/hierarchy content
+    const layoutTypesWithDiagrams = ["Definition", "Summary", "ExamQA", "WorkedExample", "ConceptDiagram"];
+    const text = `${slide.title} ${slide.bullets.join(" ")} ${slide.suggestedVisual ?? ""}`.toLowerCase();
+
+    const isProcessContent = /process|flow|step|stage|pipeline|workflow|sequence|interaction|protocol|handshake/.test(text);
+    const isHierarchyContent = /\b(concept|relationship|hierarchy|structure|concept)\b/.test(text);
+    const isTimelineContent = /\b(timeline|history|evolution|chronology|over time)\b/.test(text);
+    const isStateContent = /\b(state|phase|mode|status)\b/.test(text);
+    const isCompareContent = /\b(compare|versus|vs|difference|contrast)\b/.test(text);
+
+    const needsDiagram = layoutTypesWithDiagrams.includes(slide.layout) ||
+      isProcessContent || isHierarchyContent || isTimelineContent || isStateContent || isCompareContent;
+
+    if (needsDiagram) {
+      const outlineSlide = {
+        id: slide.id,
+        order: slide.order,
+        title: slide.title,
+        layoutType: slide.layout,
+        keyPoints: slide.bullets,
+        sourceCitations: slide.citations,
+        estimatedMinutes: slide.estimatedMinutes,
+      } satisfies Parameters<typeof generateMermaidDiagram>[0];
+
+      const mermaidDiagram = await generateMermaidDiagram(outlineSlide);
+      if (mermaidDiagram && mermaidDiagram.code) {
+        return {
+          ...slide,
+          mermaidCode: mermaidDiagram.code,
+          mermaidType: mermaidDiagram.type,
+          suggestedVisual: undefined,
+        };
+      }
+    }
+
+    return slide;
+  } catch (error) {
+    console.warn(`Failed to auto-fill visual for slide ${slide.id}:`, error);
+    return slide;
+  }
+}
+
 async function safeReportProgress(
   onProgress: SlideGenerationInput["onProgress"],
   update: SlideGenerationProgressUpdate,
@@ -582,6 +669,13 @@ export async function generateSlideDeck(
     );
   }
 
+  // Auto-fill missing visuals for all slides
+  const slidesWithVisuals: Slide[] = [];
+  for (const slide of mergedSlides) {
+    const slideWithVisuals = await autoFillSlideVisuals(slide, uid, projectId);
+    slidesWithVisuals.push(slideWithVisuals);
+  }
+
   await safeReportProgress(onProgress, {
     stage: "saving",
     slidesCompleted: totalSlides,
@@ -596,7 +690,7 @@ export async function generateSlideDeck(
     outlineId: outline.id,
     title: outline.title,
     ...(subtitle ? { subtitle: subtitle.slice(0, 300) } : {}),
-    slides: mergedSlides,
+    slides: slidesWithVisuals,
   };
 
   const parsed = SlideDeckSchema.safeParse(deck);

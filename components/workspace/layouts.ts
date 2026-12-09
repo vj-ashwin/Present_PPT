@@ -9,11 +9,12 @@ export const LAYOUT_TYPES: LayoutType[] = [...SCHEMA_LAYOUT_TYPES];
 
 export const LAYOUT_LABELS: Record<LayoutType, string> = {
   Title: "Title",
+  Agenda: "Agenda",
   Definition: "Definition",
   ConceptDiagram: "Concept + Diagram",
-  FormulaExample: "Formula + Example",
+  WorkedExample: "Worked Example",
   ComparisonTable: "Comparison Table",
-  Flowchart: "Flowchart",
+  TwoColumn: "Two-Column",
   Summary: "Summary",
   ExamQA: "Exam Q&A",
 };

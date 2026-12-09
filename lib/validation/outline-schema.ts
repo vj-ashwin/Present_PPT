@@ -2,11 +2,12 @@ import { z } from "zod";
 
 export const LAYOUT_TYPES = [
   "Title",
+  "Agenda",
   "Definition",
   "ConceptDiagram",
-  "FormulaExample",
+  "WorkedExample",
   "ComparisonTable",
-  "Flowchart",
+  "TwoColumn",
   "Summary",
   "ExamQA",
 ] as const;

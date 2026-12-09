@@ -87,11 +87,12 @@ describe("OutlineSchema", () => {
   it("accepts all valid layout types", () => {
     const layouts: LayoutType[] = [
       "Title",
+      "Agenda",
       "Definition",
       "ConceptDiagram",
-      "FormulaExample",
+      "WorkedExample",
       "ComparisonTable",
-      "Flowchart",
+      "TwoColumn",
       "Summary",
       "ExamQA",
     ];
@@ -256,7 +257,7 @@ describe("Slide reordering", () => {
   const baseSlides: SlideOutline[] = [
     { id: "s1", order: 0, title: "Slide 1", layoutType: "Title", keyPoints: [], sourceCitations: [], estimatedMinutes: 3 },
     { id: "s2", order: 1, title: "Slide 2", layoutType: "Definition", keyPoints: [], sourceCitations: [], estimatedMinutes: 3 },
-    { id: "s3", order: 2, title: "Slide 3", layoutType: "FormulaExample", keyPoints: [], sourceCitations: [], estimatedMinutes: 3 },
+    { id: "s3", order: 2, title: "Slide 3", layoutType: "WorkedExample", keyPoints: [], sourceCitations: [], estimatedMinutes: 3 },
     { id: "s4", order: 3, title: "Slide 4", layoutType: "Summary", keyPoints: [], sourceCitations: [], estimatedMinutes: 3 },
   ];
 
