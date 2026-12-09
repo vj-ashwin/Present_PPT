@@ -321,6 +321,50 @@ npx firebase-tools emulators:start
 
 Emulator ports are configured in `firebase.json` (Auth 9099, Firestore 8080, Storage 9199, UI 4000).
 
+### Deployment (Vercel Hobby)
+
+1. **Push to GitHub** — `git push origin main`
+2. **Import in Vercel** — New Project → Import Git Repository → Select `Present_PPT`
+3. **Add Environment Variables** — Vercel Dashboard → Settings → Environment Variables
+   - Copy every key from `.env.local` (see table above)
+   - **No `NEXT_PUBLIC_` prefix needed for server secrets** — only the six `NEXT_PUBLIC_FIREBASE_*` values go to Vercel with that prefix
+   - `FIREBASE_ADMIN_PRIVATE_KEY`: paste the single-line value with `\n` escapes
+4. **Build Settings** — Vercel auto-detects Next.js; no custom config needed
+   - Framework: Next.js
+   - Build Command: `npm run build`
+   - Output Directory: `.next` (default)
+5. **Deploy** — Click Deploy; Vercel runs `npm run build` (typecheck + lint + tests) then serves the app
+6. **Deploy Firestore Rules** — From your local machine (or CI):
+   ```bash
+   npx firebase-tools deploy --only firestore:rules
+   ```
+   The rules in `firestore.rules` scope all reads/writes to the authenticated owner.
+7. **Verify** — Open the deployed URL, sign in with Google, create a project, upload a PDF, run through intake → outline → slides → export PPTX.
+
+#### CI / Pre-merge checks
+Every PR should pass the same gates as local development:
+
+```bash
+npm run typecheck   # Next.js route types + tsc
+npm run lint        # ESLint (0 errors)
+npm run test        # 250+ unit tests
+npm run build       # Full production build
+```
+
+If any gate fails, the PR is blocked.
+
+#### Cost / Quota awareness (Vercel Hobby + Firebase Spark)
+| Resource | Limit | Notes |
+| --- | --- | --- |
+| Vercel function body | 4.5 MB | Browser splits PDFs/DOCX/PPTX to 3.5 MB parts |
+| Vercel function timeout | 60 s | Slide generation batches fit in one call |
+| Firestore storage | 1 GiB | ~1000 projects with full decks |
+| Firestore reads/day | 50k | Typical project: <500 reads |
+| Firestore writes/day | 20k | Source ingestion dominates |
+| Firebase Storage | 5 GB | Not used (files parsed in-memory) |
+
+All limits are generous for a college project / demo. No paid Firebase plan is required.
+
 ### Environment variables
 
 | Variable | Scope | Purpose |
