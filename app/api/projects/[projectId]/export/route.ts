@@ -15,100 +15,50 @@ type RouteContext = {
 const USER_AGENT = "Present_PPT/1.0 (https://github.com/vj-ashwin/Present_PPT; educational use)";
 const MAX_ATTEMPTS = 4;
 
-// Auto-fill missing visuals as a safety net during export
+// Auto-fill missing visuals as a safety net during export. Slide generation
+// already does this, but decks created before the auto-fill change (or slides
+// whose first search failed) still get a visual before the PPTX is built.
 async function autoFillSlideVisualsForExport(
   deck: SlideDeck,
-  _uid: string,
-  _projectId: string
 ): Promise<SlideDeck> {
+  const { findAutoFillVisual } = await import("@/lib/visuals/auto-fill");
   const slidesWithVisuals: Slide[] = [];
 
   for (const slide of deck.slides) {
-    // Skip if slide already has an image or Mermaid diagram
-    if (slide.image || slide.mermaidCode) {
+    // Never re-add a visual the teacher explicitly removed; `visualAutoFilled`
+    // survives the removal so the export safety net knows to leave it alone.
+    if (slide.image || slide.mermaidCode || slide.visualAutoFilled) {
       slidesWithVisuals.push(slide);
       continue;
     }
 
-    // Skip Title and ComparisonTable layouts
     if (slide.layout === "Title" || slide.layout === "ComparisonTable") {
       slidesWithVisuals.push(slide);
       continue;
     }
 
-    const processedSlide = slide;
-
     try {
-      // Import dynamically to avoid circular dependencies
-      // eslint-disable-next-line @typescript-eslint/no-unused-vars
-      const { searchImages } = await import("@/lib/visuals/wikimedia");
-      const { generateMermaidDiagram } = await import("@/lib/visuals/mermaid");
+      const visual = await findAutoFillVisual(slide);
 
-      // Build search keywords from slide title + suggestedVisual
-      const keywords = [
-        slide.title,
-        slide.suggestedVisual ?? "",
-        ...slide.bullets.slice(0, 2),
-      ]
-        .filter(Boolean)
-        .join(" ");
-
-      if (!keywords.trim()) {
+      if (!visual) {
         slidesWithVisuals.push(slide);
         continue;
       }
 
-      // 1. Try to find a relevant image
-      const searchResult = await searchImages(keywords, 3, 0);
-      if (searchResult.images.length > 0) {
-        const image = searchResult.images[0];
+      if (visual.kind === "image") {
         slidesWithVisuals.push({
           ...slide,
-          image,
+          image: visual.image,
           suggestedVisual: undefined,
         });
-        continue;
+      } else {
+        slidesWithVisuals.push({
+          ...slide,
+          mermaidCode: visual.diagram.code,
+          mermaidType: visual.diagram.type,
+          suggestedVisual: undefined,
+        });
       }
-
-      // 2. If no image found, try to generate a Mermaid diagram for process/sequence/hierarchy content
-      const text = `${slide.title} ${slide.bullets.join(" ")} ${slide.suggestedVisual ?? ""}`.toLowerCase();
-
-      const isProcessContent = /process|flow|step|stage|pipeline|workflow|sequence|interaction|protocol|handshake/.test(text);
-      const isHierarchyContent = /\b(concept|relationship|hierarchy|structure|concept)\b/.test(text);
-      const isTimelineContent = /\b(timeline|history|evolution|chronology|over time)\b/.test(text);
-      const isStateContent = /\b(state|phase|mode|status)\b/.test(text);
-      const isCompareContent = /\b(compare|versus|vs|difference|contrast)\b/.test(text);
-
-      const layoutTypesWithDiagrams = ["Definition", "Summary", "ExamQA", "WorkedExample", "ConceptDiagram"];
-      const needsDiagram = layoutTypesWithDiagrams.includes(slide.layout) ||
-        isProcessContent || isHierarchyContent || isTimelineContent || isStateContent || isCompareContent;
-
-      if (needsDiagram) {
-        const outlineSlide = {
-          title: slide.title,
-          keyPoints: slide.bullets,
-          layoutType: slide.layout as "Definition" | "Summary" | "ExamQA" | "WorkedExample" | "ConceptDiagram",
-        };
-
-        try {
-          const { generateMermaidDiagram } = await import("@/lib/visuals/mermaid");
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const mermaidDiagram = await generateMermaidDiagram(outlineSlide as any);
-          if (mermaidDiagram && mermaidDiagram.code) {
-            slidesWithVisuals.push({
-              ...slide,
-              mermaidCode: mermaidDiagram.code,
-              mermaidType: mermaidDiagram.type,
-              suggestedVisual: undefined,
-            });
-            continue;
-          }
-        } catch (mermaidError) {
-          console.warn(`Failed to generate Mermaid for slide ${slide.id}:`, mermaidError);
-        }
-      }
-
-      slidesWithVisuals.push(slide);
     } catch (error) {
       console.warn(`Failed to auto-fill visual for slide ${slide.id}:`, error);
       slidesWithVisuals.push(slide);
@@ -234,7 +184,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
     const theme = resolveSlideTheme(themeId, customTheme);
 
     // Auto-fill missing visuals as a safety net
-    const deckWithVisuals = await autoFillSlideVisualsForExport(deck as SlideDeck, uid, projectId);
+    const deckWithVisuals = await autoFillSlideVisualsForExport(deck as SlideDeck);
 
     // Fetch all slide images
     const slideImages = await fetchSlideImages(deckWithVisuals as SlideDeck);

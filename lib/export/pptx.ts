@@ -124,8 +124,12 @@ export async function buildPptxBuffer(options: ExportOptions): Promise<Buffer> {
   }
 
   function addFooter(slide: PptxGenJS.Slide, slideNumber: number, totalSlides: number): void {
-    const footerText = `${institutionName ?? ""}${institutionName ? " · " : ""}${theme.name} · Slide ${slideNumber} / ${totalSlides}`;
-    slide.addText(footerText, { x: MARGIN_IN, y: FOOTER_Y, w: CONTENT_WIDTH_IN, h: 0.3, fontSize: 9, color: mutedColor, fontFace: bodyFont.name, align: "left" });
+    // A single header breadcrumb carries the section/theme context. The footer
+    // only adds quiet page furniture, never a second "Theme · Slide X / N".
+    if (institutionName) {
+      slide.addText(institutionName, { x: MARGIN_IN, y: FOOTER_Y, w: CONTENT_WIDTH_IN * 0.5, h: 0.3, fontSize: 11, color: mutedColor, fontFace: bodyFont.name, align: "left" });
+    }
+    slide.addText(`${slideNumber} / ${totalSlides}`, { x: MARGIN_IN, y: FOOTER_Y, w: CONTENT_WIDTH_IN, h: 0.3, fontSize: 11, color: mutedColor, fontFace: bodyFont.name, align: "right" });
   }
 
   function addInstitutionLogo(slide: PptxGenJS.Slide): void {
@@ -205,20 +209,23 @@ export async function buildPptxBuffer(options: ExportOptions): Promise<Buffer> {
     const contentX = MARGIN_IN + (theme.headerStyle === "side" ? 0.12 : 0);
     const contentW = CONTENT_WIDTH_IN - (theme.headerStyle === "side" ? 0.12 : 0);
 
-    // Header zone: single clean breadcrumb (no duplicate in footer)
-    const breadcrumbText = `Slide ${index + 1} / ${deck.slides.length}`;
-    pptxSlide.addText(breadcrumbText, { x: contentX, y: BREADCRUMB_Y, w: contentW, h: 0.25, fontSize: 11, color: mutedColor, fontFace: bodyFont.name, align: "left" });
+    const isCover = slide.layout === "Title";
 
-    const titleFontSize = slide.layout === "Title" ? 40 : 28;
-    pptxSlide.addText(slide.title, { x: contentX, y: TITLE_Y, w: contentW, h: 0.65, fontSize: titleFontSize, bold: true, color: primaryColor, fontFace: headingFont.name, align: "left", valign: "bottom" });
+    if (!isCover) {
+      // Header zone: single clean breadcrumb (no duplicate in footer)
+      const breadcrumbText = `Slide ${index + 1} / ${deck.slides.length}`;
+      pptxSlide.addText(breadcrumbText, { x: contentX, y: BREADCRUMB_Y, w: contentW, h: 0.25, fontSize: 11, color: mutedColor, fontFace: bodyFont.name, align: "left" });
 
-    if (theme.headerStyle === "rule") {
-      pptxSlide.addShape(pres.ShapeType.rect, { x: contentX, y: DIVIDER_RULE_Y, w: contentW * 0.18, h: 0.02, fill: { color: accentColor }, line: { color: "none" } });
+      pptxSlide.addText(slide.title, { x: contentX, y: TITLE_Y, w: contentW, h: 0.65, fontSize: 28, bold: true, color: primaryColor, fontFace: headingFont.name, align: "left", valign: "bottom" });
+
+      if (theme.headerStyle === "rule") {
+        pptxSlide.addShape(pres.ShapeType.rect, { x: contentX, y: DIVIDER_RULE_Y, w: contentW * 0.18, h: 0.02, fill: { color: accentColor }, line: { color: "none" } });
+      }
     }
 
     let currentY = CONTENT_ZONE_Y;
 
-    if (slide.subtitle) {
+    if (slide.subtitle && !isCover) {
       pptxSlide.addText(slide.subtitle, { x: contentX, y: currentY, w: contentW, h: 0.7, fontSize: 15, color: mutedColor, fontFace: bodyFont.name, align: "left" });
       currentY += 0.6;
     }

@@ -9,6 +9,7 @@ import type { DeckWithMeta } from "@/lib/validation/slide-schema";
 import type { SlideGenerationProgress } from "@/lib/projects/progress";
 import { SlideGenerationProgressView } from "./slide-generation-progress";
 import { rasterizeAllDeckDiagrams } from "@/lib/visuals/mermaid-rasterize";
+import { PaneCollapseButton } from "./layout";
 
 export type ActiveGeneration =
   | "generate-outline"
@@ -40,6 +41,7 @@ interface StudioPaneProps {
   loadingDeckVersion: string | null;
   error?: string | null;
   onDismissError?: () => void;
+  onCollapse?: () => void;
   history: Array<{
     id: string;
     title: string;
@@ -68,6 +70,7 @@ export function StudioPane({
   loadingDeckVersion,
   error,
   onDismissError,
+  onCollapse,
   history,
 }: StudioPaneProps) {
   const router = useRouter();
@@ -137,13 +140,20 @@ export function StudioPane({
 
   return (
     <div className="flex flex-col h-full bg-white">
-      <div className="px-4 py-3 border-b border-slate-200">
+      <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-200">
         <h3 className="font-semibold text-slate-900 text-lg flex items-center gap-2">
           <svg className="w-5 h-5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" />
           </svg>
           Studio &amp; History
         </h3>
+        {onCollapse && (
+          <PaneCollapseButton
+            side="right"
+            label="Studio & History"
+            onCollapse={onCollapse}
+          />
+        )}
       </div>
 
       {alertMessage && (

@@ -90,6 +90,9 @@ export const SlideSchema = z.object({
   mermaidCode: z.string().trim().max(4000).optional(),
   mermaidType: z.enum(MERMAID_TYPES).optional(),
   image: SlideImageSchema.optional(),
+  // True when the pipeline auto-attached a visual. Kept after the teacher
+  // removes it so the export safety net does not re-add what they deleted.
+  visualAutoFilled: z.boolean().optional(),
   speakerNotes: z.string().trim().max(4000).optional(),
   suggestedVisual: z.string().trim().max(500).optional(),
   citations: z.array(CitationSchema).max(8).default([]),

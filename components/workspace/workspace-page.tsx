@@ -17,6 +17,7 @@ import {
   usePaneState,
   PaneToggle,
   PaneResizeHandle,
+  CollapsedPaneStrip,
 } from "./layout";
 import type { ProjectSummary } from "@/lib/projects/types";
 
@@ -120,8 +121,15 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
   const [loadingDeckVersion, setLoadingDeckVersion] = useState<string | null>(null);
   const [studioError, setStudioError] = useState<string | null>(null);
 
-  const { leftCollapsed, rightCollapsed, hydrated, toggleLeft, toggleRight } =
-    usePaneState();
+  const {
+    leftCollapsed,
+    rightCollapsed,
+    hydrated,
+    toggleLeft,
+    toggleRight,
+    setLeft,
+    setRight,
+  } = usePaneState();
 
   // Parse tab from URL on mount
   useEffect(() => {
@@ -620,25 +628,40 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
       {/* Three-pane layout */}
       <div className="flex-1 flex overflow-hidden relative">
         {/* Left Pane - Sources */}
-        {!leftCollapsed && (
-          <aside
-            className="lg:w-80 flex-shrink-0 border-r border-slate-200 bg-white transition-width duration-200"
-            style={{ minWidth: "280px", maxWidth: "400px" }}
+        <aside
+          className={`relative flex h-full flex-shrink-0 flex-col overflow-hidden border-r border-slate-200 bg-white transition-[width] duration-200 ease-out ${
+            leftCollapsed ? "w-11" : "w-72 lg:w-80"
+          }`}
+        >
+          {leftCollapsed && (
+            <CollapsedPaneStrip
+              side="left"
+              title="Sources"
+              onExpand={() => setLeft(false)}
+            />
+          )}
+          <div
+            className={`min-h-0 flex-1 flex-col ${
+              leftCollapsed ? "hidden" : "flex"
+            }`}
           >
             <SourcesPane
               projectId={projectId}
               project={project}
+              onCollapse={() => setLeft(true)}
             />
+          </div>
+          {!leftCollapsed && (
             <PaneResizeHandle
               onDrag={(delta) => {
                 // In a real implementation, this would adjust pane widths
                 // For now, just toggle collapse if dragged far enough
-                if (delta < -100) toggleLeft();
+                if (delta < -100) setLeft(true);
               }}
               vertical
             />
-          </aside>
-        )}
+          )}
+        </aside>
 
         {/* Center Pane - Workspace Tabs */}
         <section className="flex-1 flex flex-col min-w-0 overflow-hidden">
@@ -746,17 +769,23 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
         </section>
 
         {/* Right Pane - Studio & History */}
-        {!rightCollapsed && (
-          <aside
-            className="lg:w-80 flex-shrink-0 border-l border-slate-200 bg-white transition-width duration-200"
-            style={{ minWidth: "280px", maxWidth: "400px" }}
-          >
-            <PaneResizeHandle
-              onDrag={(delta) => {
-                if (delta > 100) toggleRight();
-              }}
-              vertical
+        <aside
+          className={`relative flex h-full flex-shrink-0 flex-col overflow-hidden border-l border-slate-200 bg-white transition-[width] duration-200 ease-out ${
+            rightCollapsed ? "w-11" : "w-72 lg:w-80"
+          }`}
+        >
+          {rightCollapsed && (
+            <CollapsedPaneStrip
+              side="right"
+              title="Studio"
+              onExpand={() => setRight(false)}
             />
+          )}
+          <div
+            className={`min-h-0 flex-1 flex-col ${
+              rightCollapsed ? "hidden" : "flex"
+            }`}
+          >
             <StudioPane
               projectId={projectId}
               outline={outline}
@@ -774,10 +803,19 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
               loadingDeckVersion={loadingDeckVersion}
               error={studioError}
               onDismissError={() => setStudioError(null)}
+              onCollapse={() => setRight(true)}
               history={history}
             />
-          </aside>
-        )}
+          </div>
+          {!rightCollapsed && (
+            <PaneResizeHandle
+              onDrag={(delta) => {
+                if (delta > 100) setRight(true);
+              }}
+              vertical
+            />
+          )}
+        </aside>
       </div>
 
       {/* Mobile pane toggles */}
