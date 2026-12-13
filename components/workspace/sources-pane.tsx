@@ -17,9 +17,6 @@ import {
 } from "@/lib/projects/progress";
 import {
   DIRECT_FILE_MAX_BYTES,
-  FILE_SPLIT_THRESHOLD_BYTES,
-  PPTX_SPLIT_THRESHOLD_SLIDES,
-  PDF_SPLIT_THRESHOLD_PAGES,
   SOURCE_MAX_FILE_BYTES,
 } from "@/lib/sources/upload-limits";
 import { splitFileForUpload } from "@/lib/sources/client-file-splitter";
@@ -201,6 +198,12 @@ export function SourcesPane({ projectId, project, onSourcesChange, onCollapse }:
   const [queueRunning, setQueueRunning] = useState(false);
   const [youTubeUrl, setYouTubeUrl] = useState("");
   const [articleUrl, setArticleUrl] = useState("");
+  const [addMethod, setAddMethod] = useState<"file" | "youtube" | "article">(
+    "file",
+  );
+  // Keep the add form out of the way once a project has sources; it is a
+  // secondary action, not the main content of the pane.
+  const [addSourceOpen, setAddSourceOpen] = useState(false);
 
   const hasProcessing = sources.some((source) => source.status === "processing");
   const hasActiveUpload = uploadQueue.some((item) =>
@@ -733,242 +736,323 @@ export function SourcesPane({ projectId, project, onSourcesChange, onCollapse }:
       ) : null}
 
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
-        <section>
-          <p className="text-sm text-slate-600 mb-3">
-            Upload one or more books and documents. PDF, DOCX, and PPTX files up to{" "}
-            {Math.round(SOURCE_MAX_FILE_BYTES / (1024 * 1024))} MB are split
-            automatically in your browser, then reassembled on the server as one
-            unified source with page numbers, slides, and headings preserved for
-            citations.
-          </p>
-
-          <div className="space-y-3">
-            <form onSubmit={handleFileSubmit} className="rounded-lg border border-slate-300 p-4">
-              <label htmlFor="document-files" className="block text-sm font-medium text-slate-700 mb-1">
-                Upload Documents (PDF / DOCX / PPTX)
-              </label>
-              <input
-                key={fileInputKey}
-                id="document-files"
-                type="file"
-                multiple
-                accept=".pdf,.docx,.pptx"
-                onChange={(event) => {
-                  setSelectedFiles(Array.from(event.target.files ?? []));
-                  setActionError(null);
-                }}
-                disabled={busy}
-                className="block w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 file:mr-3 file:rounded file:border-0 file:bg-slate-100 file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-slate-700 disabled:bg-slate-50"
-              />
-              <p className="mt-2 text-xs text-slate-500">
-                Up to 100 MB per file. PDFs larger than{" "}
-                {formatFileSize(FILE_SPLIT_THRESHOLD_BYTES)} or{" "}
-                {PDF_SPLIT_THRESHOLD_PAGES} pages are split into sequential page
-                ranges, DOCX files into paragraph sections, and PPTX files into
-                batches of about {PPTX_SPLIT_THRESHOLD_SLIDES} slides. Each part
-                stays under Vercel&apos;s 4.5 MB body limit and 60-second function
-                timeout. Select multiple files to process them in order.
-              </p>
-              {selectedFiles.length > 0 ? (
-                <p
-                  className="mt-2 break-all text-xs text-slate-600"
-                  aria-live="polite"
+        <section aria-label="Add sources">
+          {addSourceOpen ? (
+            <>
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <h4 className="text-sm font-semibold text-slate-900">
+                  Add a source
+                </h4>
+                <button
+                  type="button"
+                  onClick={() => setAddSourceOpen(false)}
+                  className="text-xs font-medium text-slate-500 transition-colors hover:text-slate-900"
                 >
-                  {selectedFiles.length === 1
-                    ? selectedFiles[0]?.name
-                    : `${selectedFiles.length} files selected: ${selectedFiles
-                        .map((file) => file.name)
-                        .join(", ")}`}
-                </p>
-              ) : null}
-              <button
-                type="submit"
-                disabled={busy || selectedFiles.length === 0}
-                className="mt-3 inline-flex items-center justify-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
-              >
-                {queueRunning ? (
-                  <>
-                    <Spinner className="h-3.5 w-3.5" />
-                    Uploading…
-                  </>
-                ) : selectedFiles.length > 1 ? (
-                  `Upload ${selectedFiles.length} Documents`
-                ) : (
-                  "Upload Document"
-                )}
-              </button>
-            </form>
+                  Close
+                </button>
+              </div>
 
-            {uploadQueue.length > 0 ? (
-              <section aria-label="Upload queue">
-                <div className="mb-2 flex items-center justify-between gap-3">
-                  <h4 className="text-sm font-semibold text-slate-900">
-                    Upload queue
-                  </h4>
-                  {!queueRunning ? (
+              <div className="overflow-hidden rounded-lg border border-slate-300">
+                <div
+                  role="tablist"
+                  aria-label="Source type"
+                  className="grid grid-cols-3 gap-px bg-slate-200"
+                >
+                  {(
+                    [
+                      { id: "file", label: "Document" },
+                      { id: "youtube", label: "YouTube" },
+                      { id: "article", label: "Article" },
+                    ] as const
+                  ).map((method) => (
                     <button
+                      key={method.id}
                       type="button"
-                      onClick={clearFinishedUploads}
-                      className="text-xs font-medium text-slate-600 underline underline-offset-4 hover:text-slate-900"
+                      role="tab"
+                      aria-selected={addMethod === method.id}
+                      onClick={() => setAddMethod(method.id)}
+                      className={`px-2 py-2 text-xs font-medium transition-colors ${
+                        addMethod === method.id
+                          ? "bg-white text-slate-900"
+                          : "bg-slate-50 text-slate-600 hover:bg-white hover:text-slate-900"
+                      }`}
                     >
-                      Clear finished
+                      {method.label}
                     </button>
-                  ) : null}
+                  ))}
                 </div>
-                <ul className="space-y-2">
-                  {uploadQueue.map((item) => {
-                    const active = isActiveUploadStage(item.stage);
-                    const percent =
-                      item.totalParts && item.totalParts > 0
-                        ? Math.round(
-                            (item.partsCompleted / item.totalParts) * 100,
-                          )
-                        : item.stage === "done"
-                          ? 100
-                          : 0;
 
-                    return (
-                      <li
-                        key={item.id}
-                        className="rounded-lg border border-slate-300 px-3 py-2"
+                <div className="p-3">
+                  <form
+                    onSubmit={handleFileSubmit}
+                    hidden={addMethod !== "file"}
+                    className="space-y-2"
+                  >
+                    <label
+                      htmlFor="document-files"
+                      className="flex cursor-pointer flex-col items-center justify-center gap-1 rounded-md border border-dashed border-slate-300 bg-slate-50 px-3 py-4 text-center transition-colors hover:border-blue-400 hover:bg-blue-50"
+                    >
+                      <span className="text-sm font-medium text-slate-800">
+                        Choose documents
+                      </span>
+                      <span className="text-xs text-slate-500">
+                        PDF, DOCX, or PPTX · up to{" "}
+                        {Math.round(SOURCE_MAX_FILE_BYTES / (1024 * 1024))} MB per
+                        file
+                      </span>
+                    </label>
+                    <input
+                      key={fileInputKey}
+                      id="document-files"
+                      type="file"
+                      multiple
+                      accept=".pdf,.docx,.pptx"
+                      onChange={(event) => {
+                        setSelectedFiles(Array.from(event.target.files ?? []));
+                        setActionError(null);
+                      }}
+                      disabled={busy}
+                      className="sr-only"
+                    />
+                    <p className="text-xs text-slate-500">
+                      Large files are split automatically; pages, slides, and
+                      headings stay available for citations.
+                    </p>
+                    {selectedFiles.length > 0 ? (
+                      <p
+                        className="break-all text-xs text-slate-600"
+                        aria-live="polite"
                       >
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate text-sm font-medium text-slate-900">
-                              {item.fileName}
-                            </p>
-                            <p
-                              className={`mt-0.5 text-xs ${
-                                item.stage === "failed"
-                                  ? "text-red-700"
-                                  : "text-slate-500"
-                              }`}
-                              aria-live="polite"
-                            >
-                              {active ? (
-                                <Spinner className="mr-1.5 inline h-3 w-3 align-[-2px]" />
-                              ) : null}
-                              {uploadStatusText(item, now)}
-                            </p>
-                            {item.error ? (
-                              <p className="mt-1 rounded-md bg-red-50 px-2 py-1 text-xs text-red-800">
-                                {item.error}
-                              </p>
-                            ) : null}
-                            {item.totalParts && item.totalParts > 1 ? (
-                              <div className="mt-2 max-w-sm space-y-1">
-                                <div
-                                  role="progressbar"
-                                  aria-label={`${item.fileName} parts uploaded`}
-                                  aria-valuemin={0}
-                                  aria-valuemax={item.totalParts}
-                                  aria-valuenow={Math.min(
-                                    item.partsCompleted,
-                                    item.totalParts,
-                                  )}
-                                  className="h-1.5 overflow-hidden rounded-full bg-slate-200"
-                                >
-                                  <div
-                                    className="h-full bg-blue-700"
-                                    style={{ width: `${percent}%` }}
-                                  />
-                                </div>
-                                <p className="text-xs text-slate-500">
-                                  {Math.min(
-                                    item.partsCompleted,
-                                    item.totalParts,
-                                  )}{" "}
-                                  of {item.totalParts} parts uploaded
-                                </p>
-                              </div>
-                            ) : null}
-                          </div>
-                          <span className="shrink-0 text-xs text-slate-500">
-                            {formatFileSize(item.fileSize)}
-                          </span>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </section>
-            ) : null}
+                        {selectedFiles.length === 1
+                          ? selectedFiles[0]?.name
+                          : `${selectedFiles.length} files selected: ${selectedFiles
+                              .map((file) => file.name)
+                              .join(", ")}`}
+                      </p>
+                    ) : null}
+                    <button
+                      type="submit"
+                      disabled={busy || selectedFiles.length === 0}
+                      className="inline-flex items-center justify-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
+                    >
+                      {queueRunning ? (
+                        <>
+                          <Spinner className="h-3.5 w-3.5" />
+                          Uploading…
+                        </>
+                      ) : selectedFiles.length > 1 ? (
+                        `Upload ${selectedFiles.length} Documents`
+                      ) : (
+                        "Upload Document"
+                      )}
+                    </button>
+                  </form>
 
-            <form onSubmit={handleYouTubeSubmit} className="rounded-lg border border-slate-300 p-4">
-              <label htmlFor="youtube-url" className="block text-sm font-medium text-slate-700 mb-1">
-                YouTube Lecture URL
-              </label>
-              <input
-                id="youtube-url"
-                type="url"
-                value={youTubeUrl}
-                onChange={(event) => {
-                  setYouTubeUrl(event.target.value);
-                  setActionError(null);
-                }}
-                placeholder="https://www.youtube.com/watch?v=..."
-                disabled={busy}
-                className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200 disabled:bg-slate-50"
-              />
-              <p className="mt-2 text-xs text-slate-500">
-                Captions are required. If a video has no transcript, the source is marked failed with a clear reason.
-              </p>
-              <button
-                type="submit"
-                disabled={busy || !youTubeUrl.trim()}
-                className="mt-3 inline-flex items-center justify-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
-              >
-                {pendingAction === "youtube" ? (
-                  <>
-                    <Spinner className="h-3.5 w-3.5" />
-                    Fetching transcript…
-                  </>
-                ) : (
-                  "Add YouTube Video"
-                )}
-              </button>
-            </form>
+                  <form
+                    onSubmit={handleYouTubeSubmit}
+                    hidden={addMethod !== "youtube"}
+                    className="space-y-2"
+                  >
+                    <label htmlFor="youtube-url" className="block text-sm font-medium text-slate-700">
+                      YouTube lecture URL
+                    </label>
+                    <input
+                      id="youtube-url"
+                      type="url"
+                      value={youTubeUrl}
+                      onChange={(event) => {
+                        setYouTubeUrl(event.target.value);
+                        setActionError(null);
+                      }}
+                      placeholder="https://www.youtube.com/watch?v=..."
+                      disabled={busy}
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200 disabled:bg-slate-50"
+                    />
+                    <p className="text-xs text-slate-500">
+                      Captions are required. Videos without a transcript fail with a
+                      clear reason.
+                    </p>
+                    <button
+                      type="submit"
+                      disabled={busy || !youTubeUrl.trim()}
+                      className="inline-flex items-center justify-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
+                    >
+                      {pendingAction === "youtube" ? (
+                        <>
+                          <Spinner className="h-3.5 w-3.5" />
+                          Fetching transcript…
+                        </>
+                      ) : (
+                        "Add YouTube Video"
+                      )}
+                    </button>
+                  </form>
 
-            <form onSubmit={handleArticleSubmit} className="rounded-lg border border-slate-300 p-4">
-              <label htmlFor="article-url" className="block text-sm font-medium text-slate-700 mb-1">
-                Article URL
-              </label>
-              <input
-                id="article-url"
-                type="url"
-                value={articleUrl}
-                onChange={(event) => {
-                  setArticleUrl(event.target.value);
-                  setActionError(null);
-                }}
-                placeholder="https://example.com/article"
-                disabled={busy}
-                className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200 disabled:bg-slate-50"
-              />
-              <p className="mt-2 text-xs text-slate-500">
-                The server extracts the readable article body with Readability and keeps the title and URL for citations.
-              </p>
-              <button
-                type="submit"
-                disabled={busy || !articleUrl.trim()}
-                className="mt-3 inline-flex items-center justify-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
-              >
-                {pendingAction === "article" ? (
-                  <>
-                    <Spinner className="h-3.5 w-3.5" />
-                    Extracting article…
-                  </>
-                ) : (
-                  "Add Article"
-                )}
-              </button>
-            </form>
+                  <form
+                    onSubmit={handleArticleSubmit}
+                    hidden={addMethod !== "article"}
+                    className="space-y-2"
+                  >
+                    <label htmlFor="article-url" className="block text-sm font-medium text-slate-700">
+                      Article URL
+                    </label>
+                    <input
+                      id="article-url"
+                      type="url"
+                      value={articleUrl}
+                      onChange={(event) => {
+                        setArticleUrl(event.target.value);
+                        setActionError(null);
+                      }}
+                      placeholder="https://example.com/article"
+                      disabled={busy}
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200 disabled:bg-slate-50"
+                    />
+                    <p className="text-xs text-slate-500">
+                      The readable body is extracted and kept with its title and URL
+                      for citations.
+                    </p>
+                    <button
+                      type="submit"
+                      disabled={busy || !articleUrl.trim()}
+                      className="inline-flex items-center justify-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
+                    >
+                      {pendingAction === "article" ? (
+                        <>
+                          <Spinner className="h-3.5 w-3.5" />
+                          Extracting article…
+                        </>
+                      ) : (
+                        "Add Article"
+                      )}
+                    </button>
+                  </form>
+                </div>
           </div>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setAddSourceOpen(true)}
+              className="flex w-full items-center justify-center gap-2 rounded-lg border border-dashed border-slate-300 px-3 py-3 text-sm font-medium text-slate-600 transition-colors hover:border-blue-400 hover:bg-blue-50 hover:text-slate-900"
+            >
+              <svg
+                className="h-4 w-4"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+                aria-hidden="true"
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth={2}
+                  d="M12 4v16m8-8H4"
+                />
+              </svg>
+              {sources.length === 0 ? "Add your first source" : "Add another source"}
+            </button>
+          )}
+
+          {uploadQueue.length > 0 ? (
+            <section aria-label="Upload queue" className="mt-3">
+              <div className="mb-2 flex items-center justify-between gap-3">
+                <h4 className="text-sm font-semibold text-slate-900">
+                  Upload queue
+                </h4>
+                {!queueRunning ? (
+                  <button
+                    type="button"
+                    onClick={clearFinishedUploads}
+                    className="text-xs font-medium text-slate-600 underline underline-offset-4 hover:text-slate-900"
+                  >
+                    Clear finished
+                  </button>
+                ) : null}
+              </div>
+              <ul className="space-y-2">
+                {uploadQueue.map((item) => {
+                  const active = isActiveUploadStage(item.stage);
+                  const percent =
+                    item.totalParts && item.totalParts > 0
+                      ? Math.round(
+                          (item.partsCompleted / item.totalParts) * 100,
+                        )
+                      : item.stage === "done"
+                        ? 100
+                        : 0;
+
+                  return (
+                    <li
+                      key={item.id}
+                      className="rounded-lg border border-slate-300 px-3 py-2"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-medium text-slate-900">
+                            {item.fileName}
+                          </p>
+                          <p
+                            className={`mt-0.5 text-xs ${
+                              item.stage === "failed"
+                                ? "text-red-700"
+                                : "text-slate-500"
+                            }`}
+                            aria-live="polite"
+                          >
+                            {active ? (
+                              <Spinner className="mr-1.5 inline h-3 w-3 align-[-2px]" />
+                            ) : null}
+                            {uploadStatusText(item, now)}
+                          </p>
+                          {item.error ? (
+                            <p className="mt-1 rounded-md bg-red-50 px-2 py-1 text-xs text-red-800">
+                              {item.error}
+                            </p>
+                          ) : null}
+                          {item.totalParts && item.totalParts > 1 ? (
+                            <div className="mt-2 max-w-sm space-y-1">
+                              <div
+                                role="progressbar"
+                                aria-label={`${item.fileName} parts uploaded`}
+                                aria-valuemin={0}
+                                aria-valuemax={item.totalParts}
+                                aria-valuenow={Math.min(
+                                  item.partsCompleted,
+                                  item.totalParts,
+                                )}
+                                className="h-1.5 overflow-hidden rounded-full bg-slate-200"
+                              >
+                                <div
+                                  className="h-full bg-blue-700"
+                                  style={{ width: `${percent}%` }}
+                                />
+                              </div>
+                              <p className="text-xs text-slate-500">
+                                {Math.min(
+                                  item.partsCompleted,
+                                  item.totalParts,
+                                )}{" "}
+                                of {item.totalParts} parts uploaded
+                              </p>
+                            </div>
+                          ) : null}
+                        </div>
+                        <span className="shrink-0 text-xs text-slate-500">
+                          {formatFileSize(item.fileSize)}
+                        </span>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          ) : null}
         </section>
 
         <section>
-          <div className="flex items-baseline justify-between gap-4 mb-3">
-            <h4 className="text-lg font-semibold text-slate-900">Your sources</h4>
+          <div className="mb-2 flex items-baseline justify-between gap-4">
+            <h4 className="text-sm font-semibold text-slate-900">Your sources</h4>
             {progressWarning ? (
               <span className="text-xs font-medium text-amber-700">{progressWarning}</span>
             ) : null}
@@ -1007,13 +1091,19 @@ export function SourcesPane({ projectId, project, onSourcesChange, onCollapse }:
                                 : undefined
                             }
                           />
-                          <span className="truncate font-medium text-slate-900">{source.name}</span>
                           <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
                             {SOURCE_TYPE_LABELS[source.type]}
                           </span>
                         </div>
 
-                        <p className="mt-1 text-xs text-slate-500">
+                        <p
+                          className="mt-1 line-clamp-2 font-medium text-slate-900"
+                          title={source.name}
+                        >
+                          {source.name}
+                        </p>
+
+                        <p className="mt-0.5 text-xs text-slate-500">
                           {source.status === "ready"
                             ? `${source.chunkCount} ${source.chunkCount === 1 ? "chunk" : "chunks"} embedded${
                                 providerLabel ? ` · via ${providerLabel}` : ""
@@ -1023,7 +1113,6 @@ export function SourcesPane({ projectId, project, onSourcesChange, onCollapse }:
                             : source.status === "queued"
                             ? "Waiting to be processed"
                             : `Processing failed${partsLabel ? ` · ${partsLabel}` : ""}`}
-                          {source.fileName ? ` · ${source.fileName}` : ""}
                         </p>
 
                         {source.status === "processing" &&
@@ -1086,11 +1175,12 @@ export function SourcesPane({ projectId, project, onSourcesChange, onCollapse }:
                         type="button"
                         onClick={() => void handleRemoveSource(source)}
                         disabled={busy}
-                        className="inline-flex shrink-0 items-center gap-2 text-sm font-medium text-red-700 underline underline-offset-4 hover:text-red-800 disabled:cursor-not-allowed disabled:text-slate-400"
+                        title={`Remove ${source.name}`}
+                        className="shrink-0 text-xs font-medium text-slate-500 transition-colors hover:text-red-700 disabled:cursor-not-allowed disabled:text-slate-300"
                       >
                         {deleting ? (
                           <>
-                            <Spinner className="h-3.5 w-3.5" />
+                            <Spinner className="mr-1 inline h-3 w-3" />
                             Removing…
                           </>
                         ) : (

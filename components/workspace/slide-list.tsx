@@ -15,14 +15,14 @@ interface SlideListProps {
  */
 export function SlideList({ slides, selectedId, onSelect }: SlideListProps) {
   return (
-    <aside className="flex w-52 shrink-0 flex-col border-r border-slate-200 bg-slate-50">
-      <div className="border-b border-slate-200 px-3 py-3">
+    <aside className="flex w-full shrink-0 flex-col border-b border-slate-200 bg-slate-50 xl:w-52 xl:border-b-0 xl:border-r">
+      <div className="flex items-baseline justify-between gap-3 px-3 py-2 xl:block xl:py-3">
         <h2 className="text-sm font-semibold text-slate-900">Slides</h2>
-        <p className="mt-0.5 text-xs text-slate-500">
+        <p className="mt-0 text-xs text-slate-500 xl:mt-0.5">
           {slides.length} {slides.length === 1 ? "slide" : "slides"}
         </p>
       </div>
-      <ol className="flex-1 space-y-1 overflow-y-auto p-2">
+      <ol className="flex gap-1 overflow-x-auto p-2 max-xl:[scrollbar-width:none] max-xl:[&::-webkit-scrollbar]:hidden xl:block xl:flex-1 xl:space-y-1 xl:overflow-y-auto">
         {slides.map((slide) => {
           const selected = slide.id === selectedId;
           const hasVisual = Boolean(slide.image || slide.mermaidCode);
@@ -33,7 +33,7 @@ export function SlideList({ slides, selectedId, onSelect }: SlideListProps) {
                 type="button"
                 onClick={() => onSelect(slide.id)}
                 aria-current={selected ? "true" : undefined}
-                className={`w-full rounded-md border px-2.5 py-2 text-left transition-colors ${
+                className={`w-40 shrink-0 rounded-md border px-2.5 py-2 text-left transition-colors xl:w-full ${
                   selected
                     ? "border-blue-300 bg-white shadow-sm"
                     : "border-transparent hover:border-slate-200 hover:bg-white"
@@ -59,7 +59,7 @@ export function SlideList({ slides, selectedId, onSelect }: SlideListProps) {
                     >
                       {slide.title.trim() || "Untitled slide"}
                     </span>
-                    <span className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500">
+                    <span className="mt-0.5 hidden items-center gap-1.5 text-xs text-slate-500 xl:flex">
                       <span className="truncate">
                         {LAYOUT_LABELS[slide.layout]}
                       </span>

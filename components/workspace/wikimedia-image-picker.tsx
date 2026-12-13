@@ -149,7 +149,12 @@ function SearchSuggestionsDropdown({
 }
 
 function fileLabel(title: string): string {
-  return title.replace(/^File:/i, "");
+  const label = title.replace(/^File:/i, "").trim();
+  // Stock providers use a comma-separated tag dump as the title. Keep the
+  // first few tags so the image card stays readable.
+  const tags = label.split(",").map((tag) => tag.trim()).filter(Boolean);
+  if (tags.length >= 5) return `${tags.slice(0, 3).join(", ")}…`;
+  return label || "Image";
 }
 
 function hostFromUrl(url: string): string {
@@ -945,21 +950,37 @@ export function WikimediaImageDisplay({
   onChange?: () => void;
   onRemove?: () => void;
 }) {
-  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const [failedPrimary, setFailedPrimary] = useState(false);
+  const [failedFallback, setFailedFallback] = useState(false);
   const primaryUrl = getDisplayImageUrl(image.url);
   const fallbackUrl = getDisplayImageUrl(image.thumbnailUrl);
-  const displayUrl = failedUrl === primaryUrl ? fallbackUrl : primaryUrl;
+  const hasFallback = fallbackUrl !== primaryUrl;
+  const displayUrl = failedPrimary && hasFallback ? fallbackUrl : primaryUrl;
+  const unavailable = failedPrimary && (!hasFallback || failedFallback);
 
   return (
     <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
-      <div className="aspect-video relative bg-slate-50">
-        <img
-          src={displayUrl}
-          alt={fileLabel(image.title)}
-          className="w-full h-full object-contain p-2"
-          referrerPolicy="no-referrer"
-          onError={() => setFailedUrl(primaryUrl)}
-        />
+      <div className="aspect-video relative flex items-center justify-center bg-slate-50">
+        {unavailable ? (
+          <div className="px-6 text-center">
+            <p className="text-sm font-semibold text-slate-700">
+              Image unavailable
+            </p>
+            <p className="mt-1 text-xs text-slate-500">
+              The provider no longer serves this image. Choose another one.
+            </p>
+          </div>
+        ) : (
+          <img
+            src={displayUrl}
+            alt={fileLabel(image.title)}
+            className="w-full h-full object-contain p-2"
+            referrerPolicy="no-referrer"
+            onError={() =>
+              failedPrimary ? setFailedFallback(true) : setFailedPrimary(true)
+            }
+          />
+        )}
       </div>
       <div className="p-3 space-y-2">
         <div className="flex items-start justify-between gap-2">

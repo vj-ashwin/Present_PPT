@@ -22,7 +22,6 @@ import { SlideEditorForm } from "./slide-editor-form";
 import { SlidePassages } from "./slide-passages";
 import { SlideList } from "./slide-list";
 import { SlideGenerationProgressView } from "./slide-generation-progress";
-import { rasterizeAllDeckDiagrams } from "@/lib/visuals/mermaid-rasterize";
 
 interface SlidesTabProps {
   projectId: string;
@@ -468,58 +467,6 @@ export function SlidesTab({
     }
   };
 
-  const [exporting, setExporting] = useState(false);
-
-  const handleExportPPTX = async () => {
-    if (!deck || deck.slides.length === 0 || exporting) return;
-
-    setExporting(true);
-    setThemeError(null);
-    setThemeNotice("Preparing export…");
-
-    try {
-      // Rasterize ALL Mermaid diagrams in the deck
-      const mermaidPngDataUrls = await rasterizeAllDeckDiagrams(deck);
-
-      const response = await apiFetch(`/api/projects/${projectId}/export`, {
-        method: "POST",
-        body: JSON.stringify({ mermaidPngDataUrls }),
-      });
-
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}));
-        throw new ApiClientError(
-          errorData.error ?? `Export failed with status ${response.status}`,
-          response.status,
-        );
-      }
-
-      const blob = await response.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = response.headers.get("Content-Disposition")?.split("filename=")[1]?.replace(/"/g, "") ?? "lecture-deck.pptx";
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-
-      setThemeNotice(`Exported "${deck.title}" as .pptx successfully.`);
-    } catch (error) {
-      if (error instanceof ApiClientError && error.status === 401) {
-        router.replace("/signin");
-        return;
-      }
-      setThemeError(
-        error instanceof Error
-          ? `Export failed: ${error.message}`
-          : "Export failed. Please try again.",
-      );
-    } finally {
-      setExporting(false);
-    }
-  };
-
   const handleThemeFileSelected = async (
     event: React.ChangeEvent<HTMLInputElement>,
   ) => {
@@ -620,7 +567,7 @@ export function SlidesTab({
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-1 overflow-hidden">
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden xl:flex-row">
       <SlideList
         slides={deck.slides}
         selectedId={selectedSlide?.id ?? null}
@@ -628,122 +575,103 @@ export function SlidesTab({
       />
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-2">
-          <p className="text-sm text-slate-600">
-            {selectedSlide ? (
-              <>
-                Slide {selectedSlide.order + 1} of {deck.slides.length}
-              </>
-            ) : (
-              "Select a slide"
-            )}
-          </p>
+        <div className="border-b border-slate-200 bg-white px-4 py-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm text-slate-600">
+              {selectedSlide ? (
+                <>
+                  Slide {selectedSlide.order + 1} of {deck.slides.length}
+                </>
+              ) : (
+                "Select a slide"
+              )}
+            </p>
 
-          <div className="flex items-center gap-3">
-            {/* Theme selector */}
-            <div className="flex items-center gap-2">
-              <label
-                htmlFor="slide-theme-select"
-                className="text-xs text-slate-500"
-              >
-                Theme
-              </label>
-              <select
-                id="slide-theme-select"
-                value={themeId}
-                onChange={(event) => {
-                  const next = event.target.value;
-                  if (next === CUSTOM_SLIDE_THEME_ID && !customTheme) {
-                    setThemeError(
-                      "Import a .pptx theme before selecting the custom theme.",
-                    );
-                    return;
-                  }
-                  void persistTheme(next);
-                }}
-                disabled={themeSaving}
-                className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200 disabled:opacity-50"
-              >
-                {themeOptions.map((theme) => (
-                  <option key={theme.id} value={theme.id}>
-                    {theme.name}
-                  </option>
-                ))}
-              </select>
-              {themeSaving && <Spinner className="h-3.5 w-3.5" />}
-              <label
-                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-medium transition-colors ${
-                  themeImporting
-                    ? "border-blue-300 bg-blue-50 text-blue-700"
-                    : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-                }`}
-              >
-                {themeImporting ? (
-                  <>
-                    <Spinner className="h-3.5 w-3.5" />
-                    Importing…
-                  </>
-                ) : (
-                  "Import .pptx Theme"
-                )}
-                <input
-                  ref={themeFileRef}
-                  type="file"
-                  accept=".pptx"
-                  className="sr-only"
-                  onChange={(event) => void handleThemeFileSelected(event)}
-                  disabled={themeImporting}
-                  aria-label="Import .pptx theme file"
-                />
-              </label>
-            </div>
+            <div className="flex items-center gap-3">
+              {saving ? (
+                <span className="flex items-center gap-1.5 text-xs text-slate-500">
+                  <Spinner className="h-3.5 w-3.5" />
+                  Saving…
+                </span>
+              ) : saveError ? (
+                <span className="text-xs font-medium text-red-700">
+                  Autosave failed
+                </span>
+              ) : isDirty ? (
+                <span className="text-xs text-slate-500">Unsaved changes</span>
+              ) : (
+                <span className="text-xs text-emerald-700">Saved</span>
+              )}
 
-            {saving ? (
-              <span className="flex items-center gap-1.5 text-xs text-slate-500">
-                <Spinner className="h-3.5 w-3.5" />
-                Saving…
-              </span>
-            ) : saveError ? (
-              <span className="text-xs font-medium text-red-700">
-                Autosave failed
-              </span>
-            ) : isDirty ? (
-              <span className="text-xs text-slate-500">Unsaved changes</span>
-            ) : (
-              <span className="text-xs text-emerald-700">Saved</span>
-            )}
-
-            <button
-              type="button"
-              onClick={() => void saveCurrentDeck()}
-              disabled={!isDirty || saving}
-              className="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:text-slate-400"
-            >
-              Save now
-            </button>
-
-            {deck && !locked && (
               <button
                 type="button"
-                onClick={handleExportPPTX}
-                disabled={exporting}
-                className="inline-flex items-center gap-1.5 rounded-md bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-slate-400"
+                onClick={() => void saveCurrentDeck()}
+                disabled={!isDirty || saving}
+                className="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:text-slate-400"
               >
-                {exporting ? (
-                  <>
-                    <Spinner className="h-3.5 w-3.5" />
-                    Exporting…
-                  </>
-                ) : (
-                  <>
-                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                    </svg>
-                    Export .pptx
-                  </>
-                )}
+                Save now
               </button>
-            )}
+            </div>
+          </div>
+
+          {/* Theme controls get their own row: the editor column is narrow
+              whenever both side panes are open. */}
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <label
+              htmlFor="slide-theme-select"
+              className="whitespace-nowrap text-xs text-slate-500"
+            >
+              Theme
+            </label>
+            <select
+              id="slide-theme-select"
+              value={themeId}
+              onChange={(event) => {
+                const next = event.target.value;
+                if (next === CUSTOM_SLIDE_THEME_ID && !customTheme) {
+                  setThemeError(
+                    "Import a .pptx theme before selecting the custom theme.",
+                  );
+                  return;
+                }
+                void persistTheme(next);
+              }}
+              disabled={themeSaving}
+              className="max-w-[9rem] rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200 disabled:opacity-50"
+            >
+              {themeOptions.map((theme) => (
+                <option key={theme.id} value={theme.id}>
+                  {theme.name}
+                </option>
+              ))}
+            </select>
+            {themeSaving && <Spinner className="h-3.5 w-3.5" />}
+            <label
+              title="Import a .pptx theme file"
+              className={`inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-1 text-xs font-medium transition-colors ${
+                themeImporting
+                  ? "border-blue-300 bg-blue-50 text-blue-700"
+                  : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              {themeImporting ? (
+                <>
+                  <Spinner className="h-3.5 w-3.5" />
+                  Importing…
+                </>
+              ) : (
+                "Import Theme"
+              )}
+              <input
+                ref={themeFileRef}
+                type="file"
+                accept=".pptx"
+                className="sr-only"
+                onChange={(event) => void handleThemeFileSelected(event)}
+                disabled={themeImporting}
+                aria-label="Import .pptx theme file"
+              />
+            </label>
           </div>
         </div>
 

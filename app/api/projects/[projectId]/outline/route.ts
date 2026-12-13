@@ -2,8 +2,13 @@ import { NextResponse, type NextRequest } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { ApiError, errorResponse, requireUserId } from "@/lib/firebase/api-auth";
 import { getAdminDb } from "@/lib/firebase/admin";
+import { stripUndefined } from "@/lib/firebase/strip-undefined";
 import { generateOutline } from "@/lib/generation/outline";
-import { OutlineSchema, type Outline } from "@/lib/validation/outline-schema";
+import {
+  OutlineSchema,
+  repairOutline,
+  type Outline,
+} from "@/lib/validation/outline-schema";
 import type { TeacherIntake, GapAnswer } from "@/lib/validation/intake-schema";
 
 export const maxDuration = 120;
@@ -172,7 +177,16 @@ async function loadActiveOutline(
     return null;
   }
 
-  const data = snapshot.data() ?? {};
+  const raw = snapshot.data() ?? {};
+
+  // Saved outlines written before the layout enum was tightened may still use
+  // legacy labels. Normalize them on read so the client always receives a
+  // valid outline instead of showing "No outline yet".
+  const repaired = OutlineSchema.safeParse(repairOutline({ ...raw }));
+  const data: Record<string, unknown> = repaired.success
+    ? stripUndefined({ ...raw, ...repaired.data })
+    : raw;
+
   const dataId =
     typeof data.id === "string" && data.id.trim()
       ? data.id
@@ -403,14 +417,26 @@ export async function PUT(request: NextRequest, context: RouteContext) {
 
       const versionData = versionSnap.data() ?? {};
 
+      // Normalize legacy layout names before validating so old saved versions
+      // remain loadable. The version document itself is left untouched.
+      const repairedVersion = repairOutline({ ...versionData });
+      const parsedVersion = OutlineSchema.safeParse(repairedVersion);
+      if (!parsedVersion.success) {
+        throw new ApiError("The selected outline version is invalid.", 422);
+      }
+      const normalizedVersion = {
+        ...versionData,
+        ...parsedVersion.data,
+        id: outlineId,
+      };
+
       // Make this version the active one without touching the version document
       // itself, so its approval state and history entry stay intact.
       await projectRef
         .collection("outlines")
         .doc(ACTIVE_OUTLINE_ID)
         .set({
-          ...versionData,
-          id: outlineId,
+          ...stripUndefined(normalizedVersion),
           updatedAt: FieldValue.serverTimestamp(),
         });
 
@@ -418,10 +444,7 @@ export async function PUT(request: NextRequest, context: RouteContext) {
 
       return NextResponse.json(
         {
-          outline: serializeOutline(
-            { ...versionData, id: outlineId },
-            outlineId,
-          ),
+          outline: serializeOutline(normalizedVersion, outlineId),
           history,
           message: "Version loaded as active outline.",
         },

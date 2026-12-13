@@ -15,13 +15,14 @@ type RouteContext = {
 const USER_AGENT = "Present_PPT/1.0 (https://github.com/vj-ashwin/Present_PPT; educational use)";
 const MAX_ATTEMPTS = 4;
 
-// Auto-fill missing visuals as a safety net during export. Slide generation
-// already does this, but decks created before the auto-fill change (or slides
-// whose first search failed) still get a visual before the PPTX is built.
+// Auto-fill missing photos as a safety net during export. Slide generation
+// already adds diagrams, but a diagram added here would have no client-side
+// PNG and would reach PowerPoint as a blank pane. Bullets use the full content
+// width when no photo can be fetched, so export stays complete either way.
 async function autoFillSlideVisualsForExport(
   deck: SlideDeck,
 ): Promise<SlideDeck> {
-  const { findAutoFillVisual } = await import("@/lib/visuals/auto-fill");
+  const { findAutoFillImage } = await import("@/lib/visuals/auto-fill");
   const slidesWithVisuals: Slide[] = [];
 
   for (const slide of deck.slides) {
@@ -38,27 +39,18 @@ async function autoFillSlideVisualsForExport(
     }
 
     try {
-      const visual = await findAutoFillVisual(slide);
+      const image = await findAutoFillImage(slide);
 
-      if (!visual) {
+      if (!image) {
         slidesWithVisuals.push(slide);
         continue;
       }
 
-      if (visual.kind === "image") {
-        slidesWithVisuals.push({
-          ...slide,
-          image: visual.image,
-          suggestedVisual: undefined,
-        });
-      } else {
-        slidesWithVisuals.push({
-          ...slide,
-          mermaidCode: visual.diagram.code,
-          mermaidType: visual.diagram.type,
-          suggestedVisual: undefined,
-        });
-      }
+      slidesWithVisuals.push({
+        ...slide,
+        image,
+        suggestedVisual: undefined,
+      });
     } catch (error) {
       console.warn(`Failed to auto-fill visual for slide ${slide.id}:`, error);
       slidesWithVisuals.push(slide);
@@ -125,18 +117,20 @@ async function fetchSlideImages(
   const result: Record<string, { base64: string; contentType: string }> = {};
 
   for (const slide of deck.slides) {
-    if (slide.image?.url) {
-      const fetched = await fetchImageWithRetry(slide.image.url);
-      if (fetched) {
-        result[slide.id] = fetched;
-      }
-    }
-    // Also check thumbnailUrl as fallback
-    else if (slide.image?.thumbnailUrl) {
-      const fetched = await fetchImageWithRetry(slide.image.thumbnailUrl);
-      if (fetched) {
-        result[slide.id] = fetched;
-      }
+    if (!slide.image) continue;
+
+    // Pixabay's full-size URL can expire while the thumbnail stays valid.
+    // Try the primary URL first, then fall back to the thumbnail.
+    const fetched =
+      (slide.image.url
+        ? await fetchImageWithRetry(slide.image.url)
+        : null) ??
+      (slide.image.thumbnailUrl
+        ? await fetchImageWithRetry(slide.image.thumbnailUrl)
+        : null);
+
+    if (fetched) {
+      result[slide.id] = fetched;
     }
   }
 

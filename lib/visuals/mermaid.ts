@@ -94,7 +94,7 @@ function buildMermaidPrompt(
   context?: string,
 ): string {
   const typeGuidance: Record<string, string> = {
-    flowchart: "Use flowchart TD or LR with short node labels (max 6 words each). Keep it simple: max 8 nodes, meaningful edges, and a shape that fits a 16:9 slide pane.",
+    flowchart: "Use flowchart TD for four or more sequential steps so labels stay large in the tall visual pane; use LR for two or three steps or a branching comparison. Max 6 nodes, short node labels (max 4 words and 24 characters each).",
     sequenceDiagram: "Use sequenceDiagram with participants and clear message arrows. Max 5 participants, 10 messages.",
     mindmap: "Use mindmap with a central node and 3-5 branches. Keep branch labels short.",
     "stateDiagram-v2": "Use stateDiagram-v2 with clear states and transitions. Max 6 states.",
@@ -127,10 +127,12 @@ CRITICAL RULES:
 - No markdown fences, no explanations.
 - Use only standard Mermaid syntax supported by mermaid@10+.
 - Node IDs must be alphanumeric (no spaces, no special chars).
-- Keep diagrams simple and readable; each node label must be at most 6 words.
+- Never use reserved node IDs such as end, graph, subgraph, class, click, style, or linkStyle. Use finish instead of end.
+- Keep diagrams simple and readable; each node label must be at most 4 words and 24 characters.
+- Prefer short noun phrases over sentences; put details in the slide bullets, not the diagram.
 - Avoid: subgraphs, clickable links, custom CSS, advanced features that may not render.
-- For flowchart: use TD or LR direction, max 8 nodes, simple node shapes (rectangles, diamonds).
-- For mindmap: central topic, short branch labels.
+- For flowchart: use TD for four or more sequential steps, LR for two or three steps or branching; max 6 nodes, simple node shapes (rectangles, diamonds).
+- For mindmap: central topic, 3-5 short branch labels written as normal words with spaces, never camelCase.
 - For timeline: format "YYYY-MM : Event description".
 - For stateDiagram-v2: simple state names, clear transitions.`;
 }
@@ -192,12 +194,33 @@ export function validateMermaidSyntax(code: string): { valid: boolean; error?: s
     return { valid: false, error: "Unbalanced parentheses" };
   }
 
+  // `end` is reserved by Mermaid for subgraphs. A node with this ID parses as
+  // valid text but throws at render time, leaving the slide without a visual.
+  if (
+    /^\s*(?:flowchart|graph)\b/i.test(trimmed) &&
+    /\bend\s*(?:\[|\(|\{|\s*-->)/i.test(trimmed)
+  ) {
+    return {
+      valid: false,
+      error: 'Mermaid treats "end" as a reserved node ID; rename the node to "finish".',
+    };
+  }
+
   // Check for obvious syntax errors
   if (trimmed.includes("---") && !trimmed.includes("title:")) {
     // Could be a frontmatter block without title, but allow it
   }
 
   return { valid: true };
+}
+
+/**
+ * Removes optional markdown fences so the raw Mermaid code reaches the
+ * validator even when the model decorates its answer.
+ */
+export function stripMermaidFences(text: string): string {
+  const fenced = text.match(/```(?:mermaid)?\s*([\s\S]*?)```/i);
+  return (fenced?.[1] ?? text).trim();
 }
 
 /**
@@ -211,9 +234,9 @@ export async function generateMermaidDiagram(
   const prompt = buildMermaidPrompt(diagramType, slide, context);
 
   // Dynamic import to avoid server-only issues in tests
-  const { generateJson } = await import("@/lib/generation/provider");
+  const { generateWithFallback } = await import("@/lib/generation/provider");
 
-  const result = await generateJson({
+  const result = await generateWithFallback({
     systemInstruction:
       "You are a Mermaid diagram expert. Generate clean, valid Mermaid code only. No explanations, no markdown fences.",
     prompt,
@@ -221,7 +244,7 @@ export async function generateMermaidDiagram(
     maxOutputTokens: 2048,
   });
 
-  let code = typeof result.data === "string" ? result.data.trim() : "";
+  let code = stripMermaidFences(result.text);
   let validation = validateMermaidSyntax(code);
 
   if (!validation.valid) {
@@ -235,9 +258,7 @@ ${code}
 
 Fix the syntax error and return ONLY the corrected Mermaid code.`;
 
-    const { generateJson } = await import("@/lib/generation/provider");
-
-    const repairResult = await generateJson({
+    const repairResult = await generateWithFallback({
       systemInstruction:
         "You are a Mermaid diagram expert. Fix the syntax error and return only valid Mermaid code.",
       prompt: repairPrompt,
@@ -245,7 +266,7 @@ Fix the syntax error and return ONLY the corrected Mermaid code.`;
       maxOutputTokens: 2048,
     });
 
-    code = typeof repairResult.data === "string" ? repairResult.data.trim() : "";
+    code = stripMermaidFences(repairResult.text);
     validation = validateMermaidSyntax(code);
   }
 
@@ -301,7 +322,7 @@ export function generateFallbackDiagram(
 
     case "flowchart":
     default:
-      return `flowchart TD
+      return `flowchart LR
     ${safePoints.map((p) => `    ${p}`).join("\n    ")}
     ${safePoints
       .slice(0, -1)

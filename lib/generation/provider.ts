@@ -37,7 +37,9 @@ export interface GenerationConfig {
   hasNvidiaKey: boolean;
 }
 
-const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
+// gemini-2.5-flash was retired for new API keys; 3.5-flash-lite is the
+// replacement named by the API's 404 response and supports structured JSON.
+const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 // Verified available on the NIM endpoint. The suggested deepseek-v3.2 and
 // nemotron-super-120b IDs return 404 for this API key, and the Lightning
 // reasoning model often returns an empty result after a long reasoning pass.

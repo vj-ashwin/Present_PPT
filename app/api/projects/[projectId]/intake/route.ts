@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { ApiError, errorResponse, requireUserId } from "@/lib/firebase/api-auth";
 import { getAdminDb } from "@/lib/firebase/admin";
+import { stripUndefined } from "@/lib/firebase/strip-undefined";
 import { embedQueryForProviders } from "@/lib/retrieval/embedding";
 import {
   getProjectEmbeddingProviders,
@@ -20,22 +21,6 @@ export const maxDuration = 60;
 type RouteContext = {
   params: Promise<{ projectId: string }>;
 };
-
-function stripUndefined<T>(value: T): T {
-  if (Array.isArray(value)) {
-    return value.map((item) => stripUndefined(item)) as T;
-  }
-
-  if (value && typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>)
-      .filter(([, entry]) => entry !== undefined)
-      .map(([key, entry]) => [key, stripUndefined(entry)]);
-
-    return Object.fromEntries(entries) as T;
-  }
-
-  return value;
-}
 
 function hasKeys(value: object | undefined): boolean {
   return Boolean(value && Object.keys(value).length > 0);

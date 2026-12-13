@@ -12,6 +12,47 @@ export const LAYOUT_TYPES = [
   "ExamQA",
 ] as const;
 
+// Older decks stored human-readable layout names ("Concept + Diagram",
+// "Formula + Example", ...) before the enum was tightened. Loading them must
+// keep working, so map the legacy labels onto the current set instead of
+// rejecting an otherwise valid saved outline.
+const LAYOUT_ALIASES: Record<string, LayoutType> = {
+  title: "Title",
+  agenda: "Agenda",
+  definition: "Definition",
+  "concept diagram": "ConceptDiagram",
+  "concept + diagram": "ConceptDiagram",
+  "concept and diagram": "ConceptDiagram",
+  conceptdiagram: "ConceptDiagram",
+  diagram: "ConceptDiagram",
+  flowchart: "ConceptDiagram",
+  "formula + example": "WorkedExample",
+  "formula and example": "WorkedExample",
+  "formula example": "WorkedExample",
+  formulaexample: "WorkedExample",
+  "worked example": "WorkedExample",
+  workedexample: "WorkedExample",
+  "comparison table": "ComparisonTable",
+  comparisontable: "ComparisonTable",
+  "two column": "TwoColumn",
+  "two-column": "TwoColumn",
+  twocolumn: "TwoColumn",
+  summary: "Summary",
+  "exam q&a": "ExamQA",
+  "exam q and a": "ExamQA",
+  "exam qa": "ExamQA",
+  examqa: "ExamQA",
+};
+
+function normalizeLayoutType(value: unknown): LayoutType {
+  if (typeof value !== "string") return "Definition";
+  const direct = value.trim();
+  if ((LAYOUT_TYPES as readonly string[]).includes(direct)) {
+    return direct as LayoutType;
+  }
+  return LAYOUT_ALIASES[direct.toLowerCase()] ?? "Definition";
+}
+
 const CitationSchema = z.object({
   sourceId: z.string().trim().min(1),
   location: z.union([
@@ -134,7 +175,9 @@ export function repairOutline(raw: unknown): unknown {
     obj.learningObjectives = [];
   } else {
     obj.learningObjectives = obj.learningObjectives
-      .filter((v) => typeof v === "string" && v.trim())
+      .filter((v): v is string => typeof v === "string" && Boolean(v.trim()))
+      .map((v) => v.replace(/^[\s:;•*\-–—]+/, "").trim())
+      .filter(Boolean)
       .slice(0, 5);
   }
 
@@ -150,9 +193,7 @@ export function repairOutline(raw: unknown): unknown {
           id: typeof s.id === "string" && s.id.trim() ? s.id : `slide-${index + 1}-${Date.now().toString(36).slice(-4)}`,
           order: typeof s.order === "number" && Number.isFinite(s.order) ? s.order : index,
           title: typeof s.title === "string" && s.title.trim() ? s.title : `Slide ${index + 1}`,
-          layoutType: LAYOUT_TYPES.includes(s.layoutType as LayoutType)
-            ? s.layoutType
-            : "Definition",
+          layoutType: normalizeLayoutType(s.layoutType),
           keyPoints: Array.isArray(s.keyPoints)
             ? s.keyPoints.filter((k) => typeof k === "string" && k.trim()).slice(0, 5)
             : [],

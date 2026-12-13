@@ -1,6 +1,12 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { LoadingState } from "@/components/ui/loading-state";
 import { useRequireAuth } from "@/components/ui/use-auth";
@@ -13,15 +19,24 @@ import { OutlineTab } from "./outline-tab";
 import { SlidesTab } from "./slides-tab";
 import { StudioPane, type ActiveGeneration } from "./studio-pane";
 import type { SlideGenerationProgress } from "@/lib/projects/progress";
-import {
-  usePaneState,
-  PaneToggle,
-  PaneResizeHandle,
-  CollapsedPaneStrip,
-} from "./layout";
-import type { ProjectSummary } from "@/lib/projects/types";
+import { usePaneState, PaneResizeHandle, CollapsedPaneStrip } from "./layout";
+import { readDeckSlideCount } from "@/lib/projects/deck-summary";
+import type { ProjectSummary, SourceSummary } from "@/lib/projects/types";
 
 type CenterTab = "intake" | "outline" | "slides";
+type MobilePane = "sources" | "center" | "studio";
+
+const CENTER_TABS: Array<{ id: CenterTab; label: string; step: number }> = [
+  { id: "intake", label: "Intake", step: 1 },
+  { id: "outline", label: "Outline", step: 2 },
+  { id: "slides", label: "Slides", step: 3 },
+];
+
+const MOBILE_PANES: Array<{ id: MobilePane; label: string }> = [
+  { id: "sources", label: "Sources" },
+  { id: "center", label: "Workspace" },
+  { id: "studio", label: "Studio" },
+];
 
 interface OutlineWithMeta extends Outline {
   id: string;
@@ -120,16 +135,36 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
   const [loadingVersion, setLoadingVersion] = useState<string | null>(null);
   const [loadingDeckVersion, setLoadingDeckVersion] = useState<string | null>(null);
   const [studioError, setStudioError] = useState<string | null>(null);
+  const [mobilePane, setMobilePane] = useState<MobilePane>("center");
+  const [sourceCount, setSourceCount] = useState(0);
 
   const {
     leftCollapsed,
     rightCollapsed,
+    leftWidth,
+    rightWidth,
     hydrated,
-    toggleLeft,
-    toggleRight,
     setLeft,
     setRight,
+    setLeftWidth,
+    setRightWidth,
   } = usePaneState();
+
+  const leftWidthStart = useRef(leftWidth);
+  const rightWidthStart = useRef(rightWidth);
+
+  const handleSourcesChange = useCallback((sources: SourceSummary[]) => {
+    setSourceCount(sources.length);
+  }, []);
+
+  const handleIntakeSaved = useCallback(() => {
+    // IntakeTab owns its saved confirmation; the workspace only needs to
+    // keep the callback stable so its load effect does not re-run.
+  }, []);
+
+  const handleGapsChange = useCallback(() => {
+    // Gap questions are rendered inside IntakeTab. Keep the callback stable.
+  }, []);
 
   // Parse tab from URL on mount
   useEffect(() => {
@@ -251,7 +286,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
                 return {
                   versionId: typeof record.versionId === "string" ? record.versionId : "",
                   title: typeof record.title === "string" ? record.title : "Untitled deck",
-                  slideCount: Array.isArray(record.slides) ? record.slides.length : 0,
+                  slideCount: readDeckSlideCount(record),
                   createdAt: typeof record.createdAt === "string" ? record.createdAt : "",
                   generationProvider:
                     typeof record.generationProvider === "string"
@@ -552,238 +587,248 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
 
   return (
     <main className="h-[calc(100vh-4rem)] flex flex-col overflow-hidden">
-      {/* Top bar - mobile pane switcher */}
-      <div className="lg:hidden border-b border-slate-200 bg-white">
-        <div className="flex items-center justify-between px-4 py-2">
-          <h1 className="font-semibold text-slate-900 truncate">
-            {project?.title ?? "Project"}
-          </h1>
-          <div className="flex items-center gap-2">
-            <PaneToggle
-              collapsed={leftCollapsed}
-              onClick={toggleLeft}
-              aria-label="Toggle Sources pane"
-            >
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 19.5A2.5 2.5 0 016.5 17H20" />
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6.5 2H20v20H6.5A2.5 2.5 0 014 19.5v-15A2.5 2.5 0 016.5 2z" />
-              </svg>
-            </PaneToggle>
-            <PaneToggle
-              collapsed={rightCollapsed}
-              onClick={toggleRight}
-              aria-label="Toggle Studio pane"
-            >
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" />
-              </svg>
-            </PaneToggle>
+      {/* Mobile header: one pane at a time, never three squeezed columns */}
+      <div className="border-b border-slate-200 bg-white lg:hidden">
+        <div className="flex items-center justify-between gap-3 px-4 py-3">
+          <div className="min-w-0">
+            <h1 className="truncate text-sm font-semibold text-slate-900">
+              {project?.title ?? "Project"}
+            </h1>
+            <p className="mt-0.5 truncate text-xs text-slate-500">
+              {project?.subject?.trim() || "Lecture workspace"}
+            </p>
           </div>
+          <span
+            className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium ${
+              outlineApproved
+                ? "bg-emerald-50 text-emerald-700"
+                : "bg-slate-100 text-slate-600"
+            }`}
+          >
+            {outlineApproved ? "Approved" : "Draft"}
+          </span>
         </div>
-        <div className="border-t border-slate-200 px-4 py-2">
-          <div className="flex gap-1 overflow-x-auto pb-2" role="tablist">
-            <button
-              role="tab"
-              aria-selected={activeTab === "intake"}
-              onClick={() => handleTabChange("intake")}
-              className={`shrink-0 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
-                activeTab === "intake"
-                  ? "bg-blue-700 text-white"
-                  : "text-slate-700 hover:bg-slate-100"
-              }`}
-            >
-              1. Intake
-            </button>
-            <button
-              role="tab"
-              aria-selected={activeTab === "outline"}
-              onClick={() => handleTabChange("outline")}
-              className={`shrink-0 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
-                activeTab === "outline"
-                  ? "bg-blue-700 text-white"
-                  : "text-slate-700 hover:bg-slate-100"
-              }`}
-            >
-              2. Outline
-            </button>
-            <button
-              role="tab"
-              aria-selected={activeTab === "slides"}
-              onClick={() => handleTabChange("slides")}
-              disabled={!outlineApproved}
-              className={`shrink-0 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
-                activeTab === "slides"
-                  ? "bg-blue-700 text-white"
-                  : !outlineApproved
-                  ? "text-slate-400 cursor-not-allowed"
-                  : "text-slate-700 hover:bg-slate-100"
-              }`}
-            >
-              3. Slides
-            </button>
-          </div>
+
+        <div
+          className="grid grid-cols-3 gap-1 border-t border-slate-200 bg-slate-50 p-1.5"
+          role="tablist"
+          aria-label="Workspace pane"
+        >
+          {MOBILE_PANES.map((pane) => {
+            const selected = mobilePane === pane.id;
+            return (
+              <button
+                key={pane.id}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                onClick={() => setMobilePane(pane.id)}
+                className={`rounded-md px-2 py-1.5 text-sm font-medium transition-colors ${
+                  selected
+                    ? "border border-slate-200 bg-white text-slate-900 shadow-sm"
+                    : "border border-transparent text-slate-600 hover:bg-white/60"
+                }`}
+              >
+                {pane.id === "sources" && sourceCount > 0
+                  ? `Sources (${sourceCount})`
+                  : pane.label}
+              </button>
+            );
+          })}
         </div>
       </div>
 
-      {/* Three-pane layout */}
-      <div className="flex-1 flex overflow-hidden relative">
+      {/* Desktop keeps three panes; compact screens show one pane at a time. */}
+      <div className="flex flex-1 overflow-hidden">
         {/* Left Pane - Sources */}
         <aside
-          className={`relative flex h-full flex-shrink-0 flex-col overflow-hidden border-r border-slate-200 bg-white transition-[width] duration-200 ease-out ${
-            leftCollapsed ? "w-11" : "w-72 lg:w-80"
-          }`}
+          style={{ "--pane-width": `${leftWidth}px` } as CSSProperties}
+          className={`relative h-full w-full flex-col overflow-hidden bg-white transition-[width] duration-200 ease-out lg:flex lg:shrink-0 lg:border-r lg:border-slate-200 ${
+            mobilePane === "sources" ? "flex" : "hidden"
+          } ${leftCollapsed ? "lg:w-11" : "lg:w-[var(--pane-width)]"}`}
         >
           {leftCollapsed && (
-            <CollapsedPaneStrip
-              side="left"
-              title="Sources"
-              onExpand={() => setLeft(false)}
-            />
+            <div className="hidden h-full w-11 lg:flex">
+              <CollapsedPaneStrip
+                side="left"
+                title="Sources"
+                onExpand={() => setLeft(false)}
+              />
+            </div>
           )}
           <div
             className={`min-h-0 flex-1 flex-col ${
-              leftCollapsed ? "hidden" : "flex"
+              leftCollapsed ? "lg:hidden" : "flex"
             }`}
           >
             <SourcesPane
               projectId={projectId}
               project={project}
               onCollapse={() => setLeft(true)}
+              onSourcesChange={handleSourcesChange}
             />
           </div>
           {!leftCollapsed && (
             <PaneResizeHandle
-              onDrag={(delta) => {
-                // In a real implementation, this would adjust pane widths
-                // For now, just toggle collapse if dragged far enough
-                if (delta < -100) setLeft(true);
+              side="right"
+              onDragStart={() => {
+                leftWidthStart.current = leftWidth;
               }}
-              vertical
+              onDrag={(delta) => setLeftWidth(leftWidthStart.current + delta)}
             />
           )}
         </aside>
 
         {/* Center Pane - Workspace Tabs */}
-        <section className="flex-1 flex flex-col min-w-0 overflow-hidden">
-          {/* Desktop tab bar */}
-          <div className="hidden lg:flex lg:border-b lg:border-slate-200 lg:bg-white">
-            <div className="flex gap-1 px-4" role="tablist">
-              <button
-                role="tab"
-                aria-selected={activeTab === "intake"}
-                onClick={() => handleTabChange("intake")}
-                className={`shrink-0 rounded-t-md px-4 py-2 text-sm font-medium transition-colors ${
-                  activeTab === "intake"
-                    ? "bg-blue-700 text-white border-b-2 border-blue-700"
-                    : "text-slate-700 hover:bg-slate-100 border-b-2 border-transparent"
+        <section
+          className={`min-w-0 flex-1 flex-col overflow-hidden lg:flex ${
+            mobilePane === "center" ? "flex" : "hidden"
+          }`}
+        >
+          <div className="border-b border-slate-200 bg-white">
+            <div className="hidden items-center justify-between gap-4 px-5 pb-1 pt-3 lg:flex">
+              <div className="min-w-0">
+                <h1 className="truncate text-base font-semibold text-slate-900">
+                  {project?.title ?? "Project"}
+                </h1>
+                <p className="mt-0.5 truncate text-xs text-slate-500">
+                  {[
+                    project?.subject?.trim(),
+                    `${outline?.slides.length ?? 0} outline slides`,
+                    deck ? `${deck.slides.length} deck slides` : "No deck yet",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </p>
+              </div>
+              <span
+                className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium ${
+                  outlineApproved
+                    ? "bg-emerald-50 text-emerald-700"
+                    : "bg-slate-100 text-slate-600"
                 }`}
               >
-                1. Intake
-              </button>
-              <button
-                role="tab"
-                aria-selected={activeTab === "outline"}
-                onClick={() => handleTabChange("outline")}
-                className={`shrink-0 rounded-t-md px-4 py-2 text-sm font-medium transition-colors ${
-                  activeTab === "outline"
-                    ? "bg-blue-700 text-white border-b-2 border-blue-700"
-                    : "text-slate-700 hover:bg-slate-100 border-b-2 border-transparent"
-                }`}
-              >
-                2. Outline
-              </button>
-              <button
-                role="tab"
-                aria-selected={activeTab === "slides"}
-                onClick={() => handleTabChange("slides")}
-                disabled={!outlineApproved}
-                className={`shrink-0 rounded-t-md px-4 py-2 text-sm font-medium transition-colors ${
-                  activeTab === "slides"
-                    ? "bg-blue-700 text-white border-b-2 border-blue-700"
-                    : !outlineApproved
-                    ? "text-slate-400 cursor-not-allowed border-b-2 border-transparent"
-                    : "text-slate-700 hover:bg-slate-100 border-b-2 border-transparent"
-                }`}
-              >
-                3. Slides
-              </button>
+                {outlineApproved ? "Outline approved" : "Outline draft"}
+              </span>
+            </div>
+
+            <div
+              className="flex items-center gap-1 overflow-x-auto px-3 pt-1 lg:px-4"
+              role="tablist"
+              aria-label="Workspace sections"
+            >
+              {CENTER_TABS.map((tab) => {
+                const active = activeTab === tab.id;
+                const disabled = tab.id === "slides" && !outlineApproved;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => handleTabChange(tab.id)}
+                    disabled={disabled}
+                    className={`flex shrink-0 items-center gap-2 border-b-2 px-3 py-2.5 text-sm font-medium transition-colors ${
+                      active
+                        ? "border-blue-700 text-slate-900"
+                        : disabled
+                          ? "cursor-not-allowed border-transparent text-slate-300"
+                          : "border-transparent text-slate-500 hover:border-slate-300 hover:text-slate-900"
+                    }`}
+                  >
+                    <span
+                      className={`flex h-5 w-5 items-center justify-center rounded-full text-[11px] ${
+                        active
+                          ? "bg-blue-700 text-white"
+                          : disabled
+                            ? "bg-slate-100 text-slate-300"
+                            : "bg-slate-100 text-slate-600"
+                      }`}
+                    >
+                      {tab.step}
+                    </span>
+                    {tab.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          {/* Tab panels - scrollable content */}
-          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-            {/* Tab content - scrollable */}
-            <div className="flex-1 min-h-0 overflow-y-auto">
-              {activeTab === "intake" && (
-                <IntakeTab
-                  projectId={projectId}
-                  onSave={() => {}}
-                  onGapsChange={() => {}}
-                />
-              )}
-              {activeTab === "outline" && (
-                <OutlineTab
-                  projectId={projectId}
-                  projectSubject={
-                    project?.subject?.trim() || project?.title?.trim() || ""
-                  }
-                  outline={outline}
-                  onApprove={handleApprove}
-                  onOutlineChange={setOutline}
-                  onHistoryChange={setHistory}
-                />
-              )}
-              <div
-                className={
-                  activeTab === "slides" ? "h-full min-h-0" : "hidden"
+          <div className="min-h-0 flex-1 overflow-hidden">
+            {activeTab === "intake" && (
+              <IntakeTab
+                projectId={projectId}
+                onSave={handleIntakeSaved}
+                onGapsChange={handleGapsChange}
+              />
+            )}
+            {activeTab === "outline" && (
+              <OutlineTab
+                projectId={projectId}
+                projectSubject={
+                  project?.subject?.trim() || project?.title?.trim() || ""
                 }
-              >
-                <SlidesTab
-                  projectId={projectId}
-                  projectSubject={
-                    project?.subject?.trim() || project?.title?.trim() || ""
-                  }
-                  projectThemeId={project?.slideThemeId ?? null}
-                  projectCustomTheme={project?.customSlideTheme ?? null}
-                  deck={deck}
-                  locked={!outlineApproved}
-                  active={activeTab === "slides"}
-                  onDeckChange={setDeck}
-                  onThemeChange={(themeId, customTheme) => {
-                    setProject((prev) =>
-                      prev
-                        ? { ...prev, slideThemeId: themeId, customSlideTheme: customTheme }
-                        : prev,
-                    );
-                  }}
-                  slideGeneration={
-                    activeGeneration === "generate-slides"
-                      ? slideProgress
-                      : null
-                  }
-                  progressNow={now}
-                />
-              </div>
+                outline={outline}
+                onApprove={handleApprove}
+                onOutlineChange={setOutline}
+                onHistoryChange={setHistory}
+              />
+            )}
+            <div
+              className={`h-full min-h-0 ${
+                activeTab === "slides" ? "" : "hidden"
+              }`}
+            >
+              <SlidesTab
+                projectId={projectId}
+                projectSubject={
+                  project?.subject?.trim() || project?.title?.trim() || ""
+                }
+                projectThemeId={project?.slideThemeId ?? null}
+                projectCustomTheme={project?.customSlideTheme ?? null}
+                deck={deck}
+                locked={!outlineApproved}
+                active={activeTab === "slides"}
+                onDeckChange={setDeck}
+                onThemeChange={(themeId, customTheme) => {
+                  setProject((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          slideThemeId: themeId,
+                          customSlideTheme: customTheme,
+                        }
+                      : prev,
+                  );
+                }}
+                slideGeneration={
+                  activeGeneration === "generate-slides" ? slideProgress : null
+                }
+                progressNow={now}
+              />
             </div>
           </div>
         </section>
 
         {/* Right Pane - Studio & History */}
         <aside
-          className={`relative flex h-full flex-shrink-0 flex-col overflow-hidden border-l border-slate-200 bg-white transition-[width] duration-200 ease-out ${
-            rightCollapsed ? "w-11" : "w-72 lg:w-80"
-          }`}
+          style={{ "--pane-width": `${rightWidth}px` } as CSSProperties}
+          className={`relative h-full w-full flex-col overflow-hidden bg-white transition-[width] duration-200 ease-out lg:flex lg:shrink-0 lg:border-l lg:border-slate-200 ${
+            mobilePane === "studio" ? "flex" : "hidden"
+          } ${rightCollapsed ? "lg:w-11" : "lg:w-[var(--pane-width)]"}`}
         >
           {rightCollapsed && (
-            <CollapsedPaneStrip
-              side="right"
-              title="Studio"
-              onExpand={() => setRight(false)}
-            />
+            <div className="hidden h-full w-11 lg:flex">
+              <CollapsedPaneStrip
+                side="right"
+                title="Studio"
+                onExpand={() => setRight(false)}
+              />
+            </div>
           )}
           <div
             className={`min-h-0 flex-1 flex-col ${
-              rightCollapsed ? "hidden" : "flex"
+              rightCollapsed ? "lg:hidden" : "flex"
             }`}
           >
             <StudioPane
@@ -809,35 +854,15 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
           </div>
           {!rightCollapsed && (
             <PaneResizeHandle
-              onDrag={(delta) => {
-                if (delta > 100) setRight(true);
+              side="left"
+              onDragStart={() => {
+                rightWidthStart.current = rightWidth;
               }}
-              vertical
+              onDrag={(delta) => setRightWidth(rightWidthStart.current - delta)}
             />
           )}
         </aside>
       </div>
-
-      {/* Mobile pane toggles */}
-      <PaneToggle
-        collapsed={leftCollapsed}
-        onClick={toggleLeft}
-        aria-label="Toggle Sources pane"
-      >
-        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 19.5A2.5 2.5 0 016.5 17H20" />
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6.5 2H20v20H6.5A2.5 2.5 0 014 19.5v-15A2.5 2.5 0 016.5 2z" />
-        </svg>
-      </PaneToggle>
-      <PaneToggle
-        collapsed={rightCollapsed}
-        onClick={toggleRight}
-        aria-label="Toggle Studio pane"
-      >
-        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" />
-        </svg>
-      </PaneToggle>
     </main>
   );
 }

@@ -2,8 +2,6 @@
 
 import { useEffect, useState, type FormEvent, type ChangeEvent } from "react";
 import { useRouter } from "next/navigation";
-import Link from "next/link";
-import { LoadingState } from "@/components/ui/loading-state";
 import { Spinner } from "@/components/ui/spinner";
 import { useRequireAuth } from "@/components/ui/use-auth";
 import { apiFetch, ApiClientError } from "@/lib/api/client";
@@ -310,8 +308,38 @@ export function IntakeTab({ projectId, onSave, onGapsChange }: IntakeTabProps) {
 
   if (authLoading || loading) {
     return (
-      <div className="flex-1 flex items-center justify-center">
-        <LoadingState label="Loading intake…" />
+      <div
+        role="status"
+        aria-live="polite"
+        className="min-h-0 flex-1 overflow-hidden p-4"
+      >
+        <div className="animate-pulse space-y-6">
+          <div className="rounded-lg border border-slate-200 p-5">
+            <div className="h-6 w-32 rounded bg-slate-200" />
+            <div className="mt-3 h-4 w-64 rounded bg-slate-100" />
+            <div className="mt-6 grid gap-4 sm:grid-cols-2">
+              {[0, 1, 2, 3].map((item) => (
+                <div key={item} className="space-y-2">
+                  <div className="h-3.5 w-24 rounded bg-slate-100" />
+                  <div className="h-10 rounded-md bg-slate-100" />
+                </div>
+              ))}
+            </div>
+            <div className="mt-4 space-y-2">
+              <div className="h-3.5 w-28 rounded bg-slate-100" />
+              <div className="h-10 rounded-md bg-slate-100" />
+            </div>
+          </div>
+          <div className="rounded-lg border border-slate-200 p-5">
+            <div className="h-6 w-24 rounded bg-slate-200" />
+            <div className="mt-3 h-4 w-72 rounded bg-slate-100" />
+            <div className="mt-5 space-y-2">
+              <div className="h-3.5 w-32 rounded bg-slate-100" />
+              <div className="h-24 rounded-md bg-slate-100" />
+            </div>
+          </div>
+        </div>
+        <span className="sr-only">Loading intake…</span>
       </div>
     );
   }
@@ -324,8 +352,9 @@ export function IntakeTab({ projectId, onSave, onGapsChange }: IntakeTabProps) {
   const displayDuration = hasValidDuration ? duration : 50;
 
   return (
-    <form onSubmit={handleSave} className="flex-1 overflow-y-auto space-y-6 p-4">
-      {error ? (
+    <form onSubmit={handleSave} className="flex h-full flex-col">
+      <div className="min-h-0 flex-1 space-y-6 overflow-y-auto p-4">
+        {error ? (
         <div
           role="alert"
           className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
@@ -806,34 +835,26 @@ export function IntakeTab({ projectId, onSave, onGapsChange }: IntakeTabProps) {
         )}
       </section>
 
-      <div className="space-y-3 border-t border-slate-200 pt-4">
-        <div aria-live="polite" className="space-y-2">
-          {saveError ? (
-            <div
-              role="alert"
-              className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
-            >
-              {saveError}
-            </div>
-          ) : null}
-          {saveSucceeded ? (
-            <div className="rounded-md border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
-              Intake saved. Your answers are stored with this project.
-            </div>
-          ) : null}
-        </div>
+      </div>
 
-        <div className="flex items-center justify-end gap-3">
-          <Link
-            href={`/projects/${projectId}`}
-            className="rounded-md border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100"
-          >
-            Back to project
-          </Link>
+      <div className="shrink-0 border-t border-slate-200 bg-white px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div aria-live="polite" className="min-w-0 flex-1 space-y-1">
+            {saveError ? (
+              <p role="alert" className="text-sm text-red-700">
+                {saveError}
+              </p>
+            ) : null}
+            {saveSucceeded ? (
+              <p className="text-sm text-emerald-700">
+                Intake saved with this project.
+              </p>
+            ) : null}
+          </div>
           <button
             type="submit"
             disabled={saving || detecting}
-            className="inline-flex items-center justify-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
+            className="inline-flex shrink-0 items-center justify-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
           >
             {saving ? (
               <>

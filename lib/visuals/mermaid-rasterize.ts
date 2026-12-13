@@ -4,6 +4,8 @@
  * slideId -> PNG data URL. This allows server-side PPTX export to include
  * crisp diagrams without requiring headless Chromium.
  */
+import { prepareMermaidCode } from "@/lib/visuals/mermaid-svg";
+
 export async function rasterizeMermaidSvgs(): Promise<Record<string, string>> {
   const result: Record<string, string> = {};
 
@@ -46,9 +48,7 @@ export async function rasterizeMermaidSvgs(): Promise<Record<string, string>> {
     const ctx = canvas.getContext("2d");
     if (!ctx) continue;
 
-    // White background for diagrams
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    // Keep the diagram background transparent so it inherits the slide color.
     ctx.scale(dpr, dpr);
 
     // Draw SVG to canvas via blob URL
@@ -96,7 +96,10 @@ export async function rasterizeAllDeckDiagrams(deck: {
     try {
       // Render mermaid to SVG
       const renderId = `present-ppt-export-${slide.id}-${Date.now()}`;
-      const { svg } = await mermaid.render(renderId, slide.mermaidCode);
+      const { svg } = await mermaid.render(
+        renderId,
+        prepareMermaidCode(slide.mermaidCode),
+      );
 
       // Parse the SVG to get dimensions
       const parser = new DOMParser();
@@ -124,9 +127,7 @@ export async function rasterizeAllDeckDiagrams(deck: {
       const ctx = canvas.getContext("2d");
       if (!ctx) continue;
 
-      // White background
-      ctx.fillStyle = "#ffffff";
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      // Transparent background so the diagram blends into the slide.
       ctx.scale(dpr, dpr);
 
       // Draw SVG to canvas via blob URL
@@ -158,8 +159,18 @@ async function loadMermaid() {
   mermaid.default.initialize({
     startOnLoad: false,
     securityLevel: "loose",
-    theme: "default",
+    theme: "neutral",
+    // HTML labels use <foreignObject> and taint the canvas, which breaks
+    // canvas.toDataURL() during PPTX export.
+    htmlLabels: false,
     fontFamily: '"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+    // Wider wrapping keeps long labels such as "Re-contamination" on one line
+    // instead of breaking mid-word.
+    flowchart: {
+      wrappingWidth: 260,
+      nodeSpacing: 40,
+      rankSpacing: 55,
+    },
   });
   return mermaid.default;
 }

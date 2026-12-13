@@ -27,12 +27,12 @@ import {
 import { mapPexelsPhoto, mapPixabayPhoto } from "@/lib/visuals/stock";
 import { getDisplayImageUrl } from "@/lib/visuals/image-url";
 
-const { generateJsonMock } = vi.hoisted(() => ({
-  generateJsonMock: vi.fn(),
+const { generateTextMock } = vi.hoisted(() => ({
+  generateTextMock: vi.fn(),
 }));
 
 vi.mock("@/lib/generation/provider", () => ({
-  generateJson: generateJsonMock,
+  generateWithFallback: generateTextMock,
 }));
 
 const baseSlide: SlideOutline = {
@@ -119,35 +119,53 @@ describe("Phase 5 - Visuals (Mermaid + Wikimedia)", () => {
       expect(result.valid).toBe(false);
       expect(result.error).toContain("parentheses");
     });
+
+    it("rejects the reserved end node id", () => {
+      const code = 'flowchart TD\n    start["Fresh Fish"] --> end["Shelf Life"]';
+      const result = validateMermaidSyntax(code);
+      expect(result.valid).toBe(false);
+      expect(result.error).toContain("reserved");
+    });
   });
 
   describe("generateMermaidDiagram repair retry", () => {
     it("retries once with a repair prompt and returns the repaired code", async () => {
-      generateJsonMock
-        .mockResolvedValueOnce({ data: "flowchart TD\n    A[Start --> B[End]" })
-        .mockResolvedValueOnce({ data: "flowchart TD\n    A[Start] --> B[End]" });
+      generateTextMock
+        .mockResolvedValueOnce({ text: "flowchart TD\n    A[Start --> B[End]" })
+        .mockResolvedValueOnce({ text: "flowchart TD\n    A[Start] --> B[End]" });
 
       const result = await generateMermaidDiagram(baseSlide);
 
-      expect(generateJsonMock).toHaveBeenCalledTimes(2);
+      expect(generateTextMock).toHaveBeenCalledTimes(2);
       expect(result.code).toContain("A[Start]");
       expect(validateMermaidSyntax(result.code).valid).toBe(true);
 
-      const repairRequest = generateJsonMock.mock.calls[1][0] as { prompt: string };
+      const repairRequest = generateTextMock.mock.calls[1][0] as { prompt: string };
       expect(repairRequest.prompt).toContain("syntax error");
       expect(repairRequest.prompt).toContain("A[Start --> B[End]");
     });
 
-    it("falls back to a guaranteed-valid diagram when repair also fails", async () => {
-      generateJsonMock
-        .mockResolvedValueOnce({ data: "not mermaid at all" })
-        .mockResolvedValueOnce({ data: "still not mermaid" });
+    it("strips markdown fences from generated Mermaid code", async () => {
+      generateTextMock.mockResolvedValueOnce({
+        text: "```mermaid\nflowchart LR\n    A[Start] --> B[End]\n```",
+      });
 
       const result = await generateMermaidDiagram(baseSlide);
 
-      expect(generateJsonMock).toHaveBeenCalledTimes(2);
+      expect(result.code).toBe("flowchart LR\n    A[Start] --> B[End]");
       expect(validateMermaidSyntax(result.code).valid).toBe(true);
-      expect(result.code).toContain("flowchart TD");
+    });
+
+    it("falls back to a guaranteed-valid diagram when repair also fails", async () => {
+      generateTextMock
+        .mockResolvedValueOnce({ text: "not mermaid at all" })
+        .mockResolvedValueOnce({ text: "still not mermaid" });
+
+      const result = await generateMermaidDiagram(baseSlide);
+
+      expect(generateTextMock).toHaveBeenCalledTimes(2);
+      expect(validateMermaidSyntax(result.code).valid).toBe(true);
+      expect(result.code).toContain("flowchart LR");
       expect(result.code).toContain("Point 1");
     });
   });
@@ -218,7 +236,7 @@ describe("Phase 5 - Visuals (Mermaid + Wikimedia)", () => {
 
     it("generates valid flowchart fallback", () => {
       const code = generateFallbackDiagram("flowchart", fallbackSlide);
-      expect(code).toContain("flowchart TD");
+      expect(code).toContain("flowchart LR");
       expect(code).toContain("Point A");
       expect(code).toContain("Point B");
     });

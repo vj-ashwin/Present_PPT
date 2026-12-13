@@ -137,6 +137,8 @@ export function StudioPane({
   };
 
   const alertMessage = error ?? notice;
+  const alertIsError = Boolean(error);
+  const alertIsSuccess = !alertIsError && Boolean(notice?.startsWith("Exported"));
 
   return (
     <div className="flex flex-col h-full bg-white">
@@ -158,8 +160,14 @@ export function StudioPane({
 
       {alertMessage && (
         <div
-          role="alert"
-          className="m-4 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+          role={alertIsError ? "alert" : "status"}
+          className={`m-4 rounded-md border px-4 py-3 text-sm ${
+            alertIsError
+              ? "border-red-200 bg-red-50 text-red-800"
+              : alertIsSuccess
+                ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                : "border-blue-200 bg-blue-50 text-blue-800"
+          }`}
         >
           {alertMessage}
           <button
@@ -174,53 +182,49 @@ export function StudioPane({
 
       <div className="flex-1 overflow-y-auto p-4 space-y-5">
         {/* Generation Actions */}
-        <section className="space-y-3">
+        <section className="space-y-2">
           <h4 className="text-sm font-semibold text-slate-900 uppercase tracking-[0.1em] text-slate-500">
             Generation
           </h4>
 
-          <button
-            onClick={onGenerateOutline}
-            disabled={busy || !!outline}
-            className={`w-full rounded-md px-4 py-3 text-sm font-medium transition-colors text-left ${
-              generatingOutline
-                ? "bg-blue-700 text-white cursor-wait"
-                : busy || !!outline
-                  ? "bg-slate-100 text-slate-500 cursor-not-allowed"
-                  : "bg-blue-700 text-white hover:bg-blue-800"
-            }`}
-          >
-            <div className="flex items-center justify-between">
-              <span>
-                {generatingOutline ? (
-                  <>
-                    <Spinner className="inline h-4 w-4 mr-2" />
-                    Generating outline…
-                  </>
-                ) : outline ? (
-                  "Outline generated"
-                ) : (
-                  "Generate Outline"
-                )}
-              </span>
-              <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-              </svg>
-            </div>
-            <p className="mt-1 text-xs opacity-70">
-              {generatingOutline
-                ? "Creating outline from sources and intake…"
-                : outline
-                  ? "An outline already exists. Use Regenerate to create a new version."
+          {!outline ? (
+            <button
+              onClick={onGenerateOutline}
+              disabled={busy}
+              className={`w-full rounded-md px-3 py-2.5 text-sm font-medium transition-colors text-left ${
+                generatingOutline
+                  ? "bg-blue-700 text-white cursor-wait"
+                  : busy
+                    ? "bg-slate-100 text-slate-500 cursor-not-allowed"
+                    : "bg-blue-700 text-white hover:bg-blue-800"
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <span>
+                  {generatingOutline ? (
+                    <>
+                      <Spinner className="inline h-4 w-4 mr-2" />
+                      Generating outline…
+                    </>
+                  ) : (
+                    "Generate Outline"
+                  )}
+                </span>
+                <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
+                </svg>
+              </div>
+              <p className="mt-1 text-xs opacity-70">
+                {generatingOutline
+                  ? "Creating outline from sources and intake…"
                   : "Creates a new outline from your sources and structured intake."}
-            </p>
-          </button>
-
-          {outline && (
+              </p>
+            </button>
+          ) : (
             <button
               onClick={onRegenerateOutline}
               disabled={busy}
-              className={`w-full rounded-md px-4 py-3 text-sm font-medium transition-colors text-left ${
+              className={`w-full rounded-md px-3 py-2.5 text-sm font-medium transition-colors text-left ${
                 regeneratingOutline
                   ? "border border-blue-300 bg-blue-50 text-blue-800 cursor-wait"
                   : busy
@@ -252,12 +256,14 @@ export function StudioPane({
           <button
             onClick={onGenerateSlides}
             disabled={!outline?.approved || busy}
-            className={`w-full rounded-md px-4 py-3 text-sm font-medium transition-colors text-left ${
+            className={`w-full rounded-md px-3 py-2.5 text-sm font-medium transition-colors text-left ${
               generatingSlides
-                ? "bg-emerald-700 text-white cursor-wait"
+                ? "bg-blue-700 text-white cursor-wait"
                 : !outline?.approved || busy
                   ? "bg-slate-100 text-slate-500 cursor-not-allowed"
-                  : "bg-emerald-700 text-white hover:bg-emerald-800"
+                  : deck
+                    ? "border border-slate-300 text-slate-700 hover:bg-slate-50"
+                    : "bg-blue-700 text-white hover:bg-blue-800"
             }`}
           >
             <div className="flex items-center justify-between">
@@ -268,7 +274,7 @@ export function StudioPane({
                     Generating slides…
                   </>
                 ) : deck ? (
-                  "Slide deck generated"
+                  "Regenerate Slides"
                 ) : (
                   "Generate Slides"
                 )}
@@ -282,7 +288,7 @@ export function StudioPane({
               {generatingSlides
                 ? "Writing the deck in batches from your approved outline…"
                 : deck
-                  ? "A slide deck already exists. Use the Slides tab to edit or regenerate."
+                  ? "Rebuilds the deck from the approved outline and keeps the old version in history."
                   : outline?.approved
                     ? "Creates a full slide deck from your approved outline and sources."
                     : "Approve the outline first to unlock slide generation."}
@@ -299,12 +305,12 @@ export function StudioPane({
           <button
             onClick={handleExportPPTX}
             disabled={!deck || deck.slides.length === 0 || exporting}
-            className={`w-full rounded-md px-4 py-3 text-sm font-medium transition-colors text-left ${
+            className={`w-full rounded-md px-3 py-2.5 text-sm font-medium transition-colors text-left ${
               exporting
-                ? "bg-emerald-700 text-white cursor-wait"
+                ? "border border-blue-300 bg-blue-50 text-blue-800 cursor-wait"
                 : !deck || deck.slides.length === 0
                   ? "bg-slate-100 text-slate-500 cursor-not-allowed"
-                  : "bg-emerald-700 text-white hover:bg-emerald-800"
+                  : "border border-slate-300 text-slate-700 hover:bg-slate-50"
             }`}
           >
             <div className="flex items-center justify-between">
@@ -347,47 +353,33 @@ export function StudioPane({
               {history.map((version) => (
                 <li
                   key={version.id}
-                  className={`px-4 py-3 flex items-center justify-between gap-3 ${
+                  className={`flex items-start justify-between gap-3 px-3 py-2.5 ${
                     version.id === outline?.id ? "bg-blue-50" : ""
                   }`}
                 >
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-medium text-slate-900 truncate">
-                        {version.title}
-                      </span>
+                  <div className="min-w-0 flex-1">
+                    <p
+                      className="line-clamp-2 text-sm font-medium text-slate-900"
+                      title={version.title}
+                    >
+                      {version.title}
+                    </p>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500">
                       {version.approved && (
-                        <span className="shrink-0 rounded bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-800">
+                        <span className="rounded bg-emerald-100 px-1.5 py-0.5 font-medium text-emerald-800">
                           Approved
                         </span>
                       )}
-                      <span className="shrink-0 rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
-                        {version.slideCount} slides
-                      </span>
-                    </div>
-                    <div className="mt-1 flex items-center gap-3 text-xs text-slate-500">
-                      <span>
-                        {new Date(version.createdAt).toLocaleString()}
-                      </span>
-                      {version.generationProvider && (
-                        <>
-                          <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
-                            {version.generationProvider}
-                          </span>
-                          {version.generationModel && (
-                            <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
-                              {version.generationModel}
-                            </span>
-                          )}
-                        </>
-                      )}
+                      <span>{version.slideCount} slides</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{new Date(version.createdAt).toLocaleString()}</span>
                     </div>
                   </div>
 
                   <button
                     onClick={() => onLoadOutlineVersion(version.id)}
                     disabled={loadingVersion === version.id || version.id === outline?.id}
-                    className={`shrink-0 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+                    className={`shrink-0 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                       loadingVersion === version.id
                         ? "bg-slate-100 text-slate-500 cursor-not-allowed"
                         : version.id === outline?.id
@@ -424,42 +416,28 @@ export function StudioPane({
               {deckHistory.map((version) => (
                 <li
                   key={version.versionId}
-                  className={`px-4 py-3 flex items-center justify-between gap-3 ${
+                  className={`flex items-start justify-between gap-3 px-3 py-2.5 ${
                     version.versionId === deck?.versionId ? "bg-emerald-50" : ""
                   }`}
                 >
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-medium text-slate-900 truncate">
-                        {version.title}
-                      </span>
-                      <span className="shrink-0 rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
-                        {version.slideCount} slides
-                      </span>
-                    </div>
-                    <div className="mt-1 flex items-center gap-3 text-xs text-slate-500">
-                      <span>
-                        {new Date(version.createdAt).toLocaleString()}
-                      </span>
-                      {version.generationProvider && (
-                        <>
-                          <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
-                            {version.generationProvider}
-                          </span>
-                          {version.generationModel && (
-                            <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
-                              {version.generationModel}
-                            </span>
-                          )}
-                        </>
-                      )}
+                  <div className="min-w-0 flex-1">
+                    <p
+                      className="line-clamp-2 text-sm font-medium text-slate-900"
+                      title={version.title}
+                    >
+                      {version.title}
+                    </p>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500">
+                      <span>{version.slideCount} slides</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{new Date(version.createdAt).toLocaleString()}</span>
                     </div>
                   </div>
 
                   <button
                     onClick={() => onLoadDeckVersion(version.versionId)}
                     disabled={loadingDeckVersion === version.versionId || version.versionId === deck?.versionId}
-                    className={`shrink-0 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+                    className={`shrink-0 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                       loadingDeckVersion === version.versionId
                         ? "bg-slate-100 text-slate-500 cursor-not-allowed"
                         : version.versionId === deck?.versionId

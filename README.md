@@ -379,7 +379,7 @@ All limits are generous for a college project / demo. No paid Firebase plan is r
 | `FIREBASE_ADMIN_CLIENT_EMAIL` | server | Admin SDK service account |
 | `FIREBASE_ADMIN_PRIVATE_KEY` | server | Admin SDK service account (newline-escaped) |
 | `GEMINI_API_KEY` | server | Generation and embeddings |
-| `GEMINI_MODEL` | server | Primary generation model ID (defaults to `gemini-2.5-flash`) |
+| `GEMINI_MODEL` | server | Primary generation model ID (defaults to `gemini-3.5-flash-lite`) |
 | `GEMINI_EMBEDDING_MODEL` | server | Embedding model ID (defaults to `gemini-embedding-001`) |
 | `NVIDIA_API_KEY` | server | Fallback generation and embedding via NVIDIA NIM |
 | `NVIDIA_MODEL` | server | NVIDIA fallback model ID (defaults to `nvidia/nemotron-3.5-bolt-e4b`) |

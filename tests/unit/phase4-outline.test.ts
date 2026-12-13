@@ -175,6 +175,20 @@ describe("repairOutline", () => {
     expect(repaired.learningObjectives).toEqual(["Valid", "Also valid"]);
   });
 
+  it("strips leading list markers from learning objectives", () => {
+    const raw = {
+      title: "Test",
+      learningObjectives: [": Understand cells", "• Identify tissues", "- Explain growth"],
+      slides: [],
+    };
+    const repaired = repairOutline(raw) as { learningObjectives: string[] };
+    expect(repaired.learningObjectives).toEqual([
+      "Understand cells",
+      "Identify tissues",
+      "Explain growth",
+    ]);
+  });
+
   it("repairs slides array", () => {
     const raw = {
       title: "Test",
@@ -221,6 +235,26 @@ describe("repairOutline", () => {
     expect(slide.suggestedVisual).toBeUndefined();
     expect(slide.sourceCitations).toHaveLength(1);
     expect(slide.estimatedMinutes).toBe(3);
+  });
+
+  it("normalizes legacy layout labels", () => {
+    const raw = {
+      title: "Test",
+      learningObjectives: [],
+      slides: [
+        { id: "s1", order: 0, title: "A", layoutType: "Concept + Diagram", keyPoints: [] },
+        { id: "s2", order: 1, title: "B", layoutType: "Formula + Example", keyPoints: [] },
+        { id: "s3", order: 2, title: "C", layoutType: "Comparison table", keyPoints: [] },
+        { id: "s4", order: 3, title: "D", layoutType: "Exam Q&A", keyPoints: [] },
+      ],
+    };
+    const repaired = repairOutline(raw) as { slides: SlideOutline[] };
+    expect(repaired.slides.map((slide) => slide.layoutType)).toEqual([
+      "ConceptDiagram",
+      "WorkedExample",
+      "ComparisonTable",
+      "ExamQA",
+    ]);
   });
 
   it("limits slides to 30", () => {

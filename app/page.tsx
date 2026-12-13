@@ -9,9 +9,10 @@ export default function Home() {
         Upload your own material, answer a short intake, approve the outline, then edit and export.
         Every slide cites its source.
       </p>
-      <p className="mt-10 border-l-2 border-neutral-900 pl-4 text-sm text-neutral-500">
-        Phase 2 complete: PDF, DOCX, PPTX, YouTube, and article sources are parsed,
-        embedded, and stored under your projects.
+      <p className="mt-10 border-l-2 border-neutral-900 pl-4 text-sm leading-6 text-neutral-500">
+        Bring PDFs, DOCX, PPTX, YouTube lectures, or articles. Approve the
+        outline before a single slide is written, then edit and export a cited
+        PowerPoint deck.
       </p>
     </main>
   );

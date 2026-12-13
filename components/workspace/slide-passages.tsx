@@ -112,7 +112,7 @@ export function SlidePassages({
                   className="rounded-md border border-slate-200 bg-slate-50 p-3"
                 >
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-medium text-slate-900">
+                    <span className="min-w-0 break-words text-sm font-medium text-slate-900">
                       {passage.sourceName}
                     </span>
                     {typeLabel && (
@@ -131,7 +131,7 @@ export function SlidePassages({
                     </p>
                   )}
 
-                  <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-slate-700">
+                  <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-700">
                     {passage.text}
                   </p>
                 </li>

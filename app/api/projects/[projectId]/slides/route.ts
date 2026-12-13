@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { ApiError, errorResponse, requireUserId } from "@/lib/firebase/api-auth";
 import { getAdminDb } from "@/lib/firebase/admin";
+import { stripUndefined } from "@/lib/firebase/strip-undefined";
 import {
   generateSlideDeck,
   regenerateSlide,
@@ -467,8 +468,11 @@ export async function POST(request: NextRequest, context: RouteContext) {
       const versionRef = projectRef.collection("decks").doc();
       const versionId = versionRef.id;
       const now = new Date().toISOString();
+      // Auto-fill clears optional fields by setting them to `undefined`, which
+      // Firestore rejects. Strip those keys before adding server timestamps.
+      const sanitizedDeck = stripUndefined(deck);
       const deckDoc = {
-        ...deck,
+        ...sanitizedDeck,
         versionId,
         createdAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp(),

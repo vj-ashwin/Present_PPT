@@ -2,7 +2,10 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { Spinner } from "@/components/ui/spinner";
-import { fitMermaidSvg } from "@/lib/visuals/mermaid-svg";
+import {
+  fitMermaidSvg,
+  prepareMermaidCode,
+} from "@/lib/visuals/mermaid-svg";
 
 interface MermaidRendererProps {
   code: string;
@@ -37,9 +40,22 @@ function loadMermaid() {
       mermaidModule.default.initialize({
         startOnLoad: false,
         securityLevel: "loose",
-        theme: "default",
+        // A neutral palette keeps diagrams visually subordinate to the deck's
+        // theme; Mermaid's default palette is bright neon.
+        theme: "neutral",
+        // HTML labels use <foreignObject>, which taints the canvas when the
+        // diagram is rasterized for PPTX export. SVG text labels stay crisp
+        // and keep canvas.toDataURL() usable.
+        htmlLabels: false,
         fontFamily:
           '"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+        // Wider wrapping keeps long labels such as "Re-contamination" on one
+        // line instead of breaking mid-word.
+        flowchart: {
+          wrappingWidth: 260,
+          nodeSpacing: 40,
+          rankSpacing: 55,
+        },
       });
       return mermaidModule;
     });
@@ -107,7 +123,10 @@ export function MermaidRenderer({
 
     async function render() {
       try {
-        const { svg } = await renderMermaid(renderId, code);
+        const { svg } = await renderMermaid(
+          renderId,
+          prepareMermaidCode(code),
+        );
         if (cancelled) return;
 
         // Let React own the markup. Writing innerHTML imperatively here gets

@@ -1,6 +1,7 @@
 "use client";
 
 import type { CSSProperties, ReactNode } from "react";
+import { useState } from "react";
 import { getDisplayImageUrl } from "@/lib/visuals/image-url";
 import type { Slide } from "@/lib/validation/slide-schema";
 import { LAYOUT_LABELS } from "@/lib/validation/slide-schema";
@@ -10,6 +11,48 @@ import { MermaidRenderer } from "./mermaid-renderer";
 interface SlidePreviewProps {
   slide: Slide;
   theme: SlideTheme;
+}
+
+/**
+ * Stock photo CDNs (notably Pixabay) expire their direct image URLs. Show a
+ * readable placeholder instead of a broken image icon when that happens.
+ */
+function PreviewImage({
+  src,
+  alt,
+  theme,
+}: {
+  src: string;
+  alt: string;
+  theme: SlideTheme;
+}) {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const failed = failedSrc === src;
+
+  if (failed) {
+    return (
+      <div
+        className="flex h-full w-full flex-col items-center justify-center gap-[1cqw] rounded-[0.8cqw] px-[2cqw] text-center"
+        style={{ backgroundColor: theme.surface, color: theme.muted }}
+      >
+        <span style={{ fontSize: "1.5cqw", fontWeight: 600 }}>
+          Image unavailable
+        </span>
+        <span style={{ fontSize: "1.2cqw", lineHeight: 1.4 }}>{alt}</span>
+      </div>
+    );
+  }
+
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={getDisplayImageUrl(src)}
+      alt={alt}
+      className="h-full w-full rounded-[0.8cqw] object-contain"
+      style={{ backgroundColor: theme.surface }}
+      onError={() => setFailedSrc(src)}
+    />
+  );
 }
 
 /**
@@ -58,7 +101,7 @@ export function SlidePreview({ slide, theme }: SlidePreviewProps) {
               backgroundColor: theme.accent,
             }}
           />
-          <span>{point}</span>
+          <span className="break-words">{point}</span>
         </li>
       ))}
     </ul>
@@ -96,12 +139,10 @@ export function SlidePreview({ slide, theme }: SlidePreviewProps) {
 
   const imagePanel = (): ReactNode =>
     slide.image ? (
-      // eslint-disable-next-line @next/next/no-img-element
-      <img
-        src={getDisplayImageUrl(slide.image.url)}
+      <PreviewImage
+        src={slide.image.url}
         alt={slide.image.attribution}
-        className="h-full w-full rounded-[0.8cqw] object-contain"
-        style={{ backgroundColor: theme.surface }}
+        theme={theme}
       />
     ) : null;
 
@@ -152,7 +193,7 @@ export function SlidePreview({ slide, theme }: SlidePreviewProps) {
             {headers.map((header, index) => (
               <th
                 key={`${slide.id}-head-${index}`}
-                className="px-[1.2cqw] py-[0.9cqw] text-left font-semibold"
+                className="break-words px-[1.2cqw] py-[0.9cqw] text-left font-semibold"
                 style={{
                   backgroundColor: theme.primary,
                   color: theme.background,
@@ -170,7 +211,7 @@ export function SlidePreview({ slide, theme }: SlidePreviewProps) {
               {headers.map((_, cellIndex) => (
                 <td
                   key={`${slide.id}-cell-${rowIndex}-${cellIndex}`}
-                  className="px-[1.2cqw] py-[0.8cqw] align-top"
+                  className="break-words px-[1.2cqw] py-[0.8cqw] align-top"
                   style={{
                     borderBottom: `0.1cqw solid ${theme.surface}`,
                     color: theme.text,
@@ -423,7 +464,7 @@ export function SlidePreview({ slide, theme }: SlidePreviewProps) {
           <p className="text-[11px] font-medium uppercase tracking-wide text-slate-400">
             Speaker notes
           </p>
-          <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed text-slate-700">
+          <p className="mt-1 whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-700">
             {slide.speakerNotes}
           </p>
         </div>

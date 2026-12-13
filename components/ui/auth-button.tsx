@@ -39,9 +39,9 @@ export function AuthButton() {
   }
 
   return (
-    <div className="flex items-center gap-3">
+    <div className="flex shrink-0 items-center gap-2 sm:gap-3">
       <span
-        className="max-w-[16rem] truncate text-sm text-slate-700"
+        className="hidden max-w-[16rem] truncate text-sm text-slate-700 sm:inline"
         title={user.email ?? undefined}
       >
         {user.displayName ?? user.email ?? "Signed in"}
@@ -49,7 +49,7 @@ export function AuthButton() {
       <button
         type="button"
         onClick={() => void signOut()}
-        className="rounded-md border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100"
+        className="whitespace-nowrap rounded-md border border-slate-300 px-2.5 py-1.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 sm:px-3"
       >
         Sign out
       </button>
