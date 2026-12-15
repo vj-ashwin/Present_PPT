@@ -238,34 +238,11 @@ export async function splitPdfForUpload(
   return { type: "pdf", totalPages, parts, split: parts.length > 1 };
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function getJsdom(): any {
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    return require("jsdom");
-  } catch {
-    throw new Error("DOCX splitting requires a browser or jsdom environment.");
-  }
-}
-
-function getXmlSerializer(): typeof XMLSerializer {
-  if (typeof XMLSerializer !== "undefined") return XMLSerializer;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return new (getJsdom().JSDOM)().window
-    .XMLSerializer as unknown as typeof XMLSerializer;
-}
-
 function parseXml(xml: string, label: string): Document {
   if (typeof DOMParser === "undefined") {
-    // Node.js test / server environment: use jsdom for XML parsing.
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const { JSDOM } = getJsdom() as any;
-    const dom = new JSDOM(xml, { contentType: "application/xml" });
-    const doc = dom.window.document;
-    if (doc.querySelector("parsererror")) {
-      throw new Error(`The ${label} XML is invalid and could not be split.`);
-    }
-    return doc;
+    throw new Error(
+      "DOCX splitting requires a browser environment with DOMParser support.",
+    );
   }
 
   const document = new DOMParser().parseFromString(xml, "application/xml");
@@ -354,7 +331,13 @@ function createDocxPartDocument(
     body.appendChild(partDocument.importNode(sectionProperties, true));
   }
 
-  return new (getXmlSerializer())().serializeToString(partDocument);
+  if (typeof XMLSerializer === "undefined") {
+    throw new Error(
+      "DOCX splitting requires a browser environment with XMLSerializer support.",
+    );
+  }
+
+  return new XMLSerializer().serializeToString(partDocument);
 }
 
 function docxContentTypes(hasStyles: boolean, hasNumbering: boolean): string {

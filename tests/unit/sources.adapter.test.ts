@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import JSZip from "jszip";
 import { PDFDocument, StandardFonts } from "pdf-lib";
 import type { NormalizedChunk, SourceAdapter, SourceInput } from "@/lib/sources/types";
@@ -7,11 +7,16 @@ import {
   getAdapters,
   type AdapterRegistry,
 } from "@/lib/sources/registry";
+import { ArticleAdapter } from "@/lib/sources/article.adapter";
 import { chunkPlainText } from "@/lib/sources/html-chunker";
 import { PdfAdapter } from "@/lib/sources/pdf.adapter";
 import { PptxAdapter } from "@/lib/sources/pptx.adapter";
 
 const registry: AdapterRegistry = getAdapters();
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe("Source adapter contract", () => {
   it("creates one adapter for each supported source type", () => {
@@ -201,5 +206,28 @@ describe("chunkPlainText", () => {
 
   it("returns no chunks for whitespace-only text", () => {
     expect(chunkPlainText("   \n\n  ", "source-1", location)).toEqual([]);
+  });
+
+  it("returns a clear error when an article has no readable text", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            "<!doctype html><html><head><title>Empty</title></head><body><script>render()</script></body></html>",
+            {
+              status: 200,
+              headers: { "content-type": "text/html; charset=utf-8" },
+            },
+          ),
+      ),
+    );
+
+    await expect(
+      new ArticleAdapter().ingest({
+        type: "article",
+        url: "https://example.com/empty-article",
+      }),
+    ).rejects.toThrow(/Could not read this article/);
   });
 });

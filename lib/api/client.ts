@@ -1,5 +1,7 @@
 import { getFirebaseAuth } from "@/lib/firebase/client";
 
+const MAX_ERROR_MESSAGE_LENGTH = 500;
+
 export class ApiClientError extends Error {
   constructor(
     message: string,
@@ -11,22 +13,50 @@ export class ApiClientError extends Error {
   }
 }
 
+function safeMessage(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+
+  return trimmed.length > MAX_ERROR_MESSAGE_LENGTH
+    ? `${trimmed.slice(0, MAX_ERROR_MESSAGE_LENGTH)}…`
+    : trimmed;
+}
+
 async function readBody(response: Response): Promise<unknown> {
+  let text: string;
   try {
-    return await response.json();
+    text = await response.text();
   } catch {
+    return undefined;
+  }
+
+  if (!text.trim()) return undefined;
+
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    const contentType = response.headers.get("content-type") ?? "";
+    // Surface short plain-text API errors; ignore HTML crash pages so raw
+    // markup never reaches the UI.
+    if (
+      contentType.toLowerCase().includes("text/plain") &&
+      !text.trimStart().startsWith("<")
+    ) {
+      return { error: text };
+    }
     return undefined;
   }
 }
 
 function bodyMessage(body: unknown, status: number): string {
-  if (
-    body &&
-    typeof body === "object" &&
-    "error" in body &&
-    typeof body.error === "string"
-  ) {
-    return body.error;
+  if (body && typeof body === "object" && "error" in body) {
+    const message = safeMessage((body as { error?: unknown }).error);
+    if (message) return message;
+  }
+
+  if (status >= 500) {
+    return "The server could not complete this request. Please try again.";
   }
 
   return `Request failed with status ${status}.`;

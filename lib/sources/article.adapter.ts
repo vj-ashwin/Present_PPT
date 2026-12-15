@@ -4,8 +4,6 @@ import type {
   SourceMetadata,
   SourceInput,
 } from "./types";
-import { JSDOM } from "jsdom";
-import { Readability } from "@mozilla/readability";
 import { articleUrlSchema } from "@/lib/validation/source-schema";
 import { chunkHtmlDocument } from "./html-chunker";
 
@@ -87,6 +85,78 @@ async function fetchArticle(
   throw new Error("The article URL redirected too many times.");
 }
 
+interface ArticleExtractorLibraries {
+  JSDOM: typeof import("jsdom").JSDOM;
+  Readability: typeof import("@mozilla/readability").Readability;
+}
+
+/**
+ * jsdom and Readability are loaded only when an article is actually ingested.
+ * Keeping them out of module scope stops an article-parser failure from
+ * breaking source listing, uploads, or other source types at runtime.
+ */
+async function loadArticleExtractor(): Promise<ArticleExtractorLibraries> {
+  try {
+    const [{ JSDOM }, { Readability }] = await Promise.all([
+      import("jsdom"),
+      import("@mozilla/readability"),
+    ]);
+    return { JSDOM, Readability };
+  } catch (error) {
+    console.error("Article extraction libraries failed to load:", error);
+    throw new Error(
+      "Could not read this article because the article extractor is unavailable.",
+    );
+  }
+}
+
+async function extractArticle(
+  html: string,
+  finalUrl: string,
+  sourceUrl: string,
+): Promise<NormalizedChunk[]> {
+  const { JSDOM, Readability } = await loadArticleExtractor();
+
+  try {
+    const dom = new JSDOM(html, { url: finalUrl });
+    const article = new Readability(dom.window.document).parse();
+    const title =
+      article?.title?.trim() || dom.window.document.title.trim() || sourceUrl;
+
+    if (!article?.content || !article.textContent?.trim()) {
+      throw new Error(
+        "Could not read this article: no readable article text was found. The page may require a login, hide its content behind scripts, or block automated readers.",
+      );
+    }
+
+    const contentDom = new JSDOM(article.content, { url: finalUrl });
+    const chunks = chunkHtmlDocument(
+      contentDom.window.document,
+      sourceUrl,
+      { kind: "url", url: sourceUrl },
+      [title],
+    );
+
+    if (chunks.length === 0) {
+      throw new Error("Could not read this article: no readable text was found.");
+    }
+
+    return chunks;
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message.startsWith("Could not read this article")
+    ) {
+      throw error;
+    }
+
+    console.error("Article content extraction failed:", error);
+    throw new Error(
+      "Could not read this article. The page may require a login, hide its content behind scripts, or block automated readers.",
+    );
+  }
+}
+
 export class ArticleAdapter implements SourceAdapter {
   canHandle(input: SourceInput): boolean {
     return input.type === "article";
@@ -111,30 +181,7 @@ export class ArticleAdapter implements SourceAdapter {
         controller.signal,
       );
 
-      const dom = new JSDOM(html, { url: finalUrl });
-      const article = new Readability(dom.window.document).parse();
-      const title =
-        article?.title?.trim() || dom.window.document.title.trim() || parsedUrl.data;
-
-      if (!article?.content || !article.textContent?.trim()) {
-        throw new Error(
-          "Could not extract readable article text. The page may require a login, hide its content behind scripts, or block automated readers.",
-        );
-      }
-
-      const contentDom = new JSDOM(article.content, { url: finalUrl });
-      const chunks = chunkHtmlDocument(
-        contentDom.window.document,
-        parsedUrl.data,
-        { kind: "url", url: parsedUrl.data },
-        [title],
-      );
-
-      if (chunks.length === 0) {
-        throw new Error("Could not extract readable article text.");
-      }
-
-      return chunks;
+      return await extractArticle(html, finalUrl, parsedUrl.data);
     } catch (error) {
       if (error instanceof Error && error.name === "AbortError") {
         throw new Error("The article request timed out after 15 seconds.");

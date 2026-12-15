@@ -1,8 +1,23 @@
 import type { NormalizedChunk, SourceAdapter, SourceMetadata } from "./types";
 import type { SourceInput } from "./types";
 import mammoth from "mammoth";
-import { JSDOM } from "jsdom";
 import { chunkHtmlDocument } from "./html-chunker";
+
+/**
+ * jsdom is imported only when a DOCX is actually ingested so the adapter
+ * registry can be loaded by list routes without pulling in a DOM parser.
+ */
+async function loadJsdom(): Promise<typeof import("jsdom").JSDOM> {
+  try {
+    const { JSDOM } = await import("jsdom");
+    return JSDOM;
+  } catch (error) {
+    console.error("DOCX parsing library failed to load:", error);
+    throw new Error(
+      "Could not read this DOCX file because the document parser is unavailable.",
+    );
+  }
+}
 
 export class DocxAdapter implements SourceAdapter {
   canHandle(input: SourceInput): boolean {
@@ -19,6 +34,7 @@ export class DocxAdapter implements SourceAdapter {
       buffer: Buffer.from(arrayBuffer),
     });
 
+    const JSDOM = await loadJsdom();
     const dom = new JSDOM(`<body>${result.value}</body>`);
     const chunks = chunkHtmlDocument(
       dom.window.document,

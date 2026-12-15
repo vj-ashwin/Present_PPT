@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PDFDocument, StandardFonts } from "pdf-lib";
 import JSZip from "jszip";
+import { JSDOM } from "jsdom";
 import { splitPdfForUpload, splitDocxForUpload, splitPptxForUpload } from "@/lib/sources/client-file-splitter";
 
 let seed = 7;
@@ -193,6 +194,28 @@ describe("splitPdfForUpload", () => {
 });
 
 describe("splitDocxForUpload", () => {
+  let dom: JSDOM | undefined;
+
+  beforeAll(() => {
+    dom = new JSDOM("<!doctype html><html><body></body></html>");
+    Object.defineProperty(globalThis, "DOMParser", {
+      value: dom.window.DOMParser,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(globalThis, "XMLSerializer", {
+      value: dom.window.XMLSerializer,
+      configurable: true,
+      writable: true,
+    });
+  });
+
+  afterAll(() => {
+    delete (globalThis as { DOMParser?: unknown }).DOMParser;
+    delete (globalThis as { XMLSerializer?: unknown }).XMLSerializer;
+    dom?.window.close();
+  });
+
   it("returns a small DOCX untouched as one part", async () => {
     const bytes = await makeDocxBytes(2, 500);
     const result = await splitDocxForUpload(bytes, {
