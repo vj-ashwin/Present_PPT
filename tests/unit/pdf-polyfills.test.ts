@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { PDFDocument, StandardFonts } from "pdf-lib";
-import { ensurePdfGlobals } from "@/lib/ingest/pdf-polyfills";
+import {
+  ensurePdfGlobals,
+  resolvePdfWorkerSrc,
+} from "@/lib/ingest/pdf-polyfills";
 import { PdfAdapter } from "@/lib/sources/pdf.adapter";
 
 const GEOMETRY_GLOBALS = ["DOMMatrix", "ImageData", "Path2D"] as const;
@@ -78,6 +81,15 @@ describe("PDF geometry polyfills", () => {
     expect(globalThis.DOMMatrix).toBe(installedMatrix);
   });
 
+  it("resolves the pdf.js worker to an absolute file URL", () => {
+    const workerSrc = resolvePdfWorkerSrc();
+
+    expect(workerSrc.startsWith("file:///")).toBe(true);
+    expect(workerSrc.replaceAll("\\", "/")).toMatch(
+      /\/node_modules\/pdfjs-dist\/legacy\/build\/pdf\.worker\.mjs$/,
+    );
+  });
+
   it("chunks a PDF when DOMMatrix is initially undefined", async () => {
     removeGeometryGlobals();
 
@@ -93,6 +105,8 @@ describe("PDF geometry polyfills", () => {
       pageOffset: 4,
     });
 
+    const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    expect(pdfjs.GlobalWorkerOptions.workerSrc).toBe(resolvePdfWorkerSrc());
     expect(typeof globalThis.DOMMatrix).toBe("function");
     expect(chunks.map((chunk) => chunk.text)).toEqual([
       "Serverless PDF page one",

@@ -1,7 +1,10 @@
 import type { NormalizedChunk, SourceAdapter, SourceMetadata } from "./types";
 import type { SourceInput } from "./types";
 import { chunkPlainText } from "./html-chunker";
-import { ensurePdfGlobals } from "@/lib/ingest/pdf-polyfills";
+import {
+  configurePdfWorker,
+  ensurePdfGlobals,
+} from "@/lib/ingest/pdf-polyfills";
 
 export class PdfAdapter implements SourceAdapter {
   canHandle(input: SourceInput): boolean {
@@ -14,8 +17,11 @@ export class PdfAdapter implements SourceAdapter {
     }
 
     // pdf.js evaluates DOMMatrix at module load; install Node-safe geometry
-    // globals before dynamically importing pdf-parse.
+    // globals and bind the worker to an absolute file URL before loading
+    // pdfjs-dist / pdf-parse.
     ensurePdfGlobals();
+    const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    configurePdfWorker(pdfjs);
     const { PDFParse } = await import("pdf-parse");
     const arrayBuffer = await input.file.arrayBuffer();
     const parser = new PDFParse({ data: new Uint8Array(arrayBuffer) });

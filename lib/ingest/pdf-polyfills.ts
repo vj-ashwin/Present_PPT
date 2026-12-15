@@ -1,8 +1,13 @@
+import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
+
 /**
  * Node/serverless runtimes do not provide the browser geometry classes that
  * pdf.js references at module initialization. Installing lightweight pure-JS
  * stubs avoids requiring native canvas binaries during PDF text extraction.
  */
+
+const PDF_WORKER_MODULE = "pdfjs-dist/legacy/build/pdf.worker.mjs";
 
 interface Matrix2D {
   a: number;
@@ -387,4 +392,30 @@ export function ensurePdfGlobals(): void {
       writable: true,
     });
   }
+}
+
+/**
+ * Resolve pdf.js's worker to an absolute file URL. In serverless bundles the
+ * worker is not beside the compiled pdf.mjs module, so pdf.js's default
+ * relative "./pdf.worker.mjs" specifier fails even when the file is traced.
+ */
+export function resolvePdfWorkerSrc(): string {
+  const nodeRequire = createRequire(import.meta.url);
+  // Turbopack intercepts `require.resolve(...)` calls at build time and either
+  // bundles the target or replaces it with a static "module not found" throw.
+  // Read the method through Reflect so Node resolves the external worker file
+  // at runtime instead of the bundler trying to inline it.
+  const resolveModule = Reflect.get(nodeRequire, "resolve") as (
+    moduleId: string,
+  ) => string;
+  const workerPath = resolveModule.call(nodeRequire, PDF_WORKER_MODULE);
+  return pathToFileURL(workerPath).href;
+}
+
+export function configurePdfWorker(pdfjs: {
+  GlobalWorkerOptions: { workerSrc: string };
+}): string {
+  const workerSrc = resolvePdfWorkerSrc();
+  pdfjs.GlobalWorkerOptions.workerSrc = workerSrc;
+  return workerSrc;
 }
