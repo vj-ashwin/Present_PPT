@@ -6,6 +6,7 @@ import type {
   SourceEmbeddingProvider,
 } from "@/lib/projects/types";
 import { planEmbeddingBatches } from "@/lib/retrieval/batching";
+import { loadByokKeys } from "@/lib/auth/byok";
 
 const DEFAULT_GEMINI_EMBEDDING_MODEL = "gemini-embedding-001";
 const GEMINI_EMBEDDING_DIMENSIONS = 768;
@@ -67,8 +68,8 @@ export function getNvidiaEmbeddingModel(): string {
   return readEnv("NVIDIA_EMBEDDING_MODEL") ?? DEFAULT_NVIDIA_EMBEDDING_MODEL;
 }
 
-function getGeminiClient(): GoogleGenAI {
-  const apiKey = readEnv("GEMINI_API_KEY");
+function getGeminiClient(apiKeyOverride?: string): GoogleGenAI {
+  const apiKey = apiKeyOverride ?? readEnv("GEMINI_API_KEY");
   if (!apiKey) {
     throw new Error(
       "GEMINI_API_KEY is not configured on the server. Embeddings cannot be generated.",
@@ -136,8 +137,9 @@ async function sleep(milliseconds: number): Promise<void> {
 async function embedGeminiBatch(
   batch: string[],
   taskType: "RETRIEVAL_DOCUMENT" | "RETRIEVAL_QUERY",
+  apiKeyOverride?: string,
 ): Promise<number[][]> {
-  const ai = getGeminiClient();
+  const ai = getGeminiClient(apiKeyOverride);
 
   for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt += 1) {
     try {
@@ -287,8 +289,9 @@ async function requestNvidiaBatch(
 async function embedNvidiaBatch(
   batch: string[],
   inputType: "passage" | "query",
+  apiKeyOverride?: string,
 ): Promise<number[][]> {
-  const apiKey = readEnv("NVIDIA_API_KEY");
+  const apiKey = apiKeyOverride ?? readEnv("NVIDIA_API_KEY");
   if (!apiKey) {
     throw new Error(
       "NVIDIA_API_KEY is not configured on the server. Embedding fallback is unavailable.",
@@ -332,6 +335,7 @@ async function embedNvidiaBatch(
 export async function embedTexts(
   texts: string[],
   options: EmbedTextsOptions = {},
+  uid?: string,
 ): Promise<EmbeddedText[]> {
   if (texts.length === 0) return [];
 
@@ -340,8 +344,11 @@ export async function embedTexts(
     throw new Error("A source chunk was empty; no chunks were saved.");
   }
 
-  const hasGeminiKey = Boolean(readEnv("GEMINI_API_KEY"));
-  const hasNvidiaKey = Boolean(readEnv("NVIDIA_API_KEY"));
+  const byok = uid ? await loadByokKeys(uid) : {};
+  const geminiKey = byok.geminiApiKey;
+  const nvidiaKey = byok.nvidiaApiKey;
+  const hasGeminiKey = Boolean(geminiKey ?? readEnv("GEMINI_API_KEY"));
+  const hasNvidiaKey = Boolean(nvidiaKey ?? readEnv("NVIDIA_API_KEY"));
 
   if (!hasGeminiKey && !hasNvidiaKey) {
     throw new Error(
@@ -369,14 +376,14 @@ export async function embedTexts(
 
     if (batchProvider === "gemini") {
       try {
-        batchEmbeddings = await embedGeminiBatch(batch, "RETRIEVAL_DOCUMENT");
+        batchEmbeddings = await embedGeminiBatch(batch, "RETRIEVAL_DOCUMENT", geminiKey);
       } catch (error) {
         if (error instanceof GeminiQuotaError && hasNvidiaKey) {
           console.warn(
             "Gemini embedding quota was exhausted after retries; switching the remaining batches to NVIDIA NIM.",
           );
           provider = "nvidia";
-          batchEmbeddings = await embedNvidiaBatch(batch, "passage");
+          batchEmbeddings = await embedNvidiaBatch(batch, "passage", nvidiaKey);
         } else if (error instanceof GeminiQuotaError) {
           throw new Error(
             "Gemini embedding quota was exceeded after 3 retries. Set NVIDIA_API_KEY to enable automatic fallback, or try again later.",
@@ -386,7 +393,7 @@ export async function embedTexts(
         }
       }
     } else {
-      batchEmbeddings = await embedNvidiaBatch(batch, "passage");
+      batchEmbeddings = await embedNvidiaBatch(batch, "passage", nvidiaKey);
     }
 
     const finalProvider = provider;
@@ -422,6 +429,7 @@ export async function embedTexts(
 export async function embedQuery(
   text: string,
   provider: EmbeddingProvider = "gemini",
+  uid?: string,
 ): Promise<QueryEmbedding> {
   const trimmed = text.trim().slice(0, MAX_INPUT_CHARS);
   if (!trimmed) {
@@ -429,7 +437,8 @@ export async function embedQuery(
   }
 
   if (provider === "nvidia") {
-    const [embedding] = await embedNvidiaBatch([trimmed], "query");
+    const byok = uid ? await loadByokKeys(uid) : {};
+    const [embedding] = await embedNvidiaBatch([trimmed], "query", byok.nvidiaApiKey);
     if (!embedding) {
       throw new Error("NVIDIA returned an empty query embedding.");
     }
@@ -444,7 +453,8 @@ export async function embedQuery(
 
   let embedding: number[] | undefined;
   try {
-    [embedding] = await embedGeminiBatch([trimmed], "RETRIEVAL_QUERY");
+    const byok = uid ? await loadByokKeys(uid) : {};
+    [embedding] = await embedGeminiBatch([trimmed], "RETRIEVAL_QUERY", byok.geminiApiKey);
   } catch (error) {
     if (error instanceof GeminiQuotaError) {
       throw new Error(
@@ -473,12 +483,13 @@ export async function embedQuery(
 export async function embedQueryForProviders(
   text: string,
   providers: EmbeddingProvider[],
+  uid?: string,
 ): Promise<Partial<Record<EmbeddingProvider, number[]>>> {
   const uniqueProviders = [...new Set(providers)];
 
   const entries = await Promise.all(
     uniqueProviders.map(async (provider) => {
-      const result = await embedQuery(text, provider);
+      const result = await embedQuery(text, provider, uid);
       return [provider, result.embedding] as const;
     }),
   );

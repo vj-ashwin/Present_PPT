@@ -284,6 +284,7 @@ function extractSingleSlide(data: unknown): unknown {
 }
 
 async function generateBatch(
+  uid: string,
   outline: SlideGenerationInput["outline"],
   batch: SlideGenerationInput["outline"]["slides"],
   batchIndex: number,
@@ -315,7 +316,7 @@ async function generateBatch(
           ) + retryNote,
         temperature: 0.3,
         maxOutputTokens: 4096,
-      });
+      }, uid);
 
       const rawSlides = extractSlideArray(result.data);
       if (rawSlides.length === 0) {
@@ -527,7 +528,7 @@ export async function generateSlideDeck(
   const query = `${outline.title} ${outline.learningObjectives.join(" ")} ${outline.slides
     .map((slide) => slide.title)
     .join(" ")}`.slice(0, 600);
-  const queryEmbeddings = await embedQueryForProviders(query, providers);
+  const queryEmbeddings = await embedQueryForProviders(query, providers, uid);
 
   const semanticMatches = await searchChunks({
     projectId,
@@ -572,6 +573,7 @@ export async function generateSlideDeck(
 
     try {
       const generated = await generateBatch(
+        uid,
         outline,
         batch,
         batchIndex,
@@ -807,7 +809,7 @@ export async function regenerateSlide(
   const query = [slide.title, ...slide.bullets, instruction]
     .join(" ")
     .slice(0, 600);
-  const queryEmbeddings = await embedQueryForProviders(query, providers);
+  const queryEmbeddings = await embedQueryForProviders(query, providers, uid);
 
   const semanticMatches = await searchChunks({
     projectId,
@@ -854,7 +856,7 @@ export async function regenerateSlide(
           ) + retryNote,
         temperature: 0.3,
         maxOutputTokens: 4096,
-      });
+      }, uid);
 
       const rawSlide = extractSingleSlide(result.data);
       const repaired = rawSlide ? repairSlide(rawSlide) : null;

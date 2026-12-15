@@ -1,6 +1,7 @@
 import "server-only";
 
 import { GoogleGenAI } from "@google/genai";
+import { loadByokKeys } from "@/lib/auth/byok";
 
 export type GenerationProviderName = "gemini" | "nvidia";
 
@@ -331,10 +332,12 @@ class NvidiaProvider implements TextGenerationProvider {
  */
 export async function generateWithFallback(
   request: GenerationRequest,
+  uid?: string,
 ): Promise<GenerationResult> {
   const config = getGenerationConfig();
   const failures: string[] = [];
-  const geminiKey = readEnv("GEMINI_API_KEY");
+  const byok = uid ? await loadByokKeys(uid) : {};
+  const geminiKey = byok.geminiApiKey ?? readEnv("GEMINI_API_KEY");
 
   if (geminiKey) {
     if (Date.now() < geminiCooldownUntil) {
@@ -358,7 +361,7 @@ export async function generateWithFallback(
     failures.push("Gemini: GEMINI_API_KEY is not configured.");
   }
 
-  const nvidiaKey = readEnv("NVIDIA_API_KEY");
+  const nvidiaKey = byok.nvidiaApiKey ?? readEnv("NVIDIA_API_KEY");
   if (!nvidiaKey) {
     failures.push("NVIDIA: NVIDIA_API_KEY is not configured.");
     throw new Error(
@@ -457,8 +460,9 @@ export function extractJsonObject(text: string): string {
 
 export async function generateJson(
   request: GenerationRequest,
+  uid?: string,
 ): Promise<JsonGenerationResult> {
-  const result = await generateWithFallback({ ...request, json: true });
+  const result = await generateWithFallback({ ...request, json: true }, uid);
   const jsonText = extractJsonObject(result.text);
 
   let data: unknown;

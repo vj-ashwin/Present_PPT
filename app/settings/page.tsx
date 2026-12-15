@@ -6,6 +6,11 @@ import { LoadingState } from "@/components/ui/loading-state";
 import { useRequireAuth } from "@/components/ui/use-auth";
 
 interface SettingsResponse {
+  role?: "admin" | "byok" | "free";
+  hasGeminiKey?: boolean;
+  maskedGeminiKey?: string | null;
+  hasNvidiaKey?: boolean;
+  maskedNvidiaKey?: string | null;
   profile: {
     uid: string;
     name: string | null;
@@ -43,6 +48,10 @@ export default function SettingsPage() {
   const { user, loading, signOut } = useRequireAuth();
   const [settings, setSettings] = useState<SettingsResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [geminiKey, setGeminiKey] = useState("");
+  const [nvidiaKey, setNvidiaKey] = useState("");
+  const [busyProvider, setBusyProvider] = useState<"gemini" | "nvidia" | null>(null);
+  const [keyMessage, setKeyMessage] = useState<string | null>(null);
 
   useEffect(() => {
     if (loading || !user) return;
@@ -67,6 +76,67 @@ export default function SettingsPage() {
       cancelled = true;
     };
   }, [loading, user]);
+
+  const reloadSettings = async () => {
+    setError(null);
+    try {
+      const response = await apiFetch("/api/settings");
+      setSettings((await response.json()) as SettingsResponse);
+    } catch (caught) {
+      setError(caught instanceof ApiClientError ? caught.message : "Could not load settings.");
+    }
+  };
+
+  const verifyAndSave = async (provider: "gemini" | "nvidia") => {
+    const apiKey = provider === "gemini" ? geminiKey.trim() : nvidiaKey.trim();
+    if (!apiKey) {
+      setKeyMessage(`Enter a ${provider === "gemini" ? "Gemini" : "NVIDIA"} API key first.`);
+      return;
+    }
+
+    setBusyProvider(provider);
+    setKeyMessage(null);
+    try {
+      const testResponse = await apiFetch("/api/settings/test-key", {
+        method: "POST",
+        body: JSON.stringify({ provider, apiKey }),
+      });
+      const testBody = (await testResponse.json()) as { valid?: boolean };
+      if (!testBody.valid) {
+        setKeyMessage("The API key was rejected. Check it and try again.");
+        return;
+      }
+
+      await apiFetch("/api/settings", {
+        method: "POST",
+        body: JSON.stringify({ provider, apiKey }),
+      });
+      setGeminiKey("");
+      setNvidiaKey("");
+      setKeyMessage(`${provider === "gemini" ? "Gemini" : "NVIDIA"} key verified and saved.`);
+      await reloadSettings();
+    } catch (caught) {
+      setKeyMessage(caught instanceof ApiClientError ? caught.message : "Could not verify or save the key.");
+    } finally {
+      setBusyProvider(null);
+    }
+  };
+
+  const removeKeys = async () => {
+    setBusyProvider("gemini");
+    setKeyMessage(null);
+    try {
+      await apiFetch("/api/settings", { method: "DELETE" });
+      setGeminiKey("");
+      setNvidiaKey("");
+      setKeyMessage("Saved API keys removed. Daily limits are active again.");
+      await reloadSettings();
+    } catch (caught) {
+      setKeyMessage(caught instanceof ApiClientError ? caught.message : "Could not remove API keys.");
+    } finally {
+      setBusyProvider(null);
+    }
+  };
 
   if (loading || !user) {
     return (
@@ -125,14 +195,109 @@ export default function SettingsPage() {
           </section>
 
           <section>
-            <h2 className="text-lg font-semibold text-slate-900">API key</h2>
-            <div className="mt-3 rounded-lg border border-slate-200 p-4">
-              <p className="text-sm text-slate-600">
-                Your own API key gateway is coming in Phase 9B.
-              </p>
-              <button type="button" disabled className="mt-3 rounded-md border border-slate-200 px-3 py-2 text-sm text-slate-400">
-                Add API key
-              </button>
+            <h2 className="text-lg font-semibold text-slate-900">API keys</h2>
+            <div className="mt-3 space-y-4 rounded-lg border border-slate-200 p-4">
+              {keyMessage && (
+                <p className="rounded-md bg-slate-50 p-3 text-sm text-slate-700" role="status">
+                  {keyMessage}
+                </p>
+              )}
+
+              <div>
+                <div className="flex items-center justify-between gap-3">
+                  <label htmlFor="gemini-api-key" className="text-sm font-medium text-slate-800">Gemini API key</label>
+                  {settings.hasGeminiKey && (
+                    <span className="rounded-full bg-emerald-50 px-2 py-1 text-xs font-medium text-emerald-700">
+                      Saved {settings.maskedGeminiKey}
+                    </span>
+                  )}
+                </div>
+                <div className="mt-2 flex gap-2">
+                  <input
+                    id="gemini-api-key"
+                    type="password"
+                    autoComplete="off"
+                    placeholder="AIza…"
+                    value={geminiKey}
+                    onChange={(event) => setGeminiKey(event.target.value)}
+                    className="min-w-0 flex-1 rounded-md border border-slate-300 px-3 py-2 text-sm"
+                  />
+                  <button
+                    type="button"
+                    disabled={busyProvider !== null}
+                    onClick={() => void verifyAndSave("gemini")}
+                    className="rounded-md bg-slate-900 px-3 py-2 text-sm font-medium text-white disabled:opacity-50"
+                  >
+                    Verify &amp; Save
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between gap-3">
+                  <label htmlFor="nvidia-api-key" className="text-sm font-medium text-slate-800">NVIDIA API key</label>
+                  {settings.hasNvidiaKey && (
+                    <span className="rounded-full bg-emerald-50 px-2 py-1 text-xs font-medium text-emerald-700">
+                      Saved {settings.maskedNvidiaKey}
+                    </span>
+                  )}
+                </div>
+                <div className="mt-2 flex gap-2">
+                  <input
+                    id="nvidia-api-key"
+                    type="password"
+                    autoComplete="off"
+                    placeholder="nvapi-…"
+                    value={nvidiaKey}
+                    onChange={(event) => setNvidiaKey(event.target.value)}
+                    className="min-w-0 flex-1 rounded-md border border-slate-300 px-3 py-2 text-sm"
+                  />
+                  <button
+                    type="button"
+                    disabled={busyProvider !== null}
+                    onClick={() => void verifyAndSave("nvidia")}
+                    className="rounded-md bg-slate-900 px-3 py-2 text-sm font-medium text-white disabled:opacity-50"
+                  >
+                    Verify &amp; Save
+                  </button>
+                </div>
+              </div>
+
+              {(settings.hasGeminiKey || settings.hasNvidiaKey) && (
+                <button
+                  type="button"
+                  disabled={busyProvider !== null}
+                  onClick={() => void removeKeys()}
+                  className="rounded-md border border-red-300 px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
+                >
+                  Remove Keys
+                </button>
+              )}
+
+              <details className="rounded-md border border-slate-200 px-3 py-2">
+                <summary className="cursor-pointer text-sm font-medium text-slate-800">How to Get Your Free API Key</summary>
+                <div className="mt-3 space-y-4 text-sm text-slate-600">
+                  <div>
+                    <p className="font-medium text-slate-800">Google AI Studio (Gemini)</p>
+                    <ol className="mt-1 list-decimal pl-5">
+                      <li>Open <a className="text-blue-700 underline" href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">Google AI Studio</a> and sign in.</li>
+                      <li>Select or create a Google Cloud project.</li>
+                      <li>Choose Create API key, then copy the <code>AIza...</code> key.</li>
+                      <li>Paste it above, then select Verify &amp; Save.</li>
+                    </ol>
+                  </div>
+                  <div>
+                    <p className="font-medium text-slate-800">NVIDIA Build</p>
+                    <ol className="mt-1 list-decimal pl-5">
+                      <li>Open <a className="text-blue-700 underline" href="https://build.nvidia.com" target="_blank" rel="noreferrer">NVIDIA Build</a> and sign in.</li>
+                      <li>Choose a model and open the API key / Get API Key flow.</li>
+                      <li>Copy the <code>nvapi-...</code> key.</li>
+                      <li>Paste it above, then select Verify &amp; Save.</li>
+                    </ol>
+                  </div>
+                  <p>Keys are stored encrypted on the server and used only for your requests. Remove them anytime. Provider terms may apply to your content.</p>
+                </div>
+              </details>
             </div>
           </section>
         </div>

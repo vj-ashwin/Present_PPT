@@ -473,6 +473,7 @@ async function ingestFilePart(
   projectRef: DocumentReference,
   formData: FormData,
   parentSourceId: string,
+  uid: string,
 ): Promise<NextResponse> {
   const rawPartIndex = formData.get("partIndex");
   const rawPageOffset = formData.get("pageOffset");
@@ -647,6 +648,7 @@ async function ingestFilePart(
             }
           },
         },
+        uid,
       );
 
       partProvider = summarizeEmbeddingProviders(embedded);
@@ -1218,7 +1220,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
     const parentSourceId = formData.get("parentSourceId");
 
     if (typeof parentSourceId === "string" && parentSourceId.trim().length > 0) {
-      return await ingestFilePart(projectRef, formData, parentSourceId.trim());
+      return await ingestFilePart(projectRef, formData, parentSourceId.trim(), uid);
     }
 
     return await handleDirectSourceUpload(projectRef, formData, token);

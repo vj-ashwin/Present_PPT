@@ -183,7 +183,7 @@ export async function PUT(request: NextRequest, context: RouteContext) {
       >;
       try {
         const providers = await getProjectEmbeddingProviders(uid, projectId);
-        queryEmbeddings = await embedQueryForProviders(topic, providers);
+        queryEmbeddings = await embedQueryForProviders(topic, providers, uid);
       } catch (error) {
         console.error("Query embedding failed:", error);
         throw new ApiError(
@@ -232,7 +232,7 @@ export async function PUT(request: NextRequest, context: RouteContext) {
       let gapResult: GapDetectionResult;
       await reserveQuota(uid, token, "aiCall");
       try {
-        gapResult = await detectGaps(topic, chunks);
+        gapResult = await detectGaps(topic, chunks, uid);
       } catch (error) {
         await refundQuota(uid, "aiCall");
         console.error("Gap detection failed:", error);

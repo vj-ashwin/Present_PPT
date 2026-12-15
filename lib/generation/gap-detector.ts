@@ -136,6 +136,7 @@ function normalizeQuestion(
 export async function detectGaps(
   topic: string,
   chunks: { text: string; sourceId: string; location: Record<string, unknown> }[],
+  uid?: string,
 ): Promise<GapDetectionResult> {
   if (chunks.length === 0) {
     return { questions: [], summary: "No source material found for this topic." };
@@ -158,7 +159,7 @@ ${context}
 Respond with JSON only.`,
     temperature: 0.2,
     maxOutputTokens: 4096,
-  });
+  }, uid);
 
   console.info(
     `Gap detection used ${generation.provider} (${generation.model}).`,

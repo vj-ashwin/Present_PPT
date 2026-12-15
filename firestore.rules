@@ -30,6 +30,9 @@ service cloud.firestore {
     match /users/{uid}/private/{document=**} {
       allow read, write: if false;
     }
+    match /users/{uid}/settings/{document=**} {
+      allow read, write: if false;
+    }
     match /usage/{document=**} {
       allow read, write: if false;
     }

@@ -144,7 +144,7 @@ export async function generateOutline(input: OutlineGenerationInput): Promise<Ou
 
   // Embed query and retrieve relevant chunks
   const providers = await getProjectEmbeddingProviders(uid, projectId);
-  const queryEmbeddings = await embedQueryForProviders(topic, providers);
+  const queryEmbeddings = await embedQueryForProviders(topic, providers, uid);
 
   const chunks = await searchChunks({
     projectId,
@@ -163,7 +163,7 @@ export async function generateOutline(input: OutlineGenerationInput): Promise<Ou
     prompt,
     temperature: 0.2,
     maxOutputTokens: 8192,
-  });
+  }, uid);
 
   console.info(`Outline generation used ${result.provider} (${result.model}).`);
 

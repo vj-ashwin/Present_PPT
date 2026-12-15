@@ -14,6 +14,7 @@ import {
 } from "@/config/limits";
 import { isAdminEmail } from "@/config/admins";
 import { getAdminDb } from "@/lib/firebase/admin";
+import { hasByokKey } from "@/lib/auth/byok";
 
 export type QuotaAction = "ppt" | "outline" | "source" | "regen" | "aiCall";
 
@@ -28,9 +29,9 @@ export interface UsageCounts {
 export interface QuotaStatus {
   uid: string;
   date: string;
-  role: "Admin" | "Free Tier";
+  role: "Admin" | "BYOK" | "Free Tier";
   isAdmin: boolean;
-  hasOwnKey: false;
+  hasOwnKey: boolean;
   usage: UsageCounts;
   remaining: UsageCounts;
   resetZone: typeof LIMIT_RESET_ZONE;
@@ -134,19 +135,20 @@ export async function getQuotaStatus(
     .get();
   const usage = usageFromData(snapshot.data());
   const isAdmin = verifiedAdminFromToken(token);
+  const isByok = !isAdmin && await hasByokKey(uid);
 
   const remaining = {
-    pptCount: isAdmin ? -1 : Math.max(0, DAILY_PPT_LIMIT - usage.pptCount),
-    outlineCount: isAdmin
+    pptCount: isAdmin || isByok ? -1 : Math.max(0, DAILY_PPT_LIMIT - usage.pptCount),
+    outlineCount: isAdmin || isByok
       ? -1
       : Math.max(0, DAILY_OUTLINE_LIMIT - usage.outlineCount),
-    sourceCount: isAdmin
+    sourceCount: isAdmin || isByok
       ? -1
       : Math.max(0, DAILY_SOURCE_LIMIT - usage.sourceCount),
-    regenCount: isAdmin
+    regenCount: isAdmin || isByok
       ? -1
       : Math.max(0, DAILY_SLIDE_REGENERATIONS - usage.regenCount),
-    aiCalls: isAdmin
+    aiCalls: isAdmin || isByok
       ? -1
       : Math.max(0, DAILY_AI_CALLS_PER_USER - usage.aiCalls),
   };
@@ -154,9 +156,9 @@ export async function getQuotaStatus(
   return {
     uid,
     date,
-    role: isAdmin ? "Admin" : "Free Tier",
+    role: isAdmin ? "Admin" : isByok ? "BYOK" : "Free Tier",
     isAdmin,
-    hasOwnKey: false,
+    hasOwnKey: isByok,
     usage,
     remaining,
     resetZone: LIMIT_RESET_ZONE,
@@ -174,6 +176,7 @@ export async function reserveQuota(
   now = new Date(),
 ): Promise<{ usage: UsageCounts; status: "reserved" | "bypassed" }> {
   const isAdmin = verifiedAdminFromToken(token);
+  const isByok = !isAdmin && await hasByokKey(uid);
   const date = istDateKey(now);
   const db = getAdminDb();
   const nestedRef = db.collection("users").doc(uid).collection("usage").doc(date);
@@ -181,6 +184,10 @@ export async function reserveQuota(
   const legacyRef = db.collection("usage").doc(`${uid}_${date}`);
   const globalRef = db.collection("usage_global").doc(date);
   const resetAt = nextIstMidnight(now).toISOString();
+
+  if (isAdmin || isByok) {
+    return { usage: usageFromData(undefined), status: "bypassed" };
+  }
 
   const usage = await db.runTransaction(async (transaction) => {
     const [nestedSnapshot, legacySnapshot, globalSnapshot] = await Promise.all([
@@ -191,7 +198,7 @@ export async function reserveQuota(
 
     const current = usageFromData(nestedSnapshot.data());
 
-    if (!isAdmin) {
+    if (!isAdmin && !isByok) {
       const limit = limitForAction(action);
       const count = countForUsage(current, action);
       if (count >= limit) {
@@ -244,7 +251,7 @@ export async function reserveQuota(
     };
   });
 
-  return { usage, status: isAdmin ? "bypassed" : "reserved" };
+  return { usage, status: isAdmin || isByok ? "bypassed" : "reserved" };
 }
 
 export async function refundQuota(

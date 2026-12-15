@@ -133,7 +133,7 @@ export async function regenerateSlide(
     .slice(0, 600);
 
   const providers = await getProjectEmbeddingProviders(uid, projectId);
-  const queryEmbeddings = await embedQueryForProviders(query, providers);
+  const queryEmbeddings = await embedQueryForProviders(query, providers, uid);
 
   const [semanticMatches, citationChunks] = await Promise.all([
     searchChunks({
@@ -172,7 +172,7 @@ export async function regenerateSlide(
     prompt: buildSlidePrompt(slide, instruction, passages),
     temperature: 0.3,
     maxOutputTokens: 2048,
-  });
+  }, uid);
 
   let parsed = GeneratedSlideSchema.safeParse(result.data);
 
