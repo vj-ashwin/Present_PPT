@@ -12,6 +12,9 @@
   --theme-text-secondary: #334155;
   --theme-muted: #64748b;
   --theme-accent: #1d4ed8;
+  --theme-button-bg: #1d4ed8;
+  --theme-button-hover: #1e40af;
+  --theme-button-text: #ffffff;
   --theme-focus-ring: #2563eb;
   --theme-danger-bg: #fef2f2;
   --theme-danger-border: #fecaca;
@@ -79,6 +82,9 @@
   --theme-text-secondary: #e2e8f0;
   --theme-muted: #a8b5c7;
   --theme-accent: #93c5fd;
+  --theme-button-bg: #2563eb;
+  --theme-button-hover: #1d4ed8;
+  --theme-button-text: #ffffff;
   --theme-focus-ring: #60a5fa;
   --theme-danger-bg: #3b1119;
   --theme-danger-border: #7f1d2d;
@@ -137,6 +143,15 @@ body.theme-page {
 @layer utilities {
   .bg-white {
     background-color: var(--theme-surface);
+  }
+
+  .bg-blue-700 {
+    background-color: var(--theme-button-bg);
+    color: var(--theme-button-text);
+  }
+
+  .hover\:bg-blue-800:hover {
+    background-color: var(--theme-button-hover);
   }
 }
 
@@ -212,6 +227,9 @@ html[data-theme="dark"] .slide-theme-isolated {
   --theme-text-secondary: #334155;
   --theme-muted: #64748b;
   --theme-accent: #1d4ed8;
+  --theme-button-bg: #1d4ed8;
+  --theme-button-hover: #1e40af;
+  --theme-button-text: #ffffff;
   --theme-focus-ring: #2563eb;
   --theme-slate-50: #f8fafc;
   --theme-slate-100: #f1f5f9;

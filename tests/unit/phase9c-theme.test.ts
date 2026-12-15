@@ -153,6 +153,8 @@ describe("Phase 9C appearance theme", () => {
     expect(previewSource).toContain("backgroundColor: theme.background");
     expect(styles).toContain("html[data-theme=\"dark\"] .slide-theme-isolated");
     expect(styles).toContain("--color-slate-900: #0f172a");
+    expect(styles).toContain("--theme-button-bg: #2563eb");
+    expect(styles).toContain("background-color: var(--theme-button-bg)");
     expect(mermaidSource).toContain('theme: "neutral"');
     expect(mermaidSource).toContain('data-slide-theme={slideVariant ? "light" : undefined}');
   });
