@@ -43,7 +43,7 @@ import {
 // clamps this to the plan limit; local development has no such limit.
 export const maxDuration = 300;
 
-const CHUNK_DELETE_BATCH_SIZE = 400;
+const BATCH_SIZE = 100;
 // Firestore rejects a commit that carries too many embedded values (observed:
 // 61k values accepted, 77k rejected, regardless of vector dimensions). Keep a
 // safe margin and cap the document count as well.
@@ -135,9 +135,9 @@ async function deleteDocumentSnapshots(
   if (documents.length === 0) return;
 
   const db = getAdminDb();
-  for (let start = 0; start < documents.length; start += CHUNK_DELETE_BATCH_SIZE) {
+  for (let start = 0; start < documents.length; start += BATCH_SIZE) {
     const batch = db.batch();
-    for (const document of documents.slice(start, start + CHUNK_DELETE_BATCH_SIZE)) {
+    for (const document of documents.slice(start, start + BATCH_SIZE)) {
       batch.delete(document.ref);
     }
     await batch.commit();
@@ -151,6 +151,7 @@ async function deleteSourceChunks(
   const snapshot = await projectRef
     .collection("chunks")
     .where("sourceId", "==", sourceId)
+    .select()
     .get();
 
   await deleteDocumentSnapshots(snapshot.docs);
@@ -165,6 +166,7 @@ async function deletePartChunks(
     .collection("chunks")
     .where("sourceId", "==", sourceId)
     .where("partIndex", "==", partIndex)
+    .select()
     .get();
 
   await deleteDocumentSnapshots(snapshot.docs);
@@ -270,7 +272,10 @@ async function deleteSourcePartRecords(
   sourceId: string,
   storageTargets: Map<string, StorageTarget>,
 ): Promise<void> {
-  const sourceParts = await sourceRef.collection("parts").get();
+  const sourceParts = await sourceRef
+    .collection("parts")
+    .select("storageBucket", ...STORAGE_PATH_FIELDS)
+    .get();
   for (const document of sourceParts.docs) {
     collectStorageTargets(document.data(), storageTargets);
   }
@@ -280,6 +285,7 @@ async function deleteSourcePartRecords(
   const projectParts = await projectRef
     .collection("parts")
     .where("sourceId", "==", sourceId)
+    .select("storageBucket", ...STORAGE_PATH_FIELDS)
     .get();
   for (const document of projectParts.docs) {
     collectStorageTargets(document.data(), storageTargets);
@@ -1370,10 +1376,10 @@ export async function DELETE(request: NextRequest, context: RouteContext) {
       collectStorageTargets(snapshot.data() ?? {}, storageTargets);
     }
 
-    // A split textbook can own hundreds of embedded chunk rows. Delete them in
-    // sequential 400-document batches before removing the source document so
-    // Firestore never receives a 500-write commit in one go. Empty snapshots
-    // skip commits entirely so failed uploads with zero chunks can be removed.
+    // A split textbook can own hundreds of embedded chunk rows. Chunk queries
+    // select no fields, then delete in small sequential batches so neither
+    // embedding payloads nor oversized WriteBatch commits reach Firestore.
+    // Empty snapshots skip commits so failed zero-chunk uploads remain deletable.
     await deleteSourceChunks(projectRef, sourceId);
     await deleteSourcePartRecords(projectRef, sourceRef, sourceId, storageTargets);
     await deleteStorageTargets(storageTargets);

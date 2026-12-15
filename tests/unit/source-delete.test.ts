@@ -68,6 +68,8 @@ type FirestoreState = {
   sourceParts: Array<Record<string, unknown>>;
   projectParts: Array<Record<string, unknown>>;
   batchCommitCount: number;
+  batchSizes: number[];
+  selectMasks: Array<{ path: string; fields: string[] }>;
   deletedPaths: string[];
   sourceDeleted: boolean;
 };
@@ -79,6 +81,7 @@ const SOURCE_PATH = `${PROJECT_PATH}/sources/${SOURCE_ID}`;
 function makeDocs(
   basePath: string,
   rows: Array<Record<string, unknown>>,
+  selectedFields?: string[],
 ): Array<{
   id: string;
   data: () => Record<string, unknown>;
@@ -86,7 +89,13 @@ function makeDocs(
 }> {
   return rows.map((row, index) => {
     const id = typeof row.id === "string" ? row.id : `doc-${index + 1}`;
-    const data: Record<string, unknown> = { ...row };
+    const data: Record<string, unknown> = selectedFields
+      ? Object.fromEntries(
+          selectedFields
+            .filter((field) => field in row)
+            .map((field) => [field, row[field]]),
+        )
+      : { ...row };
     delete data.id;
     return {
       id,
@@ -105,6 +114,7 @@ function createAdminDb(state: FirestoreState) {
       },
       async commit() {
         state.batchCommitCount += 1;
+        state.batchSizes.push(pending.length);
         state.deletedPaths.push(...pending);
         pending.length = 0;
       },
@@ -129,32 +139,35 @@ function createAdminDb(state: FirestoreState) {
       if (name !== "parts") {
         throw new Error(`Unexpected source subcollection: ${name}`);
       }
-      return {
-        async get() {
-          return {
-            docs: makeDocs(`${SOURCE_PATH}/parts`, state.sourceParts),
-          };
-        },
-      };
+      return queryCollection(`${SOURCE_PATH}/parts`, state.sourceParts);
     },
   };
 
   const queryCollection = (
     basePath: string,
     rows: Array<Record<string, unknown>>,
-  ) => ({
-    where(field: string, operator: string, value: unknown) {
-      if (operator !== "==") {
-        throw new Error(`Unexpected operator: ${operator}`);
-      }
-      const matched = rows.filter((row) => row[field] === value);
-      return {
-        async get() {
-          return { docs: makeDocs(basePath, matched) };
-        },
-      };
-    },
-  });
+  ) => {
+    let matched = rows;
+    let selectedFields: string[] | undefined;
+    const query = {
+      where(field: string, operator: string, value: unknown) {
+        if (operator !== "==") {
+          throw new Error(`Unexpected operator: ${operator}`);
+        }
+        matched = matched.filter((row) => row[field] === value);
+        return query;
+      },
+      select(...fieldPaths: string[]) {
+        selectedFields = fieldPaths;
+        state.selectMasks.push({ path: basePath, fields: fieldPaths });
+        return query;
+      },
+      async get() {
+        return { docs: makeDocs(basePath, matched, selectedFields) };
+      },
+    };
+    return query;
+  };
 
   const projectRef = {
     id: "project-1",
@@ -236,6 +249,8 @@ function makeState(
     sourceParts: [],
     projectParts: [],
     batchCommitCount: 0,
+    batchSizes: [],
+    selectMasks: [],
     deletedPaths: [],
     sourceDeleted: false,
     ...overrides,
@@ -270,6 +285,32 @@ describe("DELETE /api/projects/[projectId]/sources", () => {
     expect(state.sourceDeleted).toBe(true);
     expect(state.deletedPaths).toEqual([SOURCE_PATH]);
     expect(hoisted.getAdminStorage).not.toHaveBeenCalled();
+  });
+
+  it("deletes more than 500 chunks through sequential 100-write batches without reading embeddings", async () => {
+    const state = makeState({
+      sourceData: { type: "pdf", status: "ready", chunkCount: 650 },
+      chunks: Array.from({ length: 650 }, (_, index) => ({
+        id: `chunk-${index}`,
+        sourceId: SOURCE_ID,
+        text: "large chunk payload",
+        embedding: Array.from({ length: 768 }, () => index),
+      })),
+    });
+    hoisted.getAdminDb.mockReturnValue(createAdminDb(state));
+
+    const response = await DELETE(makeRequest(), makeContext());
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true });
+    expect(state.batchSizes).toEqual([100, 100, 100, 100, 100, 100, 50]);
+    expect(state.batchSizes.every((size) => size <= 100)).toBe(true);
+    expect(state.selectMasks).toContainEqual({
+      path: `${PROJECT_PATH}/chunks`,
+      fields: [],
+    });
+    expect(state.deletedPaths).toHaveLength(651);
+    expect(state.sourceDeleted).toBe(true);
   });
 
   it("cleans partial part records and ignores storage object-not-found errors", async () => {
