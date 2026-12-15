@@ -1,7 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { Monitor, Moon, Sun } from "lucide-react";
 import { ApiClientError, apiFetch } from "@/lib/api/client";
+import { useTheme } from "@/lib/theme/theme-provider";
+import type { ThemePreference } from "@/lib/theme/theme";
 import { LoadingState } from "@/components/ui/loading-state";
 import { useRequireAuth } from "@/components/ui/use-auth";
 
@@ -31,6 +34,32 @@ interface SettingsResponse {
   };
 }
 
+const APPEARANCE_OPTIONS: Array<{
+  value: ThemePreference;
+  label: string;
+  description: string;
+  Icon: typeof Sun;
+}> = [
+  {
+    value: "light",
+    label: "Light",
+    description: "Always use light mode.",
+    Icon: Sun,
+  },
+  {
+    value: "dark",
+    label: "Dark",
+    description: "Always use dark mode.",
+    Icon: Moon,
+  },
+  {
+    value: "system",
+    label: "System",
+    description: "Match your device theme.",
+    Icon: Monitor,
+  },
+];
+
 function RemainingMeter({ label, remaining }: { label: string; remaining: number }) {
   const unlimited = remaining < 0;
   return (
@@ -46,6 +75,12 @@ function RemainingMeter({ label, remaining }: { label: string; remaining: number
 
 export default function SettingsPage() {
   const { user, loading, signOut } = useRequireAuth();
+  const {
+    preference,
+    resolvedTheme,
+    syncError,
+    setPreference,
+  } = useTheme();
   const [settings, setSettings] = useState<SettingsResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [geminiKey, setGeminiKey] = useState("");
@@ -149,6 +184,68 @@ export default function SettingsPage() {
   return (
     <main className="mx-auto max-w-3xl px-6 py-12">
       <h1 className="text-3xl font-semibold tracking-tight text-slate-900">Settings</h1>
+
+      <section className="mt-8" aria-labelledby="appearance-heading">
+        <h2 id="appearance-heading" className="text-lg font-semibold text-slate-900">
+          Appearance
+        </h2>
+        <p className="mt-1 text-sm text-slate-600">
+          Choose how Present_PPT looks on this device.
+        </p>
+        <fieldset className="mt-3 grid gap-3 sm:grid-cols-3">
+          <legend className="sr-only">Choose an appearance theme</legend>
+          {APPEARANCE_OPTIONS.map(({ value, label, description, Icon }) => {
+            const selected = preference === value;
+            return (
+              <label
+                key={value}
+                className={`relative flex cursor-pointer gap-3 rounded-lg border p-4 transition-colors focus-within:ring-2 focus-within:ring-blue-500 focus-within:ring-offset-2 ${
+                  selected
+                    ? "border-blue-600 bg-blue-50"
+                    : "border-slate-200 bg-white hover:border-slate-300"
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="appearance"
+                  value={value}
+                  checked={selected}
+                  onChange={() => void setPreference(value)}
+                  className="sr-only"
+                />
+                <Icon
+                  className={`mt-0.5 h-5 w-5 shrink-0 ${
+                    selected ? "text-blue-700" : "text-slate-500"
+                  }`}
+                  aria-hidden="true"
+                />
+                <span className="min-w-0">
+                  <span className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
+                    {label}
+                    {value === "system" && (
+                      <span className="text-xs font-normal text-slate-500">(Default)</span>
+                    )}
+                  </span>
+                  <span className="mt-1 block text-xs text-slate-600">
+                    {description}
+                  </span>
+                  {value === "system" && (
+                    <span className="mt-2 inline-flex items-center gap-1.5 text-xs text-slate-500" aria-live="polite">
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+                      Currently {resolvedTheme === "dark" ? "Dark" : "Light"}
+                    </span>
+                  )}
+                </span>
+              </label>
+            );
+          })}
+        </fieldset>
+        {syncError && (
+          <p className="mt-2 text-sm text-red-700" role="status">
+            {syncError} Your choice is still active on this device.
+          </p>
+        )}
+      </section>
 
       {error && (
         <div className="mt-6 rounded-md border border-red-200 bg-red-50 p-4 text-sm text-red-800" role="alert">

@@ -348,7 +348,8 @@ export function SlidePreview({ slide, theme }: SlidePreviewProps) {
     <div className="rounded-lg border border-slate-200 bg-slate-100 p-3">
       <div
         data-slide-id={slide.id}
-        className="relative mx-auto w-full overflow-hidden rounded-md border border-slate-200 shadow-sm"
+        data-slide-theme="light"
+        className="slide-theme-isolated relative mx-auto w-full overflow-hidden rounded-md border border-slate-200 shadow-sm"
         style={{
           aspectRatio: "16 / 9",
           backgroundColor: theme.background,

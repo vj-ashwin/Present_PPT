@@ -156,12 +156,15 @@ export function MermaidRenderer({
 
   const slideVariant = variant === "slide";
   const rootClassName = slideVariant
-    ? `flex h-full w-full min-h-0 flex-col ${className}`
+    ? `slide-theme-isolated flex h-full w-full min-h-0 flex-col ${className}`
     : `rounded-lg border border-slate-200 bg-white p-3 ${className}`;
   const outputHeight = slideVariant ? "h-full" : "h-[230px]";
 
   return (
-    <div className={rootClassName}>
+    <div
+      className={rootClassName}
+      data-slide-theme={slideVariant ? "light" : undefined}
+    >
       {caption ? (
         <p
           className={`mb-2 text-center font-medium text-slate-700 ${

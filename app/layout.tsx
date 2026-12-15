@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { AuthButton } from "@/components/ui/auth-button";
 import { SettingsLink } from "@/components/ui/settings-link";
+import { ThemeProvider } from "@/lib/theme/theme-provider";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -9,45 +10,50 @@ export const metadata: Metadata = {
   description: "Exam-oriented lecture decks, drafted by AI and authored by you.",
 };
 
+const INITIAL_THEME_SCRIPT = `(()=>{let preference="system";try{const saved=localStorage.getItem("present_ppt_theme");if(saved==="light"||saved==="dark"||saved==="system")preference=saved}catch{}const dark=preference==="dark"||(preference==="system"&&window.matchMedia("(prefers-color-scheme: dark)").matches);const resolved=dark?"dark":"light";const root=document.documentElement;root.classList.toggle("dark",dark);root.setAttribute("data-theme",resolved);root.style.colorScheme=resolved;const meta=document.querySelector('meta[name="theme-color"]');if(meta)meta.setAttribute("content",dark?"#0b1120":"#f8fafc")})();`;
+
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" suppressHydrationWarning>
+      <head>
+        <meta name="theme-color" content="#f8fafc" />
+        <script dangerouslySetInnerHTML={{ __html: INITIAL_THEME_SCRIPT }} />
+      </head>
       {/* Browser extensions (e.g. Grammarly, crxlauncher) inject attributes
           onto <html>/<body> before hydration; suppress only those elements'
           attribute warnings. */}
-      <body
-        className="bg-white text-slate-900 antialiased"
-        suppressHydrationWarning
-      >
-        <header className="sticky top-0 z-20 border-b border-slate-200 bg-white">
-          <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-2 px-3 sm:gap-3 sm:px-6">
-            <div className="flex min-w-0 items-center gap-2 sm:gap-6">
-              <Link
-                href="/"
-                className="shrink-0 text-sm font-semibold tracking-tight text-slate-900 sm:text-lg"
-              >
-                PRESENT_PPT
-              </Link>
-              <Link
-                href="/dashboard"
-                className="shrink-0 text-xs font-medium text-slate-600 transition-colors hover:text-slate-900 sm:text-sm"
-              >
-                Dashboard
-              </Link>
-              <Link
-                href="/projects"
-                className="shrink-0 text-xs font-medium text-slate-600 transition-colors hover:text-slate-900 sm:text-sm"
-              >
-                Projects
-              </Link>
+      <body className="theme-page antialiased" suppressHydrationWarning>
+        <ThemeProvider>
+          <header className="sticky top-0 z-20 border-b border-slate-200 bg-white">
+            <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-2 px-3 sm:gap-3 sm:px-6">
+              <div className="flex min-w-0 items-center gap-2 sm:gap-6">
+                <Link
+                  href="/"
+                  className="shrink-0 text-sm font-semibold tracking-tight text-slate-900 sm:text-lg"
+                >
+                  PRESENT_PPT
+                </Link>
+                <Link
+                  href="/dashboard"
+                  className="shrink-0 text-xs font-medium text-slate-600 transition-colors hover:text-slate-900 sm:text-sm"
+                >
+                  Dashboard
+                </Link>
+                <Link
+                  href="/projects"
+                  className="shrink-0 text-xs font-medium text-slate-600 transition-colors hover:text-slate-900 sm:text-sm"
+                >
+                  Projects
+                </Link>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <SettingsLink />
+                <AuthButton />
+              </div>
             </div>
-            <div className="flex shrink-0 items-center gap-2">
-              <SettingsLink />
-              <AuthButton />
-            </div>
-          </div>
-        </header>
-        <main>{children}</main>
+          </header>
+          <main>{children}</main>
+        </ThemeProvider>
       </body>
     </html>
   );
