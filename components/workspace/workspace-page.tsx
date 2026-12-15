@@ -18,6 +18,7 @@ import { IntakeTab } from "./intake-tab";
 import { OutlineTab } from "./outline-tab";
 import { SlidesTab } from "./slides-tab";
 import { StudioPane, type ActiveGeneration } from "./studio-pane";
+import { WorkspaceQuotaBanner } from "./quota-banner";
 import type { SlideGenerationProgress } from "@/lib/projects/progress";
 import { usePaneState, PaneResizeHandle, CollapsedPaneStrip } from "./layout";
 import { readDeckSlideCount } from "@/lib/projects/deck-summary";
@@ -587,6 +588,9 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
 
   return (
     <main className="h-[calc(100vh-4rem)] flex flex-col overflow-hidden">
+      <div className="px-3 pt-3 lg:px-4">
+        <WorkspaceQuotaBanner />
+      </div>
       {/* Mobile header: one pane at a time, never three squeezed columns */}
       <div className="border-b border-slate-200 bg-white lg:hidden">
         <div className="flex items-center justify-between gap-3 px-4 py-3">

@@ -1,6 +1,12 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
-import { ApiError, errorResponse, requireUserId } from "@/lib/firebase/api-auth";
+import {
+  ApiError,
+  errorResponse,
+  requireUserId,
+  requireVerifiedToken,
+} from "@/lib/firebase/api-auth";
+import { refundQuota, reserveQuota } from "@/lib/auth/quota";
 import { getAdminDb } from "@/lib/firebase/admin";
 import { stripUndefined } from "@/lib/firebase/strip-undefined";
 import { embedQueryForProviders } from "@/lib/retrieval/embedding";
@@ -157,6 +163,7 @@ export async function PUT(request: NextRequest, context: RouteContext) {
     const action = payload.action;
 
     if (action === "detect-gaps") {
+      const token = await requireVerifiedToken(request);
       const topic =
         typeof payload.topic === "string" ? payload.topic.trim() : "";
 
@@ -223,9 +230,11 @@ export async function PUT(request: NextRequest, context: RouteContext) {
       }
 
       let gapResult: GapDetectionResult;
+      await reserveQuota(uid, token, "aiCall");
       try {
         gapResult = await detectGaps(topic, chunks);
       } catch (error) {
+        await refundQuota(uid, "aiCall");
         console.error("Gap detection failed:", error);
         throw new ApiError(
           error instanceof Error ? error.message : "Gap detection failed.",

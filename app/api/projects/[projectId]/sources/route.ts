@@ -4,7 +4,13 @@ import {
   type DocumentReference,
 } from "firebase-admin/firestore";
 import type { ZodError } from "zod";
-import { ApiError, errorResponse, requireUserId } from "@/lib/firebase/api-auth";
+import {
+  ApiError,
+  errorResponse,
+  requireUserId,
+  requireVerifiedToken,
+} from "@/lib/firebase/api-auth";
+import { refundQuota, reserveQuota } from "@/lib/auth/quota";
 import { getAdminDb } from "@/lib/firebase/admin";
 import { getAdapters } from "@/lib/sources/registry";
 import type { NormalizedChunk, SourceInput } from "@/lib/sources/types";
@@ -265,6 +271,7 @@ async function writeSourceChunks(
 async function handleJsonSourceAction(
   request: NextRequest,
   projectRef: DocumentReference,
+  token: import("firebase-admin/auth").DecodedIdToken,
 ): Promise<NextResponse> {
   let body: unknown;
   try {
@@ -288,6 +295,7 @@ async function handleJsonSourceAction(
     }
 
     const data = parsed.data;
+    await reserveQuota(token.uid, token, "source");
     const sourceRef = projectRef.collection("sources").doc();
 
     await sourceRef.set({
@@ -330,7 +338,7 @@ async function handleJsonSourceAction(
       );
     }
 
-    return finalizeFileSource(projectRef, parsed.data);
+    return finalizeFileSource(projectRef, parsed.data, token);
   }
 
   throw new ApiError("Unknown source action. Use init or finalize.", 400);
@@ -339,6 +347,7 @@ async function handleJsonSourceAction(
 async function finalizeFileSource(
   projectRef: DocumentReference,
   action: FileIngestionFinalize,
+  token: import("firebase-admin/auth").DecodedIdToken,
 ): Promise<NextResponse> {
   const sourceRef = projectRef.collection("sources").doc(action.parentSourceId);
   const snapshot = await sourceRef.get();
@@ -365,6 +374,7 @@ async function finalizeFileSource(
   const partsCompleted = numberOr(data.partsCompleted, 0);
 
   if (action.status === "failed") {
+    await refundQuota(token.uid, "source");
     const fallbackPart = Math.min(partsCompleted + 1, Math.max(totalParts, 1));
     const message =
       action.error?.trim() ||
@@ -771,6 +781,7 @@ async function ingestFilePart(
 async function handleDirectSourceUpload(
   projectRef: DocumentReference,
   formData: FormData,
+  token: import("firebase-admin/auth").DecodedIdToken,
 ): Promise<NextResponse> {
   let sourceRef: DocumentReference | undefined;
 
@@ -918,6 +929,8 @@ async function handleDirectSourceUpload(
     if (type !== "youtube" && type !== "article" && url) {
       throw new ApiError("File sources cannot include a URL.", 400);
     }
+
+    await reserveQuota(token.uid, token, "source");
 
     const name = file
       ? file.name
@@ -1083,6 +1096,12 @@ async function handleDirectSourceUpload(
       return errorResponse(error);
     }
 
+    if (error && typeof error === "object" && "code" in error && error.code === "QUOTA_EXCEEDED") {
+      return errorResponse(error);
+    }
+
+    await refundQuota(token.uid, "source");
+
     const message =
       error instanceof Error
         ? error.message
@@ -1164,7 +1183,8 @@ export async function GET(request: NextRequest, context: RouteContext) {
 
 export async function POST(request: NextRequest, context: RouteContext) {
   try {
-    const uid = await requireUserId(request);
+    const token = await requireVerifiedToken(request);
+    const uid = token.uid;
     const { projectId } = await context.params;
     const db = getAdminDb();
     const projectRef = db
@@ -1180,7 +1200,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
     const contentType = request.headers.get("content-type") ?? "";
     if (contentType.toLowerCase().includes("application/json")) {
-      return await handleJsonSourceAction(request, projectRef);
+      return await handleJsonSourceAction(request, projectRef, token);
     }
 
     const contentLength = Number(request.headers.get("content-length") ?? "");
@@ -1201,7 +1221,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       return await ingestFilePart(projectRef, formData, parentSourceId.trim());
     }
 
-    return await handleDirectSourceUpload(projectRef, formData);
+    return await handleDirectSourceUpload(projectRef, formData, token);
   } catch (error) {
     return errorResponse(error);
   }

@@ -1,6 +1,12 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
-import { ApiError, errorResponse, requireUserId } from "@/lib/firebase/api-auth";
+import {
+  ApiError,
+  errorResponse,
+  requireUserId,
+  requireVerifiedToken,
+} from "@/lib/firebase/api-auth";
+import { refundQuota, reserveQuota } from "@/lib/auth/quota";
 import { getAdminDb } from "@/lib/firebase/admin";
 import { stripUndefined } from "@/lib/firebase/strip-undefined";
 import {
@@ -406,7 +412,8 @@ export async function GET(request: NextRequest, context: RouteContext) {
 
 export async function POST(request: NextRequest, context: RouteContext) {
   try {
-    const uid = await requireUserId(request);
+    const token = await requireVerifiedToken(request);
+    const uid = token.uid;
     const { projectId } = await context.params;
 
     const projectRef = await getProjectRef(uid, projectId);
@@ -435,6 +442,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
     const totalBatches = Math.ceil(totalSlides / SLIDE_BATCH_SIZE);
     const startedAt = new Date().toISOString();
     let progressStarted = false;
+    await reserveQuota(uid, token, "ppt");
 
     try {
       await markSlideProgress(projectRef, {
@@ -526,6 +534,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
           );
         }
       }
+      await refundQuota(uid, "ppt");
       throw error;
     }
   } catch (error) {
@@ -770,14 +779,23 @@ export async function PUT(request: NextRequest, context: RouteContext) {
       }
 
       const { intake } = await loadIntakeAndGaps(projectRef);
-      const { slide, provider, model, passagesUsed } = await regenerateSlide({
-        uid,
-        projectId,
-        deck: currentDeck,
-        slideId,
-        instruction,
-        intake: intake ?? undefined,
-      });
+      const token = await requireVerifiedToken(request);
+      await reserveQuota(uid, token, "regen");
+      let regenerated;
+      try {
+        regenerated = await regenerateSlide({
+          uid,
+          projectId,
+          deck: currentDeck,
+          slideId,
+          instruction,
+          intake: intake ?? undefined,
+        });
+      } catch (error) {
+        await refundQuota(uid, "regen");
+        throw error;
+      }
+      const { slide, provider, model, passagesUsed } = regenerated;
 
       const updatedDeck = {
         ...active.raw,

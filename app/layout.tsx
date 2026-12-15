@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { AuthButton } from "@/components/ui/auth-button";
+import { SettingsLink } from "@/components/ui/settings-link";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -40,7 +41,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                 Projects
               </Link>
             </div>
-            <AuthButton />
+            <div className="flex shrink-0 items-center gap-2">
+              <SettingsLink />
+              <AuthButton />
+            </div>
           </div>
         </header>
         <main>{children}</main>

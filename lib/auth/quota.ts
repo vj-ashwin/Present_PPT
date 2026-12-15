@@ -1,0 +1,279 @@
+import "server-only";
+
+import type { DecodedIdToken } from "firebase-admin/auth";
+import { FieldValue } from "firebase-admin/firestore";
+import {
+  DAILY_AI_CALLS_PER_USER,
+  DAILY_OUTLINE_LIMIT,
+  DAILY_PPT_LIMIT,
+  DAILY_SLIDE_REGENERATIONS,
+  DAILY_SOURCE_LIMIT,
+  GLOBAL_DAILY_AI_CALL_CAP,
+  LIMIT_RESET_ZONE,
+  QUOTA_LABELS,
+} from "@/config/limits";
+import { isAdminEmail } from "@/config/admins";
+import { getAdminDb } from "@/lib/firebase/admin";
+
+export type QuotaAction = "ppt" | "outline" | "source" | "regen" | "aiCall";
+
+export interface UsageCounts {
+  pptCount: number;
+  outlineCount: number;
+  sourceCount: number;
+  regenCount: number;
+  aiCalls: number;
+}
+
+export interface QuotaStatus {
+  uid: string;
+  date: string;
+  role: "Admin" | "Free Tier";
+  isAdmin: boolean;
+  hasOwnKey: false;
+  usage: UsageCounts;
+  remaining: UsageCounts;
+  resetZone: typeof LIMIT_RESET_ZONE;
+}
+
+export class QuotaExceededError extends Error {
+  readonly code = "QUOTA_EXCEEDED";
+
+  constructor(
+    readonly action: QuotaAction,
+    readonly messageText: string,
+    readonly resetAt: string,
+  ) {
+    super(messageText);
+    this.name = "QuotaExceededError";
+  }
+}
+
+
+export function istDateKey(now = new Date(), timeZone = LIMIT_RESET_ZONE): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(now);
+  const value = (type: string) =>
+    parts.find((part) => part.type === type)?.value ?? "";
+  return `${value("year")}-${value("month")}-${value("day")}`;
+}
+
+export function nextIstMidnight(now = new Date(), timeZone = LIMIT_RESET_ZONE): Date {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(now);
+
+  const value = (type: string) =>
+    Number(parts.find((part) => part.type === type)?.value ?? 0);
+
+  const year = value("year");
+  const month = value("month") - 1;
+  const day = value("day");
+
+  // IST is UTC+05:30. Find the next IST calendar day, then express 00:00 IST
+  // directly as UTC. This avoids DST and elapsed-time rounding.
+  const nextDayIst = new Date(Date.UTC(year, month, day + 1, 0, 0, 0));
+  return new Date(nextDayIst.getTime() - 330 * 60_000);
+}
+
+export function verifiedAdminFromToken(token: DecodedIdToken): boolean {
+  return (
+    token.email_verified === true &&
+    isAdminEmail(token.email)
+  );
+}
+
+function limitForAction(action: QuotaAction): number {
+  if (action === "ppt") return DAILY_PPT_LIMIT;
+  if (action === "outline") return DAILY_OUTLINE_LIMIT;
+  if (action === "source") return DAILY_SOURCE_LIMIT;
+  if (action === "regen") return DAILY_SLIDE_REGENERATIONS;
+  return DAILY_AI_CALLS_PER_USER;
+}
+
+function countField(action: QuotaAction): keyof UsageCounts {
+  if (action === "ppt") return "pptCount";
+  if (action === "outline") return "outlineCount";
+  if (action === "source") return "sourceCount";
+  if (action === "regen") return "regenCount";
+  return "aiCalls";
+}
+
+function countForUsage(usage: UsageCounts, action: QuotaAction): number {
+  return usage[countField(action)];
+}
+
+function usageFromData(data: FirebaseFirestore.DocumentData | undefined): UsageCounts {
+  return {
+    pptCount: Number(data?.pptCount ?? 0) || 0,
+    outlineCount: Number(data?.outlineCount ?? 0) || 0,
+    sourceCount: Number(data?.sourceCount ?? 0) || 0,
+    regenCount: Number(data?.regenCount ?? 0) || 0,
+    aiCalls: Number(data?.aiCalls ?? 0) || 0,
+  };
+}
+
+export async function getQuotaStatus(
+  uid: string,
+  token: DecodedIdToken,
+  now = new Date(),
+): Promise<QuotaStatus> {
+  const date = istDateKey(now);
+  const snapshot = await getAdminDb()
+    .collection("users")
+    .doc(uid)
+    .collection("usage")
+    .doc(date)
+    .get();
+  const usage = usageFromData(snapshot.data());
+  const isAdmin = verifiedAdminFromToken(token);
+
+  const remaining = {
+    pptCount: isAdmin ? -1 : Math.max(0, DAILY_PPT_LIMIT - usage.pptCount),
+    outlineCount: isAdmin
+      ? -1
+      : Math.max(0, DAILY_OUTLINE_LIMIT - usage.outlineCount),
+    sourceCount: isAdmin
+      ? -1
+      : Math.max(0, DAILY_SOURCE_LIMIT - usage.sourceCount),
+    regenCount: isAdmin
+      ? -1
+      : Math.max(0, DAILY_SLIDE_REGENERATIONS - usage.regenCount),
+    aiCalls: isAdmin
+      ? -1
+      : Math.max(0, DAILY_AI_CALLS_PER_USER - usage.aiCalls),
+  };
+
+  return {
+    uid,
+    date,
+    role: isAdmin ? "Admin" : "Free Tier",
+    isAdmin,
+    hasOwnKey: false,
+    usage,
+    remaining,
+    resetZone: LIMIT_RESET_ZONE,
+  };
+}
+
+/**
+ * Atomically reserves one quota unit and increments both canonical and legacy
+ * usage mirrors. Admins record usage but bypass every limit.
+ */
+export async function reserveQuota(
+  uid: string,
+  token: DecodedIdToken,
+  action: QuotaAction,
+  now = new Date(),
+): Promise<{ usage: UsageCounts; status: "reserved" | "bypassed" }> {
+  const isAdmin = verifiedAdminFromToken(token);
+  const date = istDateKey(now);
+  const db = getAdminDb();
+  const nestedRef = db.collection("users").doc(uid).collection("usage").doc(date);
+  const field = countField(action);
+  const legacyRef = db.collection("usage").doc(`${uid}_${date}`);
+  const globalRef = db.collection("usage_global").doc(date);
+  const resetAt = nextIstMidnight(now).toISOString();
+
+  const usage = await db.runTransaction(async (transaction) => {
+    const [nestedSnapshot, legacySnapshot, globalSnapshot] = await Promise.all([
+      transaction.get(nestedRef),
+      transaction.get(legacyRef),
+      action === "aiCall" ? transaction.get(globalRef) : Promise.resolve(undefined),
+    ]);
+
+    const current = usageFromData(nestedSnapshot.data());
+
+    if (!isAdmin) {
+      const limit = limitForAction(action);
+      const count = countForUsage(current, action);
+      if (count >= limit) {
+        throw new QuotaExceededError(
+          action,
+          `Daily ${QUOTA_LABELS[action]} limit reached. Resets at midnight IST. Add your own API key for no daily limit.`,
+          resetAt,
+        );
+      }
+
+      if (action === "aiCall" && GLOBAL_DAILY_AI_CALL_CAP > 0) {
+        const globalCalls = Number(globalSnapshot?.data()?.aiCalls ?? 0) || 0;
+        if (globalCalls >= GLOBAL_DAILY_AI_CALL_CAP) {
+          throw new QuotaExceededError(
+            action,
+            "Daily capacity reached. Try again after midnight IST or add your own API key.",
+            resetAt,
+          );
+        }
+      }
+    }
+
+    const updates: Record<string, unknown> = {
+      [field]: FieldValue.increment(1),
+      updatedAt: FieldValue.serverTimestamp(),
+    };
+
+    transaction.set(nestedRef, { ...updates, date, uid }, { merge: true });
+    transaction.set(
+      legacyRef,
+      { ...updates, date, uid, [field]: FieldValue.increment(1) },
+      { merge: true },
+    );
+
+    if (action === "aiCall") {
+      transaction.set(
+        globalRef,
+        { aiCalls: FieldValue.increment(1), date, updatedAt: FieldValue.serverTimestamp() },
+        { merge: true },
+      );
+    }
+
+    if (legacySnapshot && !legacySnapshot.exists) {
+      // A field write above is enough; the serverTimestamp/uid merge is atomic too.
+    }
+
+    return {
+      ...current,
+      [field]: current[field] + 1,
+    };
+  });
+
+  return { usage, status: isAdmin ? "bypassed" : "reserved" };
+}
+
+export async function refundQuota(
+  uid: string,
+  action: QuotaAction,
+  now = new Date(),
+): Promise<void> {
+  const date = istDateKey(now);
+  const field = countField(action);
+  const db = getAdminDb();
+  const nestedRef = db.collection("users").doc(uid).collection("usage").doc(date);
+  const legacyRef = db.collection("usage").doc(`${uid}_${date}`);
+  const globalRef = db.collection("usage_global").doc(date);
+
+  await db.runTransaction(async (transaction) => {
+    transaction.set(nestedRef, {
+      [field]: FieldValue.increment(-1),
+      updatedAt: FieldValue.serverTimestamp(),
+    }, { merge: true });
+    transaction.set(legacyRef, {
+      [field]: FieldValue.increment(-1),
+      updatedAt: FieldValue.serverTimestamp(),
+    }, { merge: true });
+
+    if (action === "aiCall") {
+      transaction.set(globalRef, {
+        aiCalls: FieldValue.increment(-1),
+        updatedAt: FieldValue.serverTimestamp(),
+      }, { merge: true });
+    }
+  });
+}

@@ -19,6 +19,24 @@ service cloud.firestore {
       allow read, write: if isOwner(uid);
     }
 
+    // Daily usage is read-only for clients. Atomic server-side Admin SDK
+    // transactions create and increment usage documents.
+    match /users/{uid}/usage/{date} {
+      allow read: if isOwner(uid);
+      allow write: if false;
+    }
+
+    // Private API-key storage and legacy/global quota mirrors are server-only.
+    match /users/{uid}/private/{document=**} {
+      allow read, write: if false;
+    }
+    match /usage/{document=**} {
+      allow read, write: if false;
+    }
+    match /usage_global/{document=**} {
+      allow read, write: if false;
+    }
+
     // Deny every path that is not explicitly allowed above, including all
     // nested subcollections.
     match /{document=**} {

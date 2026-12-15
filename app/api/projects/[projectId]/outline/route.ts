@@ -1,6 +1,12 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
-import { ApiError, errorResponse, requireUserId } from "@/lib/firebase/api-auth";
+import {
+  ApiError,
+  errorResponse,
+  requireUserId,
+  requireVerifiedToken,
+} from "@/lib/firebase/api-auth";
+import { refundQuota, reserveQuota } from "@/lib/auth/quota";
 import { getAdminDb } from "@/lib/firebase/admin";
 import { stripUndefined } from "@/lib/firebase/strip-undefined";
 import { generateOutline } from "@/lib/generation/outline";
@@ -230,7 +236,8 @@ export async function GET(request: NextRequest, context: RouteContext) {
 
 export async function POST(request: NextRequest, context: RouteContext) {
   try {
-    const uid = await requireUserId(request);
+    const token = await requireVerifiedToken(request);
+    const uid = token.uid;
     const { projectId } = await context.params;
 
     const projectRef = await getProjectRef(uid, projectId);
@@ -252,14 +259,22 @@ export async function POST(request: NextRequest, context: RouteContext) {
       throw new ApiError("No topic specified in intake.", 400);
     }
 
+    await reserveQuota(uid, token, "outline");
+
     // Generate outline
-    const outline = await generateOutline({
-      uid,
-      projectId,
-      intake,
-      gapAnswers,
-      topic,
-    });
+    let outline: Awaited<ReturnType<typeof generateOutline>>;
+    try {
+      outline = await generateOutline({
+        uid,
+        projectId,
+        intake,
+        gapAnswers,
+        topic,
+      });
+    } catch (error) {
+      await refundQuota(uid, "outline");
+      throw error;
+    }
 
     // Firestore auto-IDs guarantee every generation gets a distinct document
     // even if two regenerations land in the same millisecond.

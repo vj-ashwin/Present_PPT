@@ -1,6 +1,12 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
-import { ApiError, errorResponse, requireUserId } from "@/lib/firebase/api-auth";
+import {
+  ApiError,
+  errorResponse,
+  requireUserId,
+  requireVerifiedToken,
+} from "@/lib/firebase/api-auth";
+import { refundQuota, reserveQuota } from "@/lib/auth/quota";
 import { getAdminDb } from "@/lib/firebase/admin";
 import {
   OutlineSchema,
@@ -288,6 +294,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
     const slide = updatedSlides[slideIndex];
 
     if (action === "generate-mermaid") {
+      const token = await requireVerifiedToken(request);
+      await reserveQuota(uid, token, "aiCall");
       const manualCode =
         typeof payload.mermaidCode === "string" ? payload.mermaidCode.trim() : "";
       const manualType =
@@ -311,8 +319,13 @@ export async function POST(request: NextRequest, context: RouteContext) {
         }
         diagram = { type, code: manualCode, caption: `${slide.title} diagram` };
       } else {
-        const generated = await generateMermaidDiagram(slide);
-        diagram = toSchemaDiagram(generated);
+        try {
+          const generated = await generateMermaidDiagram(slide);
+          diagram = toSchemaDiagram(generated);
+        } catch (error) {
+          await refundQuota(uid, "aiCall");
+          throw error;
+        }
       }
 
       const validation = validateMermaidSyntax(diagram.code);
