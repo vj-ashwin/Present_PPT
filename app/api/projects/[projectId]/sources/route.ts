@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import {
   FieldValue,
   type DocumentReference,
+  type Query,
 } from "firebase-admin/firestore";
 import type { ZodError } from "zod";
 import {
@@ -12,6 +13,11 @@ import {
 } from "@/lib/firebase/api-auth";
 import { refundQuota, reserveQuota } from "@/lib/auth/quota";
 import { getAdminDb, getAdminStorage } from "@/lib/firebase/admin";
+import {
+  BulkDeleteError,
+  collectQueryReferences,
+  deleteReferences,
+} from "@/lib/firebase/bulk-delete";
 import { getAdapters } from "@/lib/sources/registry";
 import type { NormalizedChunk, SourceInput } from "@/lib/sources/types";
 import { toSourceSummary } from "@/lib/projects/dto";
@@ -43,7 +49,6 @@ import {
 // clamps this to the plan limit; local development has no such limit.
 export const maxDuration = 300;
 
-const BATCH_SIZE = 100;
 // Firestore rejects a commit that carries too many embedded values (observed:
 // 61k values accepted, 77k rejected, regardless of vector dimensions). Keep a
 // safe margin and cap the document count as well.
@@ -129,32 +134,44 @@ function mergeEmbeddingProviders(
   return current === next ? current : "mixed";
 }
 
-async function deleteDocumentSnapshots(
-  documents: Array<{ ref: DocumentReference }>,
-): Promise<void> {
-  if (documents.length === 0) return;
+/**
+ * Chunk documents carry a 768-number `embedding` array, so a delete also removes
+ * one index entry per element. BulkWriter is used instead of WriteBatch slicing
+ * because Firestore's limit is bytes of transaction work, not write count.
+ */
+async function collectChunkReferences(
+  projectRef: DocumentReference,
+  sourceId: string,
+  partIndex?: number,
+): Promise<DocumentReference[]> {
+  let query: Query = projectRef
+    .collection("chunks")
+    .where("sourceId", "==", sourceId);
 
-  const db = getAdminDb();
-  for (let start = 0; start < documents.length; start += BATCH_SIZE) {
-    const batch = db.batch();
-    for (const document of documents.slice(start, start + BATCH_SIZE)) {
-      batch.delete(document.ref);
-    }
-    await batch.commit();
+  if (partIndex !== undefined) {
+    query = query.where("partIndex", "==", partIndex);
   }
+
+  // select() with no field list projects only __name__, so the 768-number
+  // embeddings are never transferred to the serverless function.
+  return collectQueryReferences(query.select());
 }
 
+/**
+ * Deletes every chunk whose `sourceId` matches, regardless of what the source
+ * document claims. A failed multi-part upload can leave partial rows behind
+ * while `chunkCount` still reads 0.
+ */
 async function deleteSourceChunks(
   projectRef: DocumentReference,
   sourceId: string,
 ): Promise<void> {
-  const snapshot = await projectRef
-    .collection("chunks")
-    .where("sourceId", "==", sourceId)
-    .select()
-    .get();
-
-  await deleteDocumentSnapshots(snapshot.docs);
+  const references = await collectChunkReferences(projectRef, sourceId);
+  await deleteReferences(
+    getAdminDb(),
+    references,
+    `chunks of source ${sourceId}`,
+  );
 }
 
 async function deletePartChunks(
@@ -162,14 +179,16 @@ async function deletePartChunks(
   sourceId: string,
   partIndex: number,
 ): Promise<void> {
-  const snapshot = await projectRef
-    .collection("chunks")
-    .where("sourceId", "==", sourceId)
-    .where("partIndex", "==", partIndex)
-    .select()
-    .get();
-
-  await deleteDocumentSnapshots(snapshot.docs);
+  const references = await collectChunkReferences(
+    projectRef,
+    sourceId,
+    partIndex,
+  );
+  await deleteReferences(
+    getAdminDb(),
+    references,
+    `chunks of source ${sourceId} part ${partIndex}`,
+  );
 }
 
 type StorageTarget = {
@@ -279,7 +298,6 @@ async function deleteSourcePartRecords(
   for (const document of sourceParts.docs) {
     collectStorageTargets(document.data(), storageTargets);
   }
-  await deleteDocumentSnapshots(sourceParts.docs);
 
   // Older/partial uploads may store part records in a project-level collection.
   const projectParts = await projectRef
@@ -290,7 +308,12 @@ async function deleteSourcePartRecords(
   for (const document of projectParts.docs) {
     collectStorageTargets(document.data(), storageTargets);
   }
-  await deleteDocumentSnapshots(projectParts.docs);
+
+  await deleteReferences(
+    getAdminDb(),
+    [...sourceParts.docs, ...projectParts.docs].map((document) => document.ref),
+    `part records of source ${sourceId}`,
+  );
 }
 
 async function writeSourceChunks(
@@ -1354,10 +1377,13 @@ export async function POST(request: NextRequest, context: RouteContext) {
 }
 
 export async function DELETE(request: NextRequest, context: RouteContext) {
+  let sourceId: string | null = null;
+  let stage = "request";
+
   try {
     const uid = await requireUserId(request);
     const { projectId } = await context.params;
-    const sourceId = request.nextUrl.searchParams.get("sourceId");
+    sourceId = request.nextUrl.searchParams.get("sourceId");
 
     if (!sourceId) {
       throw new ApiError("sourceId is required.", 400);
@@ -1376,17 +1402,53 @@ export async function DELETE(request: NextRequest, context: RouteContext) {
       collectStorageTargets(snapshot.data() ?? {}, storageTargets);
     }
 
-    // A split textbook can own hundreds of embedded chunk rows. Chunk queries
-    // select no fields, then delete in small sequential batches so neither
-    // embedding payloads nor oversized WriteBatch commits reach Firestore.
-    // Empty snapshots skip commits so failed zero-chunk uploads remain deletable.
+    // Order matters: every step is idempotent and the source document is
+    // removed last, so a partial failure leaves the row in place and the user
+    // can retry by clicking Remove again.
+    stage = "chunks";
     await deleteSourceChunks(projectRef, sourceId);
-    await deleteSourcePartRecords(projectRef, sourceRef, sourceId, storageTargets);
+
+    stage = "parts";
+    await deleteSourcePartRecords(
+      projectRef,
+      sourceRef,
+      sourceId,
+      storageTargets,
+    );
+
+    stage = "storage";
     await deleteStorageTargets(storageTargets);
+
+    stage = "source";
     await sourceRef.delete();
 
     return NextResponse.json({ ok: true });
   } catch (error) {
+    if (error instanceof BulkDeleteError) {
+      console.error("[sources] delete incomplete", {
+        sourceId,
+        stage,
+        label: error.label,
+        failures: error.failures.length,
+        sample: error.failures.slice(0, 3),
+      });
+
+      return NextResponse.json(
+        {
+          code: "SOURCE_DELETE_INCOMPLETE",
+          error:
+            "The source could not be removed completely. Some items were already deleted. Click Remove again to finish.",
+          retryable: true,
+        },
+        { status: 500 },
+      );
+    }
+
+    if (error instanceof ApiError) {
+      return errorResponse(error);
+    }
+
+    console.error("[sources] delete failed", { sourceId, stage, error });
     return errorResponse(error);
   }
 }

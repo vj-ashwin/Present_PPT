@@ -1,10 +1,12 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const hoisted = vi.hoisted(() => ({
   getAdminDb: vi.fn(),
   getAdminStorage: vi.fn(),
   requireUserId: vi.fn(),
 }));
+
+vi.mock("server-only", () => ({}));
 
 vi.mock("@/lib/firebase/api-auth", () => {
   class ApiError extends Error {
@@ -58,20 +60,30 @@ vi.mock("firebase-admin/firestore", () => ({
   FieldValue: {
     serverTimestamp: () => "server-timestamp",
   },
+  FieldPath: {
+    documentId: () => "__name__",
+  },
 }));
 
 import { DELETE } from "@/app/api/projects/[projectId]/sources/route";
+
+/** Mirrors MAX_BATCH_SIZE in @google-cloud/firestore bulk-writer.js. */
+const BULK_WRITER_MAX_COMMIT = 20;
+const EMBEDDING_DIMENSIONS = 768;
 
 type FirestoreState = {
   sourceData: Record<string, unknown> | null;
   chunks: Array<Record<string, unknown>>;
   sourceParts: Array<Record<string, unknown>>;
   projectParts: Array<Record<string, unknown>>;
-  batchCommitCount: number;
-  batchSizes: number[];
+  bulkCommitSizes: number[];
+  bulkWriterCount: number;
   selectMasks: Array<{ path: string; fields: string[] }>;
   deletedPaths: string[];
   sourceDeleted: boolean;
+  chunkPages: number;
+  attempts: Record<string, number>;
+  failures: Map<string, { code: number; remaining: number }>;
 };
 
 const PROJECT_PATH = "users/user-1/projects/project-1";
@@ -105,18 +117,134 @@ function makeDocs(
   });
 }
 
+/** Gives every row a stable id before paging so startAfter keeps matching. */
+function normalizeRows(
+  rows: Array<Record<string, unknown>>,
+): Array<Record<string, unknown>> {
+  return rows.map((row, index) => ({
+    ...row,
+    id: typeof row.id === "string" ? row.id : `doc-${index + 1}`,
+  }));
+}
+
 function createAdminDb(state: FirestoreState) {
-  const batch = () => {
-    const pending: string[] = [];
-    return {
-      delete(ref: { path: string }) {
-        pending.push(ref.path);
+  const createQueryCollection = (
+    basePath: string,
+    sourceRows: Array<Record<string, unknown>>,
+  ) => {
+    const rows = normalizeRows(sourceRows);
+    let matched = rows;
+    let selectedFields: string[] | undefined;
+    let limitCount = Number.POSITIVE_INFINITY;
+    let afterId: string | null = null;
+
+    const query = {
+      where(field: string, operator: string, value: unknown) {
+        if (operator !== "==") {
+          throw new Error(`Unexpected operator: ${operator}`);
+        }
+        matched = matched.filter((row) => row[field] === value);
+        return query;
       },
-      async commit() {
-        state.batchCommitCount += 1;
-        state.batchSizes.push(pending.length);
-        state.deletedPaths.push(...pending);
-        pending.length = 0;
+      select(...fieldPaths: string[]) {
+        selectedFields = fieldPaths;
+        state.selectMasks.push({ path: basePath, fields: fieldPaths });
+        return query;
+      },
+      orderBy() {
+        return query;
+      },
+      limit(count: number) {
+        limitCount = count;
+        return query;
+      },
+      startAfter(document: { id: string }) {
+        afterId = document.id;
+        return query;
+      },
+      async get() {
+        if (basePath === `${PROJECT_PATH}/chunks`) {
+          state.chunkPages += 1;
+        }
+        const startIndex = afterId
+          ? matched.findIndex((row) => row.id === afterId) + 1
+          : 0;
+        return {
+          docs: makeDocs(
+            basePath,
+            matched.slice(startIndex, startIndex + limitCount),
+            selectedFields,
+          ),
+        };
+      },
+    };
+
+    return query;
+  };
+
+  const createBulkWriter = () => {
+    state.bulkWriterCount += 1;
+
+    let shouldRetry:
+      | ((error: {
+          code: number;
+          failedAttempts: number;
+          documentRef: { path: string };
+        }) => boolean)
+      | undefined;
+    let pending: string[] = [];
+    const inFlight: Array<Promise<void>> = [];
+
+    const flush = () => {
+      if (pending.length === 0) return;
+      state.bulkCommitSizes.push(pending.length);
+      pending = [];
+    };
+
+    const attempt = (path: string): Promise<void> =>
+      new Promise<void>((resolve, reject) => {
+        const run = (failedAttempts: number) => {
+          state.attempts[path] = (state.attempts[path] ?? 0) + 1;
+          const plan = state.failures.get(path);
+          if (plan && plan.remaining > 0) {
+            plan.remaining -= 1;
+            const error = {
+              code: plan.code,
+              message: `simulated grpc status ${plan.code}`,
+              documentRef: { path },
+              failedAttempts: failedAttempts + 1,
+            };
+            if (shouldRetry?.(error)) {
+              run(failedAttempts + 1);
+              return;
+            }
+            reject(error);
+            return;
+          }
+
+          state.deletedPaths.push(path);
+          resolve();
+        };
+
+        run(0);
+      });
+
+    return {
+      onWriteError(callback: typeof shouldRetry) {
+        shouldRetry = callback;
+      },
+      delete(reference: { path: string }) {
+        const promise = attempt(reference.path);
+        inFlight.push(promise);
+        pending.push(reference.path);
+        if (pending.length >= BULK_WRITER_MAX_COMMIT) {
+          flush();
+        }
+        return promise;
+      },
+      async close() {
+        flush();
+        await Promise.allSettled(inFlight);
       },
     };
   };
@@ -139,34 +267,8 @@ function createAdminDb(state: FirestoreState) {
       if (name !== "parts") {
         throw new Error(`Unexpected source subcollection: ${name}`);
       }
-      return queryCollection(`${SOURCE_PATH}/parts`, state.sourceParts);
+      return createQueryCollection(`${SOURCE_PATH}/parts`, state.sourceParts);
     },
-  };
-
-  const queryCollection = (
-    basePath: string,
-    rows: Array<Record<string, unknown>>,
-  ) => {
-    let matched = rows;
-    let selectedFields: string[] | undefined;
-    const query = {
-      where(field: string, operator: string, value: unknown) {
-        if (operator !== "==") {
-          throw new Error(`Unexpected operator: ${operator}`);
-        }
-        matched = matched.filter((row) => row[field] === value);
-        return query;
-      },
-      select(...fieldPaths: string[]) {
-        selectedFields = fieldPaths;
-        state.selectMasks.push({ path: basePath, fields: fieldPaths });
-        return query;
-      },
-      async get() {
-        return { docs: makeDocs(basePath, matched, selectedFields) };
-      },
-    };
-    return query;
   };
 
   const projectRef = {
@@ -184,10 +286,10 @@ function createAdminDb(state: FirestoreState) {
         };
       }
       if (name === "chunks") {
-        return queryCollection(`${PROJECT_PATH}/chunks`, state.chunks);
+        return createQueryCollection(`${PROJECT_PATH}/chunks`, state.chunks);
       }
       if (name === "parts") {
-        return queryCollection(`${PROJECT_PATH}/parts`, state.projectParts);
+        return createQueryCollection(`${PROJECT_PATH}/parts`, state.projectParts);
       }
       throw new Error(`Unexpected project collection: ${name}`);
     },
@@ -221,7 +323,7 @@ function createAdminDb(state: FirestoreState) {
         },
       };
     },
-    batch,
+    bulkWriter: createBulkWriter,
   };
 }
 
@@ -248,31 +350,55 @@ function makeState(
     chunks: [],
     sourceParts: [],
     projectParts: [],
-    batchCommitCount: 0,
-    batchSizes: [],
+    bulkCommitSizes: [],
+    bulkWriterCount: 0,
     selectMasks: [],
     deletedPaths: [],
     sourceDeleted: false,
+    chunkPages: 0,
+    attempts: {},
+    failures: new Map(),
     ...overrides,
   };
+}
+
+function makeChunks(
+  count: number,
+  overrides: Record<string, unknown> = {},
+): Array<Record<string, unknown>> {
+  return Array.from({ length: count }, (_, index) => ({
+    id: `chunk-${index}`,
+    sourceId: SOURCE_ID,
+    text: `Chunk ${index} text`,
+    embedding: Array.from(
+      { length: EMBEDDING_DIMENSIONS },
+      (_, position) => (position % 7) / 7,
+    ),
+    ...overrides,
+  }));
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
   hoisted.requireUserId.mockResolvedValue("user-1");
+  vi.spyOn(console, "info").mockImplementation(() => {});
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 describe("DELETE /api/projects/[projectId]/sources", () => {
-  it("deletes a failed multi-part source with zero chunks without empty batch commits", async () => {
+  it("deletes a failed multi-part source with zero chunks without creating a bulk writer", async () => {
     const state = makeState({
       sourceData: {
         type: "pdf",
         name: "Large textbook.pdf",
         status: "failed",
-        totalParts: 5,
-        partsCompleted: 2,
+        totalParts: 13,
+        partsCompleted: 7,
         chunkCount: 0,
-        error: "Part 3 could not be processed.",
+        error: "Gemini embeddings failed. No chunks were saved",
       },
     });
     hoisted.getAdminDb.mockReturnValue(createAdminDb(state));
@@ -281,21 +407,42 @@ describe("DELETE /api/projects/[projectId]/sources", () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true });
-    expect(state.batchCommitCount).toBe(0);
+    expect(state.bulkWriterCount).toBe(0);
+    expect(state.bulkCommitSizes).toEqual([]);
     expect(state.sourceDeleted).toBe(true);
     expect(state.deletedPaths).toEqual([SOURCE_PATH]);
     expect(hoisted.getAdminStorage).not.toHaveBeenCalled();
   });
 
-  it("deletes more than 500 chunks through sequential 100-write batches without reading embeddings", async () => {
+  it("removes orphaned chunks even when the failed source reports zero chunks", async () => {
+    const state = makeState({
+      sourceData: {
+        type: "pdf",
+        status: "failed",
+        totalParts: 13,
+        partsCompleted: 7,
+        chunkCount: 0,
+      },
+      chunks: makeChunks(3),
+    });
+    hoisted.getAdminDb.mockReturnValue(createAdminDb(state));
+
+    const response = await DELETE(makeRequest(), makeContext());
+
+    expect(response.status).toBe(200);
+    expect(state.deletedPaths).toEqual([
+      `${PROJECT_PATH}/chunks/chunk-0`,
+      `${PROJECT_PATH}/chunks/chunk-1`,
+      `${PROJECT_PATH}/chunks/chunk-2`,
+      SOURCE_PATH,
+    ]);
+    expect(state.sourceDeleted).toBe(true);
+  });
+
+  it("deletes hundreds of embedded chunks through BulkWriter commits of at most 20 writes", async () => {
     const state = makeState({
       sourceData: { type: "pdf", status: "ready", chunkCount: 650 },
-      chunks: Array.from({ length: 650 }, (_, index) => ({
-        id: `chunk-${index}`,
-        sourceId: SOURCE_ID,
-        text: "large chunk payload",
-        embedding: Array.from({ length: 768 }, () => index),
-      })),
+      chunks: makeChunks(650),
     });
     hoisted.getAdminDb.mockReturnValue(createAdminDb(state));
 
@@ -303,13 +450,26 @@ describe("DELETE /api/projects/[projectId]/sources", () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true });
-    expect(state.batchSizes).toEqual([100, 100, 100, 100, 100, 100, 50]);
-    expect(state.batchSizes.every((size) => size <= 100)).toBe(true);
+
+    // BulkWriter owns the commit size; never the 100-write WriteBatch slices.
+    expect(state.bulkCommitSizes.length).toBe(Math.ceil(650 / 20));
+    expect(state.bulkCommitSizes.every((size) => size <= 20)).toBe(true);
+    expect(state.bulkCommitSizes.reduce((total, size) => total + size, 0)).toBe(
+      650,
+    );
+
+    // The embedding field is never downloaded: an empty field mask is used and
+    // references are paged at 200 documents per query.
     expect(state.selectMasks).toContainEqual({
       path: `${PROJECT_PATH}/chunks`,
       fields: [],
     });
+    expect(state.chunkPages).toBe(4);
+
     expect(state.deletedPaths).toHaveLength(651);
+    expect(state.deletedPaths[state.deletedPaths.length - 1]).toBe(
+      SOURCE_PATH,
+    );
     expect(state.sourceDeleted).toBe(true);
   });
 
@@ -354,7 +514,7 @@ describe("DELETE /api/projects/[projectId]/sources", () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true });
-    expect(state.batchCommitCount).toBe(2);
+    expect(state.bulkCommitSizes).toEqual([2]);
     expect(state.deletedPaths).toEqual(
       expect.arrayContaining([
         `${SOURCE_PATH}/parts/part-2`,
@@ -377,7 +537,77 @@ describe("DELETE /api/projects/[projectId]/sources", () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true });
-    expect(state.batchCommitCount).toBe(0);
+    expect(state.bulkCommitSizes).toEqual([]);
     expect(state.sourceDeleted).toBe(true);
+  });
+
+  it("retries transient write failures and still removes the source", async () => {
+    const state = makeState({
+      sourceData: { type: "pdf", status: "ready", chunkCount: 2 },
+      chunks: makeChunks(2),
+      failures: new Map([
+        [`${PROJECT_PATH}/chunks/chunk-0`, { code: 14, remaining: 2 }],
+      ]),
+    });
+    hoisted.getAdminDb.mockReturnValue(createAdminDb(state));
+
+    const response = await DELETE(makeRequest(), makeContext());
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true });
+    expect(state.attempts[`${PROJECT_PATH}/chunks/chunk-0`]).toBe(3);
+    expect(state.sourceDeleted).toBe(true);
+  });
+
+  it("stops after five transient attempts and keeps the source so Remove can be retried", async () => {
+    const state = makeState({
+      sourceData: { type: "pdf", status: "ready", chunkCount: 2 },
+      chunks: makeChunks(2),
+      failures: new Map([
+        [`${PROJECT_PATH}/chunks/chunk-0`, { code: 14, remaining: 99 }],
+      ]),
+    });
+    hoisted.getAdminDb.mockReturnValue(createAdminDb(state));
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+
+    const response = await DELETE(makeRequest(), makeContext());
+
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({
+      code: "SOURCE_DELETE_INCOMPLETE",
+      error:
+        "The source could not be removed completely. Some items were already deleted. Click Remove again to finish.",
+      retryable: true,
+    });
+    expect(state.attempts[`${PROJECT_PATH}/chunks/chunk-0`]).toBe(5);
+    expect(state.sourceDeleted).toBe(false);
+    expect(consoleError).toHaveBeenCalledWith(
+      "[sources] delete incomplete",
+      expect.objectContaining({ sourceId: SOURCE_ID, stage: "chunks" }),
+    );
+  });
+
+  it("does not retry permanent INVALID_ARGUMENT failures and reports them as JSON", async () => {
+    const state = makeState({
+      sourceData: { type: "pdf", status: "failed", chunkCount: 0 },
+      chunks: makeChunks(4),
+      failures: new Map([
+        [`${PROJECT_PATH}/chunks/chunk-2`, { code: 3, remaining: 99 }],
+      ]),
+    });
+    hoisted.getAdminDb.mockReturnValue(createAdminDb(state));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const response = await DELETE(makeRequest(), makeContext());
+
+    expect(response.status).toBe(500);
+    expect(await response.json()).toMatchObject({
+      code: "SOURCE_DELETE_INCOMPLETE",
+      retryable: true,
+    });
+    expect(state.attempts[`${PROJECT_PATH}/chunks/chunk-2`]).toBe(1);
+    expect(state.sourceDeleted).toBe(false);
   });
 });
