@@ -16,6 +16,7 @@
     "@mozilla/readability": "^0.6.0",
     "firebase": "^13.4.0",
     "firebase-admin": "^14.5.1",
+    "jose": "^5.9.6",
     "jsdom": "^31.0.1",
     "jszip": "^3.10.2",
     "mammoth": "^1.13.1",
@@ -46,6 +47,11 @@
     "vitest": "^5.1.2"
   },
   "description": "Teacher-in-control, exam-oriented lecture deck builder",
+  "overrides": {
+    "jwks-rsa": {
+      "jose": "^5.9.6"
+    }
+  },
   "engines": {
     "node": ">=20.9.0"
   }

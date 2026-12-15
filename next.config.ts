@@ -10,7 +10,15 @@ const nextConfig: NextConfig = {
   },
   // pdf-parse loads a pdf.js worker beside its own module; bundling it into a
   // Turbopack server chunk breaks that relative worker lookup.
-  serverExternalPackages: ["pdf-parse", "pdfjs-dist"],
+  // firebase-admin pulls in CommonJS jwks-rsa, which calls require("jose"). Keep
+  // this chain external so Turbopack does not rename/bundle the ESM entry.
+  serverExternalPackages: [
+    "pdf-parse",
+    "pdfjs-dist",
+    "firebase-admin",
+    "jose",
+    "jwks-rsa",
+  ],
 };
 
 export default nextConfig;
