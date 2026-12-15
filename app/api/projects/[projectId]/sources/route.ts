@@ -11,7 +11,7 @@ import {
   requireVerifiedToken,
 } from "@/lib/firebase/api-auth";
 import { refundQuota, reserveQuota } from "@/lib/auth/quota";
-import { getAdminDb } from "@/lib/firebase/admin";
+import { getAdminDb, getAdminStorage } from "@/lib/firebase/admin";
 import { getAdapters } from "@/lib/sources/registry";
 import type { NormalizedChunk, SourceInput } from "@/lib/sources/types";
 import { toSourceSummary } from "@/lib/projects/dto";
@@ -129,23 +129,31 @@ function mergeEmbeddingProviders(
   return current === next ? current : "mixed";
 }
 
+async function deleteDocumentSnapshots(
+  documents: Array<{ ref: DocumentReference }>,
+): Promise<void> {
+  if (documents.length === 0) return;
+
+  const db = getAdminDb();
+  for (let start = 0; start < documents.length; start += CHUNK_DELETE_BATCH_SIZE) {
+    const batch = db.batch();
+    for (const document of documents.slice(start, start + CHUNK_DELETE_BATCH_SIZE)) {
+      batch.delete(document.ref);
+    }
+    await batch.commit();
+  }
+}
+
 async function deleteSourceChunks(
   projectRef: DocumentReference,
   sourceId: string,
 ): Promise<void> {
-  const db = getAdminDb();
   const snapshot = await projectRef
     .collection("chunks")
     .where("sourceId", "==", sourceId)
     .get();
 
-  for (let start = 0; start < snapshot.docs.length; start += CHUNK_DELETE_BATCH_SIZE) {
-    const batch = db.batch();
-    for (const document of snapshot.docs.slice(start, start + CHUNK_DELETE_BATCH_SIZE)) {
-      batch.delete(document.ref);
-    }
-    await batch.commit();
-  }
+  await deleteDocumentSnapshots(snapshot.docs);
 }
 
 async function deletePartChunks(
@@ -153,20 +161,130 @@ async function deletePartChunks(
   sourceId: string,
   partIndex: number,
 ): Promise<void> {
-  const db = getAdminDb();
   const snapshot = await projectRef
     .collection("chunks")
     .where("sourceId", "==", sourceId)
     .where("partIndex", "==", partIndex)
     .get();
 
-  for (let start = 0; start < snapshot.docs.length; start += CHUNK_DELETE_BATCH_SIZE) {
-    const batch = db.batch();
-    for (const document of snapshot.docs.slice(start, start + CHUNK_DELETE_BATCH_SIZE)) {
-      batch.delete(document.ref);
+  await deleteDocumentSnapshots(snapshot.docs);
+}
+
+type StorageTarget = {
+  path: string;
+  bucket?: string;
+};
+
+const STORAGE_PATH_FIELDS = [
+  "storagePath",
+  "storageObjectPath",
+  "objectPath",
+  "filePath",
+  "gcsPath",
+  "blobPath",
+] as const;
+
+function collectStorageTargets(
+  data: Record<string, unknown>,
+  targets: Map<string, StorageTarget>,
+): void {
+  const bucket =
+    typeof data.storageBucket === "string" && data.storageBucket.trim()
+      ? data.storageBucket.trim()
+      : undefined;
+
+  for (const field of STORAGE_PATH_FIELDS) {
+    const value = data[field];
+    if (typeof value !== "string") continue;
+
+    const trimmed = value.trim();
+    if (!trimmed) continue;
+
+    if (trimmed.startsWith("gs://")) {
+      const withoutScheme = trimmed.slice(5);
+      const slash = withoutScheme.indexOf("/");
+      if (slash > 0 && slash < withoutScheme.length - 1) {
+        const parsedBucket = withoutScheme.slice(0, slash);
+        const parsedPath = withoutScheme.slice(slash + 1);
+        targets.set(`${parsedBucket}/${parsedPath}`, {
+          bucket: parsedBucket,
+          path: parsedPath,
+        });
+      }
+      continue;
     }
-    await batch.commit();
+
+    targets.set(`${bucket ?? ""}/${trimmed}`, {
+      path: trimmed,
+      ...(bucket ? { bucket } : {}),
+    });
   }
+}
+
+function isStorageNotFoundError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+
+  const candidate = error as {
+    code?: unknown;
+    status?: unknown;
+    statusCode?: unknown;
+    message?: unknown;
+  };
+
+  return (
+    candidate.code === 404 ||
+    candidate.code === "404" ||
+    candidate.code === "storage/object-not-found" ||
+    candidate.status === 404 ||
+    candidate.status === "404" ||
+    candidate.statusCode === 404 ||
+    candidate.statusCode === "404" ||
+    (typeof candidate.message === "string" &&
+      /storage\/object-not-found|object-not-found|\b404\b/i.test(
+        candidate.message,
+      ))
+  );
+}
+
+async function deleteStorageTargets(
+  targets: Map<string, StorageTarget>,
+): Promise<void> {
+  for (const target of targets.values()) {
+    try {
+      const storage = getAdminStorage();
+      const bucket = target.bucket
+        ? storage.bucket(target.bucket)
+        : storage.bucket();
+      await bucket.file(target.path).delete({ ignoreNotFound: true });
+    } catch (error) {
+      if (isStorageNotFoundError(error)) continue;
+      // Storage cleanup must never block removing the source metadata.
+      console.error("Could not delete source storage object:", error);
+    }
+  }
+}
+
+async function deleteSourcePartRecords(
+  projectRef: DocumentReference,
+  sourceRef: DocumentReference,
+  sourceId: string,
+  storageTargets: Map<string, StorageTarget>,
+): Promise<void> {
+  const sourceParts = await sourceRef.collection("parts").get();
+  for (const document of sourceParts.docs) {
+    collectStorageTargets(document.data(), storageTargets);
+  }
+  await deleteDocumentSnapshots(sourceParts.docs);
+
+  // Older/partial uploads may store part records in a project-level collection.
+  const projectParts = await projectRef
+    .collection("parts")
+    .where("sourceId", "==", sourceId)
+    .get();
+  for (const document of projectParts.docs) {
+    collectStorageTargets(document.data(), storageTargets);
+  }
+  await deleteDocumentSnapshots(projectParts.docs);
 }
 
 async function writeSourceChunks(
@@ -1247,18 +1365,21 @@ export async function DELETE(request: NextRequest, context: RouteContext) {
       .doc(projectId);
     const sourceRef = projectRef.collection("sources").doc(sourceId);
     const snapshot = await sourceRef.get();
-
-    if (!snapshot.exists) {
-      throw new ApiError("Source not found.", 404);
+    const storageTargets = new Map<string, StorageTarget>();
+    if (snapshot.exists) {
+      collectStorageTargets(snapshot.data() ?? {}, storageTargets);
     }
 
     // A split textbook can own hundreds of embedded chunk rows. Delete them in
     // sequential 400-document batches before removing the source document so
-    // Firestore never receives a 500-write commit in one go.
+    // Firestore never receives a 500-write commit in one go. Empty snapshots
+    // skip commits entirely so failed uploads with zero chunks can be removed.
     await deleteSourceChunks(projectRef, sourceId);
+    await deleteSourcePartRecords(projectRef, sourceRef, sourceId, storageTargets);
+    await deleteStorageTargets(storageTargets);
     await sourceRef.delete();
 
-    return NextResponse.json({ deleted: true, sourceId });
+    return NextResponse.json({ ok: true });
   } catch (error) {
     return errorResponse(error);
   }
