@@ -19,6 +19,17 @@ const nextConfig: NextConfig = {
     "jose",
     "jwks-rsa",
   ],
+  // pdf.js loads its worker with a runtime-computed dynamic import, which NFT
+  // cannot discover from static analysis. Include the worker builds in the
+  // sources route's serverless trace so Vercel ships them in the bundle.
+  // Use `*` for the dynamic project segment: tracing globs treat
+  // `[projectId]` as a character class instead of a literal route segment.
+  outputFileTracingIncludes: {
+    "/api/projects/*/sources": [
+      "./node_modules/pdfjs-dist/legacy/build/**/*",
+      "./node_modules/pdfjs-dist/build/**/*",
+    ],
+  },
 };
 
 export default nextConfig;
