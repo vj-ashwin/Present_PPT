@@ -267,20 +267,59 @@ export async function refundQuota(
   const globalRef = db.collection("usage_global").doc(date);
 
   await db.runTransaction(async (transaction) => {
-    transaction.set(nestedRef, {
-      [field]: FieldValue.increment(-1),
-      updatedAt: FieldValue.serverTimestamp(),
-    }, { merge: true });
-    transaction.set(legacyRef, {
-      [field]: FieldValue.increment(-1),
-      updatedAt: FieldValue.serverTimestamp(),
-    }, { merge: true });
+    const [nestedSnapshot, legacySnapshot, globalSnapshot] = await Promise.all([
+      transaction.get(nestedRef),
+      transaction.get(legacyRef),
+      action === "aiCall" ? transaction.get(globalRef) : Promise.resolve(undefined),
+    ]);
+
+    // Clamp per mirror so double refunds or bypassed reservations can never
+    // drive a counter negative.
+    const nestedCount = readCounter(nestedSnapshot?.data(), field);
+    if (nestedCount > 0) {
+      transaction.set(
+        nestedRef,
+        {
+          [field]: nestedCount - 1,
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true },
+      );
+    }
+
+    const legacyCount = readCounter(legacySnapshot?.data(), field);
+    if (legacyCount > 0) {
+      transaction.set(
+        legacyRef,
+        {
+          [field]: legacyCount - 1,
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true },
+      );
+    }
 
     if (action === "aiCall") {
-      transaction.set(globalRef, {
-        aiCalls: FieldValue.increment(-1),
-        updatedAt: FieldValue.serverTimestamp(),
-      }, { merge: true });
+      const globalCount = readCounter(globalSnapshot?.data(), "aiCalls");
+      if (globalCount > 0) {
+        transaction.set(
+          globalRef,
+          {
+            aiCalls: globalCount - 1,
+            updatedAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true },
+        );
+      }
     }
   });
+}
+
+function readCounter(
+  data: FirebaseFirestore.DocumentData | undefined,
+  field: string,
+): number {
+  const raw = Number(data?.[field] ?? 0);
+  if (!Number.isFinite(raw) || raw <= 0) return 0;
+  return Math.floor(raw);
 }

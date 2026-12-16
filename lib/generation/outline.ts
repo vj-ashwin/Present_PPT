@@ -73,6 +73,8 @@ interface OutlineGenerationInput {
   intake: TeacherIntake;
   gapAnswers: GapAnswer[];
   topic: string;
+  deadlineAt?: number;
+  requestId?: string;
 }
 
 function buildOutlinePrompt(input: OutlineGenerationInput, chunks: { text: string; sourceId: string; location: Record<string, unknown>; headingPath: string[] }[]): string {
@@ -163,7 +165,11 @@ export async function generateOutline(input: OutlineGenerationInput): Promise<Ou
     prompt,
     temperature: 0.2,
     maxOutputTokens: 8192,
-  }, uid);
+  }, {
+    uid,
+    deadlineAt: input.deadlineAt,
+    requestId: input.requestId,
+  });
 
   console.info(`Outline generation used ${result.provider} (${result.model}).`);
 

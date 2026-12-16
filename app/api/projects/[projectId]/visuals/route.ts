@@ -22,6 +22,8 @@ import {
   toSchemaDiagram,
 } from "@/lib/visuals/mermaid";
 import { searchImages, buildImageSearchQuery } from "@/lib/visuals/wikimedia";
+import { createGenerationDeadline } from "@/lib/generation/deadline";
+import { getRequestId } from "@/lib/api/request-id";
 import {
   enabledStockProviders,
   getStockAvailability,
@@ -212,8 +214,13 @@ export async function GET(request: NextRequest, context: RouteContext) {
 }
 
 export async function POST(request: NextRequest, context: RouteContext) {
+  let aiCallUid: string | null = null;
+  let shouldRefundAiCall = false;
+  let requestId: string | undefined;
+
   try {
-    const uid = await requireUserId(request);
+    const token = await requireVerifiedToken(request);
+    const uid = token.uid;
     const { projectId } = await context.params;
 
     const projectRef = await getProjectRef(uid, projectId);
@@ -294,8 +301,6 @@ export async function POST(request: NextRequest, context: RouteContext) {
     const slide = updatedSlides[slideIndex];
 
     if (action === "generate-mermaid") {
-      const token = await requireVerifiedToken(request);
-      await reserveQuota(uid, token, "aiCall");
       const manualCode =
         typeof payload.mermaidCode === "string" ? payload.mermaidCode.trim() : "";
       const manualType =
@@ -304,6 +309,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       let diagram: MermaidDiagram;
 
       if (manualCode) {
+        // Manual diagrams do not call an AI provider and must not spend credit.
         const type = (manualType ||
           pickDiagramType(
             slide.layoutType,
@@ -319,21 +325,25 @@ export async function POST(request: NextRequest, context: RouteContext) {
         }
         diagram = { type, code: manualCode, caption: `${slide.title} diagram` };
       } else {
-        try {
-          const generated = await generateMermaidDiagram(slide);
-          diagram = toSchemaDiagram(generated);
-        } catch (error) {
-          await refundQuota(uid, "aiCall");
-          throw error;
-        }
-      }
+        requestId = getRequestId(request);
+        const deadlineAt = createGenerationDeadline(maxDuration, "visuals");
+        const reservation = await reserveQuota(uid, token, "aiCall");
+        aiCallUid = uid;
+        shouldRefundAiCall = reservation?.status !== "bypassed";
 
-      const validation = validateMermaidSyntax(diagram.code);
-      if (!validation.valid) {
-        throw new ApiError(
-          `Generated diagram has invalid syntax: ${validation.error}`,
-          400,
-        );
+        const generated = await generateMermaidDiagram(slide, undefined, {
+          uid,
+          deadlineAt,
+          requestId,
+        });
+        diagram = toSchemaDiagram(generated);
+        const validation = validateMermaidSyntax(diagram.code);
+        if (!validation.valid) {
+          throw new ApiError(
+            `Generated diagram has invalid syntax: ${validation.error}`,
+            400,
+          );
+        }
       }
 
       updatedSlides[slideIndex] = {
@@ -389,6 +399,21 @@ export async function POST(request: NextRequest, context: RouteContext) {
       { headers: { "Cache-Control": "no-store" } },
     );
   } catch (error) {
+    if (shouldRefundAiCall && aiCallUid) {
+      try {
+        await refundQuota(aiCallUid, "aiCall");
+      } catch (refundError) {
+        console.error(
+          JSON.stringify({
+            event: "quota_refund_failed",
+            action: "aiCall",
+            requestId: requestId ?? null,
+            errorName:
+              refundError instanceof Error ? refundError.name : typeof refundError,
+          }),
+        );
+      }
+    }
     return errorResponse(error);
   }
 }

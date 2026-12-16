@@ -3,6 +3,9 @@ import { getFirebaseAuth } from "@/lib/firebase/client";
 const MAX_ERROR_MESSAGE_LENGTH = 500;
 
 export class ApiClientError extends Error {
+  readonly code?: string;
+  readonly retryAfterSeconds?: number;
+
   constructor(
     message: string,
     readonly status: number,
@@ -10,7 +13,25 @@ export class ApiClientError extends Error {
   ) {
     super(message);
     this.name = "ApiClientError";
+
+    if (body && typeof body === "object") {
+      const record = body as Record<string, unknown>;
+      if (typeof record.code === "string" && record.code.trim()) {
+        this.code = record.code;
+      }
+      if (
+        typeof record.retryAfterSeconds === "number" &&
+        Number.isFinite(record.retryAfterSeconds) &&
+        record.retryAfterSeconds > 0
+      ) {
+        this.retryAfterSeconds = record.retryAfterSeconds;
+      }
+    }
   }
+}
+
+export function isProvidersBusyError(error: unknown): error is ApiClientError {
+  return error instanceof ApiClientError && error.code === "PROVIDERS_BUSY";
 }
 
 function safeMessage(value: unknown): string | null {
@@ -50,8 +71,9 @@ async function readBody(response: Response): Promise<unknown> {
 }
 
 function bodyMessage(body: unknown, status: number): string {
-  if (body && typeof body === "object" && "error" in body) {
-    const message = safeMessage((body as { error?: unknown }).error);
+  if (body && typeof body === "object") {
+    const record = body as { message?: unknown; error?: unknown };
+    const message = safeMessage(record.message) ?? safeMessage(record.error);
     if (message) return message;
   }
 

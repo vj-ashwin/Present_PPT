@@ -4,6 +4,7 @@ import { useState, type ChangeEvent } from "react";
 import { useRouter } from "next/navigation";
 import { Spinner } from "@/components/ui/spinner";
 import { apiFetch, ApiClientError } from "@/lib/api/client";
+import { GenerationErrorAlert, toWorkspaceError, type WorkspaceError } from "./generation-error";
 import { type SlideOutline, type LayoutType, type WikimediaImage } from "@/lib/validation/outline-schema";
 import { buildImageSearchQuery } from "@/lib/visuals/wikimedia";
 import { MermaidRenderer } from "./mermaid-renderer";
@@ -41,9 +42,10 @@ interface SlideItemProps {
 interface VisualState {
   showMermaidModal: boolean;
   mermaidGenerating: boolean;
-  mermaidError: string | null;
+  mermaidError: WorkspaceError | null;
+  mermaidErrorRetry: "generate" | null;
   showImagePicker: boolean;
-  imageError: string | null;
+  imageError: WorkspaceError | null;
   mermaidCode: string;
   mermaidType: string;
 }
@@ -81,6 +83,7 @@ export function SlideItem({
     showMermaidModal: false,
     mermaidGenerating: false,
     mermaidError: null,
+    mermaidErrorRetry: null,
     showImagePicker: false,
     imageError: null,
     mermaidCode: slide.mermaidDiagram?.code ?? "",
@@ -92,7 +95,12 @@ export function SlideItem({
   const canHaveDiagram = diagramLayouts.includes(slide.layoutType);
 
   const handleGenerateMermaid = async () => {
-    setVisualState((prev) => ({ ...prev, mermaidGenerating: true, mermaidError: null }));
+    setVisualState((prev) => ({
+      ...prev,
+      mermaidGenerating: true,
+      mermaidError: null,
+      mermaidErrorRetry: null,
+    }));
 
     try {
       const response = await apiFetch(`/api/projects/${projectId}/visuals`, {
@@ -118,7 +126,8 @@ export function SlideItem({
       }
       setVisualState((prev) => ({
         ...prev,
-        mermaidError: err instanceof Error ? err.message : "Failed to generate diagram",
+        mermaidError: toWorkspaceError(err, "Failed to generate diagram"),
+        mermaidErrorRetry: "generate",
       }));
     } finally {
       setVisualState((prev) => ({ ...prev, mermaidGenerating: false }));
@@ -126,7 +135,11 @@ export function SlideItem({
   };
 
   const handleRemoveMermaid = async () => {
-    setVisualState((prev) => ({ ...prev, mermaidError: null }));
+    setVisualState((prev) => ({
+      ...prev,
+      mermaidError: null,
+      mermaidErrorRetry: null,
+    }));
     try {
       await apiFetch(`/api/projects/${projectId}/visuals`, {
         method: "POST",
@@ -141,7 +154,8 @@ export function SlideItem({
       }
       setVisualState((prev) => ({
         ...prev,
-        mermaidError: err instanceof Error ? err.message : "Failed to remove diagram",
+        mermaidError: toWorkspaceError(err, "Failed to remove diagram"),
+        mermaidErrorRetry: null,
       }));
     }
   };
@@ -164,7 +178,7 @@ export function SlideItem({
         }
         setVisualState((prev) => ({
           ...prev,
-          imageError: err instanceof Error ? err.message : "Failed to remove image",
+          imageError: toWorkspaceError(err, "Failed to remove image"),
         }));
         return false;
       }
@@ -189,7 +203,7 @@ export function SlideItem({
       }
       setVisualState((prev) => ({
         ...prev,
-        imageError: err instanceof Error ? err.message : "Failed to attach image",
+        imageError: toWorkspaceError(err, "Failed to attach image"),
       }));
       return false;
     }
@@ -200,13 +214,19 @@ export function SlideItem({
       ...prev,
       showMermaidModal: true,
       mermaidError: null,
+      mermaidErrorRetry: null,
       mermaidCode: slide.mermaidDiagram?.code ?? prev.mermaidCode,
       mermaidType: slide.mermaidDiagram?.type ?? prev.mermaidType,
     }));
   };
 
   const closeMermaidModal = () => {
-    setVisualState((prev) => ({ ...prev, showMermaidModal: false, mermaidError: null }));
+    setVisualState((prev) => ({
+      ...prev,
+      showMermaidModal: false,
+      mermaidError: null,
+      mermaidErrorRetry: null,
+    }));
   };
 
   const openImagePicker = () => {
@@ -261,7 +281,7 @@ export function SlideItem({
         )}
 
         {visualState.imageError && (
-          <p className="text-xs text-red-600">{visualState.imageError}</p>
+          <GenerationErrorAlert error={visualState.imageError} compact />
         )}
       </div>
     );
@@ -323,7 +343,16 @@ export function SlideItem({
             )}
 
             {visualState.mermaidError && (
-              <p className="text-xs text-red-600">{visualState.mermaidError}</p>
+              <GenerationErrorAlert
+                error={visualState.mermaidError}
+                onRetry={
+                  visualState.mermaidErrorRetry === "generate"
+                    ? () => void handleGenerateMermaid()
+                    : undefined
+                }
+                retryDisabled={visualState.mermaidGenerating}
+                compact
+              />
             )}
           </div>
         )}
@@ -360,7 +389,7 @@ export function SlideItem({
             </button>
           )}
           {visualState.imageError && (
-            <p className="text-xs text-red-600">{visualState.imageError}</p>
+            <GenerationErrorAlert error={visualState.imageError} compact />
           )}
         </div>
       </div>
@@ -609,7 +638,10 @@ export function SlideItem({
                 type={visualState.mermaidType}
               />
               {visualState.mermaidError && (
-                <p className="text-sm text-red-600">{visualState.mermaidError}</p>
+                <GenerationErrorAlert
+                  error={visualState.mermaidError}
+                  compact
+                />
               )}
             </div>
             <div className="flex justify-end gap-2 px-4 py-3 border-t border-slate-200">
@@ -641,7 +673,8 @@ export function SlideItem({
                     }
                     setVisualState((prev) => ({
                       ...prev,
-                      mermaidError: err instanceof Error ? err.message : "Failed to save diagram",
+                      mermaidError: toWorkspaceError(err, "Failed to save diagram"),
+                      mermaidErrorRetry: null,
                     }));
                   }
                 }}

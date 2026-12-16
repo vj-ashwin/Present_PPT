@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Spinner } from "@/components/ui/spinner";
 import { apiFetch, ApiClientError } from "@/lib/api/client";
+import { GenerationErrorAlert, messageError, toWorkspaceError, type WorkspaceError } from "./generation-error";
 import type { Slide, Citation, DeckWithMeta } from "@/lib/validation/slide-schema";
 import { SlideDeckSchema } from "@/lib/validation/slide-schema";
 import type { SlideGenerationProgress } from "@/lib/projects/progress";
@@ -122,7 +123,7 @@ export function SlidesTab({
   const customTheme = projectCustomTheme;
   const [instruction, setInstruction] = useState("");
   const [regenerating, setRegenerating] = useState(false);
-  const [regenError, setRegenError] = useState<string | null>(null);
+  const [regenError, setRegenError] = useState<WorkspaceError | null>(null);
   const [regenNotice, setRegenNotice] = useState<string | null>(null);
 
   const [saving, setSaving] = useState(false);
@@ -338,7 +339,9 @@ export function SlidesTab({
     try {
       const saved = await saveCurrentDeck();
       if (!saved) {
-        setRegenError("Your edits could not be saved. Fix the save error before regenerating.");
+        setRegenError(
+          messageError("Your edits could not be saved. Fix the save error before regenerating."),
+        );
         return;
       }
 
@@ -405,7 +408,7 @@ export function SlidesTab({
         return;
       }
       setRegenError(
-        error instanceof Error ? error.message : "Failed to regenerate slide.",
+        toWorkspaceError(error, "Failed to regenerate slide."),
       );
     } finally {
       setRegenerating(false);
@@ -788,12 +791,13 @@ export function SlidesTab({
                   </div>
 
                   {regenError && (
-                    <p
-                      role="alert"
-                      className="mt-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800"
-                    >
-                      {regenError}
-                    </p>
+                    <GenerationErrorAlert
+                      error={regenError}
+                      onRetry={() => void handleRegenerate()}
+                      retryDisabled={regenerating || !instruction.trim()}
+                      compact
+                      className="mt-2"
+                    />
                   )}
                   {regenNotice && (
                     <p

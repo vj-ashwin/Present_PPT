@@ -6,6 +6,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { apiFetch, ApiClientError } from "@/lib/api/client";
 import { OutlineSchema, type Outline, type SlideOutline, type LayoutType } from "@/lib/validation/outline-schema";
 import { LAYOUT_TYPES, LAYOUT_LABELS } from "./layouts";
+import { GenerationErrorAlert, toWorkspaceError, type WorkspaceError } from "./generation-error";
 
 interface OutlineWithMeta extends Outline {
   id: string;
@@ -82,7 +83,8 @@ export const OutlineTab = ({ projectId, projectSubject, outline, onApprove, onOu
   const [saving, setSaving] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [approving, setApproving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<WorkspaceError | null>(null);
+  const [errorRetry, setErrorRetry] = useState<"generate" | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
 
   // Dirty tracking compares the editable outline fields against the last
@@ -135,6 +137,7 @@ export const OutlineTab = ({ projectId, projectSubject, outline, onApprove, onOu
   const handleGenerate = async () => {
     if (generating) return;
     setError(null);
+    setErrorRetry(null);
     setGenerating(true);
 
     try {
@@ -169,7 +172,8 @@ export const OutlineTab = ({ projectId, projectSubject, outline, onApprove, onOu
         router.replace("/signin");
         return;
       }
-      setError(err instanceof Error ? err.message : "Failed to generate outline.");
+      setError(toWorkspaceError(err, "Failed to generate outline."));
+      setErrorRetry("generate");
     } finally {
       setGenerating(false);
     }
@@ -177,6 +181,8 @@ export const OutlineTab = ({ projectId, projectSubject, outline, onApprove, onOu
 
   const handleApprove = async () => {
     if (approving || !outline) return;
+    setError(null);
+    setErrorRetry(null);
     setApproving(true);
 
     try {
@@ -208,7 +214,8 @@ export const OutlineTab = ({ projectId, projectSubject, outline, onApprove, onOu
         router.replace("/signin");
         return;
       }
-      setError(err instanceof Error ? err.message : "Failed to approve outline.");
+      setError(toWorkspaceError(err, "Failed to approve outline."));
+      setErrorRetry(null);
     } finally {
       setApproving(false);
     }
@@ -349,6 +356,14 @@ export const OutlineTab = ({ projectId, projectSubject, outline, onApprove, onOu
         <p className="mt-2 text-sm text-slate-600 max-w-md">
           Generate an outline from your sources and intake, or load a previous version from History.
         </p>
+        {error ? (
+          <GenerationErrorAlert
+            error={error}
+            onRetry={errorRetry === "generate" ? () => void handleGenerate() : undefined}
+            retryDisabled={generating}
+            className="mt-4 w-full max-w-md text-left"
+          />
+        ) : null}
         <div className="mt-6 flex gap-3">
           <button
             onClick={handleGenerate}
@@ -365,12 +380,12 @@ export const OutlineTab = ({ projectId, projectSubject, outline, onApprove, onOu
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {error ? (
-        <div
-          role="alert"
-          className="m-4 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
-        >
-          {error}
-        </div>
+        <GenerationErrorAlert
+          error={error}
+          onRetry={errorRetry === "generate" ? () => void handleGenerate() : undefined}
+          retryDisabled={generating}
+          className="m-4"
+        />
       ) : null}
 
       <div className="flex shrink-0 flex-col gap-2 border-b border-slate-200 px-4 py-2.5 sm:flex-row sm:items-start sm:justify-between sm:gap-4">

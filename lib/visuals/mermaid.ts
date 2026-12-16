@@ -226,23 +226,47 @@ export function stripMermaidFences(text: string): string {
 /**
  * Generates a Mermaid diagram for a slide using the LLM, with one repair retry.
  */
+export interface MermaidGenerationOptions {
+  uid?: string;
+  deadlineAt?: number;
+  requestId?: string;
+}
+
+function toProviderCallOptions(
+  options?: MermaidGenerationOptions,
+): MermaidGenerationOptions | undefined {
+  if (!options?.uid && !options?.deadlineAt && !options?.requestId) {
+    return undefined;
+  }
+  return {
+    ...(options.uid ? { uid: options.uid } : {}),
+    ...(options.deadlineAt ? { deadlineAt: options.deadlineAt } : {}),
+    ...(options.requestId ? { requestId: options.requestId } : {}),
+  };
+}
+
 export async function generateMermaidDiagram(
   slide: SlideOutline,
   context?: string,
+  options?: MermaidGenerationOptions,
 ): Promise<MermaidDiagram> {
   const diagramType = pickDiagramType(slide.layoutType, slide.title, slide.keyPoints);
   const prompt = buildMermaidPrompt(diagramType, slide, context);
+  const providerOptions = toProviderCallOptions(options);
 
   // Dynamic import to avoid server-only issues in tests
   const { generateWithFallback } = await import("@/lib/generation/provider");
 
-  const result = await generateWithFallback({
+  const request = {
     systemInstruction:
       "You are a Mermaid diagram expert. Generate clean, valid Mermaid code only. No explanations, no markdown fences.",
     prompt,
     temperature: 0.1,
     maxOutputTokens: 2048,
-  });
+  };
+  const result = providerOptions
+    ? await generateWithFallback(request, providerOptions)
+    : await generateWithFallback(request);
 
   let code = stripMermaidFences(result.text);
   let validation = validateMermaidSyntax(code);
@@ -258,13 +282,16 @@ ${code}
 
 Fix the syntax error and return ONLY the corrected Mermaid code.`;
 
-    const repairResult = await generateWithFallback({
+    const repairRequest = {
       systemInstruction:
         "You are a Mermaid diagram expert. Fix the syntax error and return only valid Mermaid code.",
       prompt: repairPrompt,
       temperature: 0.1,
       maxOutputTokens: 2048,
-    });
+    };
+    const repairResult = providerOptions
+      ? await generateWithFallback(repairRequest, providerOptions)
+      : await generateWithFallback(repairRequest);
 
     code = stripMermaidFences(repairResult.text);
     validation = validateMermaidSyntax(code);

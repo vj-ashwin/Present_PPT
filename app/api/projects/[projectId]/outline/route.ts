@@ -10,6 +10,8 @@ import { refundQuota, reserveQuota } from "@/lib/auth/quota";
 import { getAdminDb } from "@/lib/firebase/admin";
 import { stripUndefined } from "@/lib/firebase/strip-undefined";
 import { generateOutline } from "@/lib/generation/outline";
+import { createGenerationDeadline } from "@/lib/generation/deadline";
+import { getRequestId } from "@/lib/api/request-id";
 import {
   OutlineSchema,
   repairOutline,
@@ -259,10 +261,20 @@ export async function POST(request: NextRequest, context: RouteContext) {
       throw new ApiError("No topic specified in intake.", 400);
     }
 
-    await reserveQuota(uid, token, "outline");
+    const reservation = await reserveQuota(uid, token, "outline");
+    const shouldRefund = reservation?.status !== "bypassed";
+    const deadlineAt = createGenerationDeadline(maxDuration, "outline");
+    const requestId = getRequestId(request);
 
-    // Generate outline
+    // Generation, validation, persistence, and history reload all belong to
+    // the reserved outline credit; any failure in this span refunds it.
     let outline: Awaited<ReturnType<typeof generateOutline>>;
+    let versionRef: FirebaseFirestore.DocumentReference;
+    let outlineId: string;
+    let now: string;
+    let outlineDoc: Record<string, unknown>;
+    let history: Awaited<ReturnType<typeof loadOutlineHistory>>;
+
     try {
       outline = await generateOutline({
         uid,
@@ -270,31 +282,47 @@ export async function POST(request: NextRequest, context: RouteContext) {
         intake,
         gapAnswers,
         topic,
+        deadlineAt,
+        requestId,
       });
+
+      // Firestore auto-IDs guarantee every generation gets a distinct document
+      // even if two regenerations land in the same millisecond.
+      versionRef = projectRef.collection("outlines").doc();
+      outlineId = versionRef.id;
+      now = new Date().toISOString();
+      outlineDoc = {
+        ...outline,
+        id: outlineId,
+        approved: false,
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      };
+
+      const batch = getAdminDb().batch();
+      batch.set(versionRef, outlineDoc);
+      batch.set(projectRef.collection("outlines").doc(ACTIVE_OUTLINE_ID), outlineDoc);
+      await batch.commit();
+
+      history = await loadOutlineHistory(projectRef);
     } catch (error) {
-      await refundQuota(uid, "outline");
+      if (shouldRefund) {
+        try {
+          await refundQuota(uid, "outline");
+        } catch (refundError) {
+          console.error(
+            JSON.stringify({
+              event: "quota_refund_failed",
+              action: "outline",
+              requestId,
+              errorName:
+                refundError instanceof Error ? refundError.name : typeof refundError,
+            }),
+          );
+        }
+      }
       throw error;
     }
-
-    // Firestore auto-IDs guarantee every generation gets a distinct document
-    // even if two regenerations land in the same millisecond.
-    const versionRef = projectRef.collection("outlines").doc();
-    const outlineId = versionRef.id;
-    const now = new Date().toISOString();
-    const outlineDoc = {
-      ...outline,
-      id: outlineId,
-      approved: false,
-      createdAt: FieldValue.serverTimestamp(),
-      updatedAt: FieldValue.serverTimestamp(),
-    };
-
-    const batch = getAdminDb().batch();
-    batch.set(versionRef, outlineDoc);
-    batch.set(projectRef.collection("outlines").doc(ACTIVE_OUTLINE_ID), outlineDoc);
-    await batch.commit();
-
-    const history = await loadOutlineHistory(projectRef);
 
     return NextResponse.json(
       {
@@ -311,7 +339,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
 export async function PUT(request: NextRequest, context: RouteContext) {
   try {
-    const uid = await requireUserId(request);
+    const token = await requireVerifiedToken(request);
+    const uid = token.uid;
     const { projectId } = await context.params;
 
     const projectRef = await getProjectRef(uid, projectId);
@@ -480,31 +509,62 @@ export async function PUT(request: NextRequest, context: RouteContext) {
         throw new ApiError("No topic specified in intake.", 400);
       }
 
-      const outline = await generateOutline({
-        uid,
-        projectId,
-        intake,
-        gapAnswers,
-        topic,
-      });
+      const reservation = await reserveQuota(uid, token, "outline");
+      const shouldRefund = reservation?.status !== "bypassed";
+      const deadlineAt = createGenerationDeadline(maxDuration, "outline");
+      const requestId = getRequestId(request);
 
-      const versionRef = projectRef.collection("outlines").doc();
-      const outlineId = versionRef.id;
-      const now = new Date().toISOString();
-      const outlineDoc = {
-        ...outline,
-        id: outlineId,
-        approved: false,
-        createdAt: FieldValue.serverTimestamp(),
-        updatedAt: FieldValue.serverTimestamp(),
-      };
+      let outlineDoc: Record<string, unknown>;
+      let outlineId: string;
+      let now: string;
+      let history: Awaited<ReturnType<typeof loadOutlineHistory>>;
 
-      const batch = db.batch();
-      batch.set(versionRef, outlineDoc);
-      batch.set(projectRef.collection("outlines").doc(ACTIVE_OUTLINE_ID), outlineDoc);
-      await batch.commit();
+      try {
+        const outline = await generateOutline({
+          uid,
+          projectId,
+          intake,
+          gapAnswers,
+          topic,
+          deadlineAt,
+          requestId,
+        });
 
-      const history = await loadOutlineHistory(projectRef);
+        const versionRef = projectRef.collection("outlines").doc();
+        outlineId = versionRef.id;
+        now = new Date().toISOString();
+        outlineDoc = {
+          ...outline,
+          id: outlineId,
+          approved: false,
+          createdAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        };
+
+        const batch = db.batch();
+        batch.set(versionRef, outlineDoc);
+        batch.set(projectRef.collection("outlines").doc(ACTIVE_OUTLINE_ID), outlineDoc);
+        await batch.commit();
+
+        history = await loadOutlineHistory(projectRef);
+      } catch (error) {
+        if (shouldRefund) {
+          try {
+            await refundQuota(uid, "outline");
+          } catch (refundError) {
+            console.error(
+              JSON.stringify({
+                event: "quota_refund_failed",
+                action: "outline",
+                requestId,
+                errorName:
+                  refundError instanceof Error ? refundError.name : typeof refundError,
+              }),
+            );
+          }
+        }
+        throw error;
+      }
 
       return NextResponse.json(
         {

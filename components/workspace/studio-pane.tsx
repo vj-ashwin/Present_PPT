@@ -10,6 +10,7 @@ import type { SlideGenerationProgress } from "@/lib/projects/progress";
 import { SlideGenerationProgressView } from "./slide-generation-progress";
 import { rasterizeAllDeckDiagrams } from "@/lib/visuals/mermaid-rasterize";
 import { PaneCollapseButton } from "./layout";
+import { GenerationErrorAlert, type WorkspaceError } from "./generation-error";
 
 export type ActiveGeneration =
   | "generate-outline"
@@ -39,7 +40,8 @@ interface StudioPaneProps {
   now: number;
   loadingVersion: string | null;
   loadingDeckVersion: string | null;
-  error?: string | null;
+  error?: WorkspaceError | null;
+  onRetry?: () => void;
   onDismissError?: () => void;
   onCollapse?: () => void;
   history: Array<{
@@ -69,6 +71,7 @@ export function StudioPane({
   loadingVersion,
   loadingDeckVersion,
   error,
+  onRetry,
   onDismissError,
   onCollapse,
   history,
@@ -136,9 +139,8 @@ export function StudioPane({
     onDismissError?.();
   };
 
-  const alertMessage = error ?? notice;
-  const alertIsError = Boolean(error);
-  const alertIsSuccess = !alertIsError && Boolean(notice?.startsWith("Exported"));
+  const alertMessage = notice;
+  const alertIsSuccess = Boolean(notice?.startsWith("Exported"));
 
   return (
     <div className="flex flex-col h-full bg-white">
@@ -158,15 +160,21 @@ export function StudioPane({
         )}
       </div>
 
-      {alertMessage && (
+      {error ? (
+        <GenerationErrorAlert
+          error={error}
+          onRetry={onRetry}
+          retryDisabled={busy}
+          onDismiss={dismissAlert}
+          className="m-4"
+        />
+      ) : alertMessage ? (
         <div
-          role={alertIsError ? "alert" : "status"}
+          role="status"
           className={`m-4 rounded-md border px-4 py-3 text-sm ${
-            alertIsError
-              ? "border-red-200 bg-red-50 text-red-800"
-              : alertIsSuccess
-                ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                : "border-blue-200 bg-blue-50 text-blue-800"
+            alertIsSuccess
+              ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+              : "border-blue-200 bg-blue-50 text-blue-800"
           }`}
         >
           {alertMessage}
@@ -178,7 +186,7 @@ export function StudioPane({
             Dismiss
           </button>
         </div>
-      )}
+      ) : null}
 
       <div className="flex-1 overflow-y-auto p-4 space-y-5">
         {/* Generation Actions */}

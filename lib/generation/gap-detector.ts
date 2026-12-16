@@ -133,10 +133,16 @@ function normalizeQuestion(
   };
 }
 
+export interface GapDetectionOptions {
+  deadlineAt?: number;
+  requestId?: string;
+}
+
 export async function detectGaps(
   topic: string,
   chunks: { text: string; sourceId: string; location: Record<string, unknown> }[],
   uid?: string,
+  options?: GapDetectionOptions,
 ): Promise<GapDetectionResult> {
   if (chunks.length === 0) {
     return { questions: [], summary: "No source material found for this topic." };
@@ -159,7 +165,11 @@ ${context}
 Respond with JSON only.`,
     temperature: 0.2,
     maxOutputTokens: 4096,
-  }, uid);
+  }, {
+    uid,
+    deadlineAt: options?.deadlineAt,
+    requestId: options?.requestId,
+  });
 
   console.info(
     `Gap detection used ${generation.provider} (${generation.model}).`,

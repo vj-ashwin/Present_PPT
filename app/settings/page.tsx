@@ -393,6 +393,7 @@ export default function SettingsPage() {
                     </ol>
                   </div>
                   <p>Keys are stored encrypted on the server and used only for your requests. Remove them anytime. Provider terms may apply to your content.</p>
+                  <p>Content you add or generate may be processed by Google Gemini and NVIDIA NIM, or by your own provider when you use a personal API key.</p>
                 </div>
               </details>
             </div>

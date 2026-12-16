@@ -15,6 +15,9 @@ import {
   searchChunks,
 } from "@/lib/retrieval/vector";
 import { detectGaps } from "@/lib/generation/gap-detector";
+import { isTypedProviderError } from "@/lib/generation/errors";
+import { createGenerationDeadline } from "@/lib/generation/deadline";
+import { getRequestId } from "@/lib/api/request-id";
 import {
   TeacherIntakeSchema,
   type GapDetectionResult,
@@ -134,7 +137,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
 export async function PUT(request: NextRequest, context: RouteContext) {
   try {
-    const uid = await requireUserId(request);
+    const token = await requireVerifiedToken(request);
+    const uid = token.uid;
     const { projectId } = await context.params;
 
     const db = getAdminDb();
@@ -163,7 +167,6 @@ export async function PUT(request: NextRequest, context: RouteContext) {
     const action = payload.action;
 
     if (action === "detect-gaps") {
-      const token = await requireVerifiedToken(request);
       const topic =
         typeof payload.topic === "string" ? payload.topic.trim() : "";
 
@@ -178,6 +181,9 @@ export async function PUT(request: NextRequest, context: RouteContext) {
         throw new ApiError("Topic must be 300 characters or fewer.", 400);
       }
 
+      const requestId = getRequestId(request);
+      const deadlineAt = createGenerationDeadline(maxDuration, "intake");
+
       let queryEmbeddings: Awaited<
         ReturnType<typeof embedQueryForProviders>
       >;
@@ -185,7 +191,13 @@ export async function PUT(request: NextRequest, context: RouteContext) {
         const providers = await getProjectEmbeddingProviders(uid, projectId);
         queryEmbeddings = await embedQueryForProviders(topic, providers, uid);
       } catch (error) {
-        console.error("Query embedding failed:", error);
+        if (isTypedProviderError(error)) throw error;
+        console.error(
+          JSON.stringify({
+            event: "query_embedding_failed",
+            requestId,
+          }),
+        );
         throw new ApiError(
           error instanceof Error
             ? error.message
@@ -204,7 +216,13 @@ export async function PUT(request: NextRequest, context: RouteContext) {
           minScore: 0.2,
         });
       } catch (error) {
-        console.error("Source retrieval failed:", error);
+        console.error(
+          JSON.stringify({
+            event: "source_retrieval_failed",
+            requestId,
+            errorName: error instanceof Error ? error.name : typeof error,
+          }),
+        );
         throw new ApiError(
           "The project sources could not be searched. Try again.",
           500,
@@ -230,25 +248,50 @@ export async function PUT(request: NextRequest, context: RouteContext) {
       }
 
       let gapResult: GapDetectionResult;
-      await reserveQuota(uid, token, "aiCall");
+      const reservation = await reserveQuota(uid, token, "aiCall");
+      const shouldRefund = reservation?.status !== "bypassed";
       try {
-        gapResult = await detectGaps(topic, chunks, uid);
+        gapResult = await detectGaps(topic, chunks, uid, {
+          deadlineAt,
+          requestId,
+        });
+
+        await projectRef
+          .collection("intake")
+          .doc("gaps")
+          .set({
+            ...stripUndefined(gapResult),
+            updatedAt: FieldValue.serverTimestamp(),
+          });
       } catch (error) {
-        await refundQuota(uid, "aiCall");
-        console.error("Gap detection failed:", error);
+        if (shouldRefund) {
+          try {
+            await refundQuota(uid, "aiCall");
+          } catch (refundError) {
+            console.error(
+              JSON.stringify({
+                event: "quota_refund_failed",
+                action: "aiCall",
+                requestId,
+                errorName:
+                  refundError instanceof Error ? refundError.name : typeof refundError,
+              }),
+            );
+          }
+        }
+        if (isTypedProviderError(error)) throw error;
+        console.error(
+          JSON.stringify({
+            event: "gap_detection_failed",
+            requestId,
+            errorName: error instanceof Error ? error.name : typeof error,
+          }),
+        );
         throw new ApiError(
           error instanceof Error ? error.message : "Gap detection failed.",
           502,
         );
       }
-
-      await projectRef
-        .collection("intake")
-        .doc("gaps")
-        .set({
-          ...stripUndefined(gapResult),
-          updatedAt: FieldValue.serverTimestamp(),
-        });
 
       return NextResponse.json(
         { gaps: gapResult },

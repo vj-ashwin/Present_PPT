@@ -258,8 +258,15 @@ function toOutlineSlide(slide: AutoFillSlideInput): SlideOutline {
  * diagram. Images are preferred; a diagram is generated only when the content
  * is structural (process, hierarchy, sequence, timeline, state, comparison).
  */
+export interface AutoFillVisualOptions {
+  uid?: string;
+  deadlineAt?: number;
+  requestId?: string;
+}
+
 export async function findAutoFillVisual(
   slide: AutoFillSlideInput,
+  options?: AutoFillVisualOptions,
 ): Promise<AutoFillVisual | null> {
   if (slide.layout === "Title" || slide.layout === "ComparisonTable") {
     return null;
@@ -275,7 +282,9 @@ export async function findAutoFillVisual(
   }
 
   const { generateMermaidDiagram } = await import("@/lib/visuals/mermaid");
-  const diagram = await generateMermaidDiagram(toOutlineSlide(slide));
+  const diagram = options
+    ? await generateMermaidDiagram(toOutlineSlide(slide), undefined, options)
+    : await generateMermaidDiagram(toOutlineSlide(slide));
   if (!diagram.code.trim()) {
     return null;
   }

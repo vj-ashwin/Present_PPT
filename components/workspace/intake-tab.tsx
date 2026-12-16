@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Spinner } from "@/components/ui/spinner";
 import { useRequireAuth } from "@/components/ui/use-auth";
 import { apiFetch, ApiClientError } from "@/lib/api/client";
+import { GenerationErrorAlert, messageError, toWorkspaceError, type WorkspaceError } from "./generation-error";
 import {
   TeacherIntakeSchema,
   GapDetectionSchema,
@@ -75,7 +76,8 @@ export function IntakeTab({ projectId, onSave, onGapsChange }: IntakeTabProps) {
   const [saving, setSaving] = useState(false);
   const [detecting, setDetecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [gapError, setGapError] = useState<string | null>(null);
+  const [gapError, setGapError] = useState<WorkspaceError | null>(null);
+  const [gapErrorRetry, setGapErrorRetry] = useState<"detect" | "clear" | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saveSucceeded, setSaveSucceeded] = useState(false);
   const [gapAnswers, setGapAnswers] = useState<Record<string, string>>({});
@@ -91,6 +93,7 @@ export function IntakeTab({ projectId, onSave, onGapsChange }: IntakeTabProps) {
       setLoading(true);
       setError(null);
       setGapError(null);
+      setGapErrorRetry(null);
 
       try {
         const response = await apiFetch(`/api/projects/${projectId}/intake`);
@@ -132,7 +135,8 @@ export function IntakeTab({ projectId, onSave, onGapsChange }: IntakeTabProps) {
             onGapsChange?.(parsed.data);
           } else {
             setGaps(null);
-            setGapError("Saved gap questions could not be read. Detect them again.");
+            setGapError(messageError("Saved gap questions could not be read. Detect them again."));
+            setGapErrorRetry(null);
           }
         } else {
           setGaps(null);
@@ -184,6 +188,7 @@ export function IntakeTab({ projectId, onSave, onGapsChange }: IntakeTabProps) {
 
     if (section === "context" && field === "unitOrChapter" && typeof value === "string") {
       setGapError(null);
+      setGapErrorRetry(null);
       if (!topicTouched) {
         setTopic(value);
       }
@@ -234,13 +239,15 @@ export function IntakeTab({ projectId, onSave, onGapsChange }: IntakeTabProps) {
     const trimmedTopic = topic.trim();
 
     if (!trimmedTopic) {
-      setGapError("Enter a topic or unit/chapter first to detect gaps.");
+      setGapError(messageError("Enter a topic or unit/chapter first to detect gaps."));
+      setGapErrorRetry(null);
       return;
     }
 
     if (detecting || saving) return;
 
     setGapError(null);
+    setGapErrorRetry(null);
     setError(null);
     setDetecting(true);
 
@@ -277,7 +284,8 @@ export function IntakeTab({ projectId, onSave, onGapsChange }: IntakeTabProps) {
         router.replace("/signin");
         return;
       }
-      setGapError(err instanceof Error ? err.message : "Failed to detect gaps.");
+      setGapError(toWorkspaceError(err, "Failed to detect gaps."));
+      setGapErrorRetry("detect");
     } finally {
       setDetecting(false);
     }
@@ -287,6 +295,7 @@ export function IntakeTab({ projectId, onSave, onGapsChange }: IntakeTabProps) {
     if (detecting || saving) return;
 
     setGapError(null);
+    setGapErrorRetry(null);
 
     try {
       await apiFetch(`/api/projects/${projectId}/intake`, {
@@ -302,7 +311,8 @@ export function IntakeTab({ projectId, onSave, onGapsChange }: IntakeTabProps) {
         router.replace("/signin");
         return;
       }
-      setGapError(err instanceof Error ? err.message : "Failed to clear gaps.");
+      setGapError(toWorkspaceError(err, "Failed to clear gaps."));
+      setGapErrorRetry("clear");
     }
   };
 
@@ -708,6 +718,7 @@ export function IntakeTab({ projectId, onSave, onGapsChange }: IntakeTabProps) {
                 setTopic(e.target.value);
                 setTopicTouched(true);
                 setGapError(null);
+                setGapErrorRetry(null);
               }}
               placeholder="e.g., Gradient Descent"
               maxLength={300}
@@ -732,12 +743,22 @@ export function IntakeTab({ projectId, onSave, onGapsChange }: IntakeTabProps) {
         </div>
 
         {gapError ? (
-          <div
-            role="alert"
-            className="mt-4 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
-          >
-            {gapError}
-          </div>
+          <GenerationErrorAlert
+            error={gapError}
+            onRetry={
+              gapErrorRetry === "detect"
+                ? () => void handleDetectGaps()
+                : gapErrorRetry === "clear"
+                  ? () => void handleClearGaps()
+                  : undefined
+            }
+            retryDisabled={
+              detecting ||
+              saving ||
+              (gapErrorRetry === "detect" && !topic.trim())
+            }
+            className="mt-4"
+          />
         ) : null}
 
         {gaps?.questions?.length ? (

@@ -68,8 +68,53 @@ export function getNvidiaEmbeddingModel(): string {
   return readEnv("NVIDIA_EMBEDDING_MODEL") ?? DEFAULT_NVIDIA_EMBEDDING_MODEL;
 }
 
-function getGeminiClient(apiKeyOverride?: string): GoogleGenAI {
-  const apiKey = apiKeyOverride ?? readEnv("GEMINI_API_KEY");
+async function resolveEmbeddingKeys(uid?: string): Promise<{
+  geminiKey?: string;
+  nvidiaKey?: string;
+  byokActive: boolean;
+}> {
+  if (!uid) {
+    return {
+      geminiKey: readEnv("GEMINI_API_KEY"),
+      nvidiaKey: readEnv("NVIDIA_API_KEY"),
+      byokActive: false,
+    };
+  }
+
+  const byok = await loadByokKeys(uid);
+  const byokActive = Boolean(byok.geminiApiKey || byok.nvidiaApiKey);
+  if (byokActive) {
+    // Own-key users are strictly isolated to the keys they saved. They never
+    // fall back to the owner's server keys or to a provider they did not supply.
+    return {
+      geminiKey: byok.geminiApiKey,
+      nvidiaKey: byok.nvidiaApiKey,
+      byokActive: true,
+    };
+  }
+
+  return {
+    geminiKey: readEnv("GEMINI_API_KEY"),
+    nvidiaKey: readEnv("NVIDIA_API_KEY"),
+    byokActive: false,
+  };
+}
+
+function missingEmbeddingKeyMessage(
+  provider: "gemini" | "nvidia",
+  byokActive: boolean,
+): string {
+  if (provider === "gemini") {
+    return byokActive
+      ? "Your saved API keys do not include a Gemini key. Add it in Settings to use Gemini embeddings."
+      : "GEMINI_API_KEY is not configured on the server. Embeddings cannot be generated.";
+  }
+  return byokActive
+    ? "Your saved API keys do not include an NVIDIA key. Add it in Settings to use NVIDIA embeddings."
+    : "NVIDIA_API_KEY is not configured on the server. Embedding fallback is unavailable.";
+}
+
+function getGeminiClient(apiKey: string | undefined): GoogleGenAI {
   if (!apiKey) {
     throw new Error(
       "GEMINI_API_KEY is not configured on the server. Embeddings cannot be generated.",
@@ -137,9 +182,9 @@ async function sleep(milliseconds: number): Promise<void> {
 async function embedGeminiBatch(
   batch: string[],
   taskType: "RETRIEVAL_DOCUMENT" | "RETRIEVAL_QUERY",
-  apiKeyOverride?: string,
+  apiKey: string | undefined,
 ): Promise<number[][]> {
-  const ai = getGeminiClient(apiKeyOverride);
+  const ai = getGeminiClient(apiKey);
 
   for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt += 1) {
     try {
@@ -289,9 +334,8 @@ async function requestNvidiaBatch(
 async function embedNvidiaBatch(
   batch: string[],
   inputType: "passage" | "query",
-  apiKeyOverride?: string,
+  apiKey: string | undefined,
 ): Promise<number[][]> {
-  const apiKey = apiKeyOverride ?? readEnv("NVIDIA_API_KEY");
   if (!apiKey) {
     throw new Error(
       "NVIDIA_API_KEY is not configured on the server. Embedding fallback is unavailable.",
@@ -344,15 +388,17 @@ export async function embedTexts(
     throw new Error("A source chunk was empty; no chunks were saved.");
   }
 
-  const byok = uid ? await loadByokKeys(uid) : {};
-  const geminiKey = byok.geminiApiKey;
-  const nvidiaKey = byok.nvidiaApiKey;
-  const hasGeminiKey = Boolean(geminiKey ?? readEnv("GEMINI_API_KEY"));
-  const hasNvidiaKey = Boolean(nvidiaKey ?? readEnv("NVIDIA_API_KEY"));
+  const keys = await resolveEmbeddingKeys(uid);
+  const geminiKey = keys.geminiKey;
+  const nvidiaKey = keys.nvidiaKey;
+  const hasGeminiKey = Boolean(geminiKey);
+  const hasNvidiaKey = Boolean(nvidiaKey);
 
   if (!hasGeminiKey && !hasNvidiaKey) {
     throw new Error(
-      "No embedding provider is configured. Set GEMINI_API_KEY or NVIDIA_API_KEY on the server.",
+      keys.byokActive
+        ? "Your saved API keys do not include a Gemini or NVIDIA key. Add one in Settings to embed sources."
+        : "No embedding provider is configured. Set GEMINI_API_KEY or NVIDIA_API_KEY on the server.",
     );
   }
 
@@ -436,9 +482,13 @@ export async function embedQuery(
     throw new Error("Query text is empty; cannot embed.");
   }
 
+  const keys = await resolveEmbeddingKeys(uid);
+
   if (provider === "nvidia") {
-    const byok = uid ? await loadByokKeys(uid) : {};
-    const [embedding] = await embedNvidiaBatch([trimmed], "query", byok.nvidiaApiKey);
+    if (!keys.nvidiaKey) {
+      throw new Error(missingEmbeddingKeyMessage("nvidia", keys.byokActive));
+    }
+    const [embedding] = await embedNvidiaBatch([trimmed], "query", keys.nvidiaKey);
     if (!embedding) {
       throw new Error("NVIDIA returned an empty query embedding.");
     }
@@ -451,10 +501,13 @@ export async function embedQuery(
     };
   }
 
+  if (!keys.geminiKey) {
+    throw new Error(missingEmbeddingKeyMessage("gemini", keys.byokActive));
+  }
+
   let embedding: number[] | undefined;
   try {
-    const byok = uid ? await loadByokKeys(uid) : {};
-    [embedding] = await embedGeminiBatch([trimmed], "RETRIEVAL_QUERY", byok.geminiApiKey);
+    [embedding] = await embedGeminiBatch([trimmed], "RETRIEVAL_QUERY", keys.geminiKey);
   } catch (error) {
     if (error instanceof GeminiQuotaError) {
       throw new Error(

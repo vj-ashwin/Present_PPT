@@ -2,8 +2,53 @@ import "server-only";
 
 import { GoogleGenAI } from "@google/genai";
 import { loadByokKeys } from "@/lib/auth/byok";
+import {
+  DEFAULT_GENERATION_BUDGET_MS,
+  MIN_GENERATION_ATTEMPT_BUDGET_MS,
+} from "@/lib/generation/deadline";
+import {
+  InvalidProviderKeyError,
+  PROVIDERS_BUSY_CODE,
+  PROVIDERS_BUSY_MESSAGE,
+  ProvidersUnavailableError,
+  isInvalidProviderKeyError,
+  isProvidersUnavailableError,
+  isTypedProviderError,
+} from "@/lib/generation/errors";
+import {
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_GENERATION_MODELS,
+  DEFAULT_NVIDIA_MODEL,
+  getGenerationConfig,
+  getGenerationModels,
+  getNvidiaBaseUrl,
+  type GenerationConfig,
+  type GenerationModelConfig,
+  type GenerationProviderName,
+} from "@/lib/generation/models";
 
-export type GenerationProviderName = "gemini" | "nvidia";
+export {
+  InvalidProviderKeyError,
+  PROVIDERS_BUSY_CODE,
+  PROVIDERS_BUSY_MESSAGE,
+  ProvidersUnavailableError,
+  isInvalidProviderKeyError,
+  isProvidersUnavailableError,
+  isTypedProviderError,
+};
+export {
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_GENERATION_MODELS,
+  DEFAULT_NVIDIA_MODEL,
+  getGenerationConfig,
+  getGenerationModels,
+  getNvidiaBaseUrl,
+};
+export type {
+  GenerationConfig,
+  GenerationModelConfig,
+  GenerationProviderName,
+};
 
 export interface GenerationRequest {
   prompt: string;
@@ -27,49 +72,53 @@ export interface JsonGenerationResult extends GenerationResult {
 export interface TextGenerationProvider {
   readonly name: GenerationProviderName;
   readonly model: string;
-  generate(request: GenerationRequest): Promise<string>;
+  generate(request: GenerationRequest, signal?: AbortSignal): Promise<string>;
 }
 
-export interface GenerationConfig {
-  geminiModel: string;
-  nvidiaModel: string;
-  nvidiaBaseUrl: string;
-  hasGeminiKey: boolean;
-  hasNvidiaKey: boolean;
+export interface GenerationCallOptions {
+  uid?: string;
+  /** Absolute epoch milliseconds by which the whole generation call must stop. */
+  deadlineAt?: number;
+  requestId?: string;
+  signal?: AbortSignal;
+  /** Test hook: overrides the base exponential backoff delay. */
+  retryBaseDelayMs?: number;
 }
 
-// gemini-2.5-flash was retired for new API keys; 3.5-flash-lite is the
-// replacement named by the API's 404 response and supports structured JSON.
-const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
-// Verified available on the NIM endpoint. The suggested deepseek-v3.2 and
-// nemotron-super-120b IDs return 404 for this API key, and the Lightning
-// reasoning model often returns an empty result after a long reasoning pass.
-const DEFAULT_NVIDIA_MODEL = "nvidia/nemotron-3.5-bolt-e4b";
-const DEFAULT_NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1";
+export type ProviderFailureKind =
+  | "retryable"
+  | "model-missing"
+  | "invalid-key"
+  | "fatal";
+
+export interface ClassifiedProviderError {
+  kind: ProviderFailureKind;
+  status: number | null;
+  code: string;
+  message: string;
+  retryAfterSeconds: number | null;
+}
+
 const DEFAULT_MAX_OUTPUT_TOKENS = 4096;
-// Keep the two legs inside the route's 60-second budget: a hung Gemini call
-// must not leave the NVIDIA fallback without time to answer.
-const GEMINI_TIMEOUT_MS = 15_000;
-const NVIDIA_TIMEOUT_MS = 40_000;
-
-// A missing Gemini model (404) or an invalid key (401/403) will not recover
-// during a request, so stop paying the round-trip cost for a few minutes.
-const GEMINI_HARD_COOLDOWN_MS = 5 * 60_000;
-const GEMINI_TRANSIENT_COOLDOWN_MS = 30_000;
-
-let geminiCooldownUntil = 0;
-let geminiCooldownReason = "";
+const GEMINI_ATTEMPT_TIMEOUT_MS = 12_000;
+const NVIDIA_ATTEMPT_TIMEOUT_MS = 20_000;
+const MAX_RETRIES_PER_MODEL = 2;
+const RETRY_BASE_DELAY_MS = 500;
+const RETRY_MAX_DELAY_MS = 8_000;
+const DEFAULT_RETRY_AFTER_SECONDS = 60;
 
 let geminiClient: GoogleGenAI | undefined;
 let geminiClientApiKey: string | undefined;
 
-class NvidiaRequestError extends Error {
+class ProviderRequestError extends Error {
   constructor(
-    readonly status: number,
+    readonly status: number | null,
+    readonly code: string,
     message: string,
+    readonly retryAfterSeconds?: number,
   ) {
     super(message);
-    this.name = "NvidiaRequestError";
+    this.name = "ProviderRequestError";
   }
 }
 
@@ -86,7 +135,8 @@ interface NvidiaChatResponse {
       reasoning_content?: string | null;
     };
   }[];
-  error?: { message?: string };
+  error?: { message?: string; code?: string | number };
+  detail?: string;
 }
 
 function readEnv(name: string): string | undefined {
@@ -95,103 +145,346 @@ function readEnv(name: string): string | undefined {
   return value.replace(/^["']|["']$/g, "");
 }
 
-function isGeminiModel(model: string): boolean {
-  return model.toLowerCase().includes("gemini");
+function providerLabel(provider: GenerationProviderName): string {
+  return provider === "gemini" ? "Gemini" : "NVIDIA NIM";
 }
 
-function looksLikeNvidiaModel(model: string): boolean {
-  return model.includes("/") && !isGeminiModel(model);
-}
-
-export function getGenerationConfig(): GenerationConfig {
-  const configuredGemini = readEnv("GEMINI_MODEL");
-  const configuredNvidia = readEnv("NVIDIA_MODEL");
-
-  // If GEMINI_MODEL was accidentally pointed at an NVIDIA model, preserve the
-  // intent by using it for the NVIDIA leg instead of sending it to Google.
-  const nvidiaFromGemini =
-    configuredGemini && looksLikeNvidiaModel(configuredGemini)
-      ? configuredGemini
-      : undefined;
-
-  return {
-    geminiModel:
-      configuredGemini && isGeminiModel(configuredGemini)
-        ? configuredGemini
-        : DEFAULT_GEMINI_MODEL,
-    nvidiaModel:
-      configuredNvidia ?? nvidiaFromGemini ?? DEFAULT_NVIDIA_MODEL,
-    nvidiaBaseUrl: (readEnv("NVIDIA_BASE_URL") ?? DEFAULT_NVIDIA_BASE_URL).replace(
-      /\/+$/,
-      "",
-    ),
-    hasGeminiKey: Boolean(readEnv("GEMINI_API_KEY")),
-    hasNvidiaKey: Boolean(readEnv("NVIDIA_API_KEY")),
-  };
+function normalizeCallOptions(
+  value: string | GenerationCallOptions | undefined,
+): GenerationCallOptions {
+  if (typeof value === "string") return { uid: value };
+  return value ?? {};
 }
 
 function getGeminiClient(apiKey: string): GoogleGenAI {
   if (!geminiClient || geminiClientApiKey !== apiKey) {
     geminiClient = new GoogleGenAI({
       apiKey,
-      httpOptions: { timeout: GEMINI_TIMEOUT_MS },
+      httpOptions: {
+        timeout: GEMINI_ATTEMPT_TIMEOUT_MS,
+        // Our provider loop owns retries and the deadline; disable the SDK's
+        // built-in five-attempt retry so it cannot double-retry or overshoot.
+        retryOptions: { attempts: 1 },
+      },
     });
     geminiClientApiKey = apiKey;
   }
   return geminiClient;
 }
 
-function errorStatus(error: unknown): number | undefined {
+function coerceHttpStatus(value: unknown): number | null {
+  if (typeof value === "number" && Number.isInteger(value)) {
+    return value >= 100 && value <= 599 ? value : null;
+  }
+  if (typeof value === "string" && /^\d{3}$/.test(value.trim())) {
+    const parsed = Number(value.trim());
+    return parsed >= 100 && parsed <= 599 ? parsed : null;
+  }
+  return null;
+}
+
+function extractStatus(error: unknown): number | null {
   if (error && typeof error === "object") {
-    const status = (error as { status?: unknown }).status;
-    if (typeof status === "number") return status;
-    if (typeof status === "string" && /^\d{3}$/.test(status)) {
-      return Number(status);
+    const record = error as {
+      status?: unknown;
+      statusCode?: unknown;
+      response?: { status?: unknown };
+    };
+    const direct =
+      coerceHttpStatus(record.status) ??
+      coerceHttpStatus(record.statusCode) ??
+      coerceHttpStatus(record.response?.status);
+    if (direct !== null) return direct;
+  }
+
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  const patterns = [
+    /"code"\s*:\s*(\d{3})/i,
+    /"status"\s*:\s*(\d{3})/i,
+    /\bHTTP\s+(\d{3})\b/i,
+    /\bstatus(?:\s+code)?\s*[:=]?\s*(\d{3})\b/i,
+    /\b(4\d{2}|5\d{2})\b/,
+  ];
+  for (const pattern of patterns) {
+    const match = message.match(pattern);
+    if (match) {
+      const status = coerceHttpStatus(match[1]);
+      if (status !== null) return status;
+    }
+  }
+  return null;
+}
+
+function extractCode(error: unknown, status: number | null): string {
+  if (error && typeof error === "object" && "code" in error) {
+    const raw = (error as { code?: unknown }).code;
+    if (typeof raw === "string" && raw.trim() && !/^\d{3}$/.test(raw.trim())) {
+      return raw.trim();
     }
   }
 
-  const message = error instanceof Error ? error.message : String(error);
-  const match =
-    message.match(/"code"\s*:\s*(\d{3})/) ??
-    message.match(/\b(4\d{2}|5\d{2})\b/);
-  return match ? Number(match[1]) : undefined;
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  const statusWord = message.match(/"status"\s*:\s*"([A-Z0-9_]+)"/i);
+  if (statusWord?.[1]) return statusWord[1];
+  if (status !== null) return `HTTP_${status}`;
+  if (error && typeof error === "object" && "name" in error) {
+    const name = (error as { name?: unknown }).name;
+    if (typeof name === "string" && name && name !== "Error") {
+      return name.toUpperCase();
+    }
+  }
+  return "UNKNOWN";
 }
 
-function errorSummary(error: unknown): string {
-  if (!(error instanceof Error)) {
-    return "Unknown error.";
+function parseRetryAfterValue(value: string | null | undefined): number | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    return Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds) : null;
+  }
+  const date = Date.parse(trimmed);
+  if (Number.isFinite(date)) {
+    const seconds = Math.ceil((date - Date.now()) / 1000);
+    return seconds > 0 ? seconds : 1;
+  }
+  return null;
+}
+
+function extractRetryAfterSeconds(error: unknown): number | null {
+  if (error && typeof error === "object") {
+    const record = error as {
+      retryAfterSeconds?: unknown;
+      headers?: { get?: (name: string) => string | null; [key: string]: unknown };
+    };
+    if (typeof record.retryAfterSeconds === "number" && record.retryAfterSeconds > 0) {
+      return Math.ceil(record.retryAfterSeconds);
+    }
+    const headers = record.headers;
+    if (headers) {
+      if (typeof headers.get === "function") {
+        const parsed = parseRetryAfterValue(headers.get("retry-after"));
+        if (parsed !== null) return parsed;
+      } else if (typeof headers["retry-after"] === "string") {
+        const parsed = parseRetryAfterValue(headers["retry-after"]);
+        if (parsed !== null) return parsed;
+      }
+    }
   }
 
-  const status = errorStatus(error);
-  const message = error.message.replace(/\s+/g, " ").trim().slice(0, 400);
-  return status ? `${status}: ${message}` : message || "Unknown error.";
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  const retryDelay = message.match(/"retryDelay"\s*:\s*"([\d.]+)s"/i);
+  if (retryDelay?.[1]) {
+    const seconds = Number(retryDelay[1]);
+    if (Number.isFinite(seconds) && seconds > 0) return Math.ceil(seconds);
+  }
+  const retryAfter = message.match(/retry[- ]after\s*[:=]\s*(\d+)/i);
+  if (retryAfter?.[1]) {
+    const seconds = Number(retryAfter[1]);
+    if (Number.isFinite(seconds) && seconds > 0) return Math.ceil(seconds);
+  }
+  return null;
 }
 
-function noteGeminiFailure(error: unknown): void {
-  const status = errorStatus(error);
-
-  if (status === 401 || status === 403 || status === 404) {
-    geminiCooldownUntil = Date.now() + GEMINI_HARD_COOLDOWN_MS;
-    geminiCooldownReason = `Gemini returned ${status}`;
-    return;
+function isTimeoutOrNetworkError(error: unknown, message: string): boolean {
+  if (error && typeof error === "object") {
+    const name = (error as { name?: unknown }).name;
+    const code = (error as { code?: unknown }).code;
+    if (
+      name === "TimeoutError" ||
+      name === "AbortError" ||
+      code === "ETIMEDOUT" ||
+      code === "ECONNRESET" ||
+      code === "ECONNREFUSED" ||
+      code === "ENOTFOUND" ||
+      code === "UND_ERR_CONNECT_TIMEOUT"
+    ) {
+      return true;
+    }
   }
 
-  if (status === 429 || status === 500 || status === 503) {
-    geminiCooldownUntil = Date.now() + GEMINI_TRANSIENT_COOLDOWN_MS;
-    geminiCooldownReason = `Gemini returned ${status}`;
-  }
-}
-
-function noteGeminiSuccess(): void {
-  geminiCooldownUntil = 0;
-  geminiCooldownReason = "";
-}
-
-function geminiSkipReason(): string {
+  const lower = message.toLowerCase();
   return (
-    geminiCooldownReason ||
-    "Gemini is cooling down after a recent failure."
+    lower.includes("timed out") ||
+    lower.includes("timeout") ||
+    lower.includes("fetch failed") ||
+    lower.includes("network") ||
+    lower.includes("econnreset") ||
+    lower.includes("econnrefused") ||
+    lower.includes("enotfound") ||
+    lower.includes("socket hang up") ||
+    lower.includes("aborted")
   );
+}
+
+function isOutputFailure(message: string): boolean {
+  const lower = message.toLowerCase();
+  return (
+    lower.includes("empty response") ||
+    lower.includes("truncated before") ||
+    lower.includes("non-json") ||
+    lower.includes("invalid json") ||
+    lower.includes("empty embedding")
+  );
+}
+
+/**
+ * Single classification helper shared by the retry loop, logging, and tests.
+ */
+export function classifyProviderError(
+  error: unknown,
+  provider: GenerationProviderName,
+): ClassifiedProviderError {
+  const status = extractStatus(error);
+  const code = extractCode(error, status);
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  const retryAfterSeconds = extractRetryAfterSeconds(error);
+  const base = {
+    status,
+    code,
+    message,
+    retryAfterSeconds,
+  };
+
+  if (status === 404) {
+    return { ...base, kind: "model-missing" };
+  }
+
+  if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504) {
+    return { ...base, kind: "retryable" };
+  }
+
+  if (
+    /api[_ ]key (?:not valid|invalid|expired)|invalid api[_ ]key|api_key_invalid/i.test(
+      message,
+    )
+  ) {
+    return { ...base, kind: "invalid-key" };
+  }
+
+  if (
+    status === 400 &&
+    provider === "nvidia" &&
+    /degraded|cannot be invoked/i.test(message)
+  ) {
+    return { ...base, kind: "retryable" };
+  }
+
+  if (status === 401 || status === 403) {
+    return { ...base, kind: "invalid-key" };
+  }
+
+  if (status !== null) {
+    return { ...base, kind: "fatal" };
+  }
+
+  if (isTimeoutOrNetworkError(error, message) || isOutputFailure(message)) {
+    return { ...base, kind: "retryable" };
+  }
+
+  // Unexpected transport errors without an HTTP status are treated as
+  // transient; they still stop after two retries per model.
+  return { ...base, kind: "retryable" };
+}
+
+function computeRetryDelayMs(
+  retryIndex: number,
+  baseDelayMs: number,
+  retryAfterSeconds: number | null,
+): number {
+  const base = Math.max(0, baseDelayMs);
+  const exponential = Math.min(
+    RETRY_MAX_DELAY_MS,
+    base > 0 ? base * 2 ** retryIndex : 0,
+  );
+  const jitter =
+    base > 0 ? Math.floor(Math.random() * Math.max(1, Math.floor(base * 0.25) + 1)) : 0;
+  const computed = exponential + jitter;
+  if (retryAfterSeconds && retryAfterSeconds > 0) {
+    return Math.max(computed, retryAfterSeconds * 1000);
+  }
+  return computed;
+}
+
+function sleep(milliseconds: number): Promise<void> {
+  if (milliseconds <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, milliseconds);
+    (timer as { unref?: () => void }).unref?.();
+  });
+}
+
+async function runAttemptWithTimeout<T>(
+  operation: (signal: AbortSignal) => Promise<T>,
+  timeoutMs: number,
+  deadlineAt: number,
+  externalSignal?: AbortSignal,
+): Promise<T> {
+  const remainingMs = Math.max(1, deadlineAt - Date.now());
+  const effectiveTimeoutMs = Math.max(1, Math.min(timeoutMs, remainingMs));
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new Error("Provider request timed out."));
+  }, effectiveTimeoutMs);
+  (timer as { unref?: () => void }).unref?.();
+
+  const onExternalAbort = () => {
+    controller.abort(externalSignal?.reason ?? new Error("Provider request aborted."));
+  };
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      onExternalAbort();
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+
+  const abortPromise = new Promise<never>((_, reject) => {
+    const rejectForAbort = () => {
+      if (timedOut || Date.now() >= deadlineAt) {
+        reject(
+          new ProviderRequestError(
+            null,
+            "TIMEOUT",
+            `Provider request timed out after ${Math.max(1, Math.round(effectiveTimeoutMs / 1000))} seconds.`,
+          ),
+        );
+      } else {
+        reject(new ProviderRequestError(null, "ABORTED", "Provider request was aborted."));
+      }
+    };
+    if (controller.signal.aborted) {
+      rejectForAbort();
+    } else {
+      controller.signal.addEventListener("abort", rejectForAbort, { once: true });
+    }
+  });
+
+  try {
+    return await Promise.race([operation(controller.signal), abortPromise]);
+  } catch (error) {
+    if (error instanceof ProviderRequestError) throw error;
+    if (controller.signal.aborted) {
+      if (timedOut || Date.now() >= deadlineAt) {
+        throw new ProviderRequestError(
+          null,
+          "TIMEOUT",
+          `Provider request timed out after ${Math.max(1, Math.round(effectiveTimeoutMs / 1000))} seconds.`,
+        );
+      }
+      throw new ProviderRequestError(null, "ABORTED", "Provider request was aborted.");
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
+  }
 }
 
 class GeminiProvider implements TextGenerationProvider {
@@ -202,7 +495,7 @@ class GeminiProvider implements TextGenerationProvider {
     readonly model: string,
   ) {}
 
-  async generate(request: GenerationRequest): Promise<string> {
+  async generate(request: GenerationRequest, signal?: AbortSignal): Promise<string> {
     const ai = getGeminiClient(this.apiKey);
     const response = await ai.models.generateContent({
       model: this.model,
@@ -214,12 +507,17 @@ class GeminiProvider implements TextGenerationProvider {
         temperature: request.temperature ?? 0.2,
         maxOutputTokens: request.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
         responseMimeType: request.json ? "application/json" : "text/plain",
+        ...(signal ? { abortSignal: signal } : {}),
       },
     });
 
     const text = response.text?.trim();
     if (!text) {
-      throw new Error("Gemini returned an empty response.");
+      throw new ProviderRequestError(
+        null,
+        "EMPTY_RESPONSE",
+        "Gemini returned an empty response.",
+      );
     }
 
     return text;
@@ -235,7 +533,7 @@ class NvidiaProvider implements TextGenerationProvider {
     private readonly baseUrl: string,
   ) {}
 
-  async generate(request: GenerationRequest): Promise<string> {
+  async generate(request: GenerationRequest, signal?: AbortSignal): Promise<string> {
     const messages: NvidiaMessage[] = [];
 
     if (request.systemInstruction) {
@@ -244,7 +542,6 @@ class NvidiaProvider implements TextGenerationProvider {
     messages.push({ role: "user", content: request.prompt });
 
     let response: Response;
-
     try {
       response = await fetch(`${this.baseUrl}/chat/completions`, {
         method: "POST",
@@ -258,35 +555,48 @@ class NvidiaProvider implements TextGenerationProvider {
           temperature: request.temperature ?? 0.2,
           max_tokens: request.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
           stream: false,
-          ...(request.json
-            ? { response_format: { type: "json_object" } }
-            : {}),
+          ...(request.json ? { response_format: { type: "json_object" } } : {}),
         }),
-        signal: AbortSignal.timeout(NVIDIA_TIMEOUT_MS),
+        ...(signal ? { signal } : {}),
       });
     } catch (error) {
+      if (signal?.aborted) throw error;
       const message =
         error instanceof Error && error.name === "TimeoutError"
-          ? "Request timed out after 45 seconds."
+          ? "NVIDIA request timed out."
           : error instanceof Error
             ? error.message
             : "Network request failed.";
-      throw new NvidiaRequestError(0, message);
+      throw new ProviderRequestError(null, "NETWORK", message);
     }
 
-    const raw = await response.text();
+    let raw: string;
+    try {
+      raw = await response.text();
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      throw new ProviderRequestError(
+        null,
+        "NETWORK",
+        error instanceof Error ? error.message : "Could not read NVIDIA response.",
+      );
+    }
 
     if (!response.ok) {
       let detail = raw.slice(0, 400);
       try {
         const parsed = JSON.parse(raw) as NvidiaChatResponse;
-        detail = parsed.error?.message ?? detail;
+        detail = parsed.error?.message ?? parsed.detail ?? detail;
       } catch {
         // The raw body is already a useful, truncated error message.
       }
-      throw new NvidiaRequestError(
+      const retryAfter =
+        parseRetryAfterValue(response.headers.get("retry-after")) ?? undefined;
+      throw new ProviderRequestError(
         response.status,
+        `HTTP_${response.status}`,
         detail || `NVIDIA returned HTTP ${response.status}.`,
+        retryAfter,
       );
     }
 
@@ -294,8 +604,9 @@ class NvidiaProvider implements TextGenerationProvider {
     try {
       data = JSON.parse(raw) as NvidiaChatResponse;
     } catch {
-      throw new NvidiaRequestError(
-        0,
+      throw new ProviderRequestError(
+        null,
+        "INVALID_RESPONSE",
         "NVIDIA returned a non-JSON HTTP response.",
       );
     }
@@ -313,82 +624,263 @@ class NvidiaProvider implements TextGenerationProvider {
 
     if (!text) {
       if (choice?.finish_reason === "length") {
-        throw new NvidiaRequestError(
-          0,
+        throw new ProviderRequestError(
+          null,
+          "TRUNCATED_RESPONSE",
           "NVIDIA response was truncated before it produced an answer.",
         );
       }
-      throw new NvidiaRequestError(0, "NVIDIA returned an empty response.");
+      throw new ProviderRequestError(
+        null,
+        "EMPTY_RESPONSE",
+        "NVIDIA returned an empty response.",
+      );
     }
 
     return text;
   }
 }
 
+interface ModelCandidate extends GenerationModelConfig {
+  apiKey: string;
+  ownKey: boolean;
+}
+
+interface ResolvedCandidates {
+  candidates: ModelCandidate[];
+  byokActive: boolean;
+  config: GenerationConfig;
+}
+
+async function resolveModelCandidates(uid?: string): Promise<ResolvedCandidates> {
+  const config = getGenerationConfig();
+  const byok = uid ? await loadByokKeys(uid) : {};
+  const byokActive = Boolean(byok.geminiApiKey || byok.nvidiaApiKey);
+  const serverGeminiKey = readEnv("GEMINI_API_KEY");
+  const serverNvidiaKey = readEnv("NVIDIA_API_KEY");
+  const candidates: ModelCandidate[] = [];
+
+  for (const entry of config.models) {
+    if (entry.provider === "gemini") {
+      const apiKey = byokActive ? byok.geminiApiKey : serverGeminiKey;
+      if (apiKey) {
+        candidates.push({ ...entry, apiKey, ownKey: byokActive });
+      }
+    } else {
+      const apiKey = byokActive ? byok.nvidiaApiKey : serverNvidiaKey;
+      if (apiKey) {
+        candidates.push({ ...entry, apiKey, ownKey: byokActive });
+      }
+    }
+  }
+
+  if (candidates.length === 0) {
+    if (byokActive) {
+      throw new Error(
+        "Your saved API keys do not include a key for the configured generation provider. Update your keys in Settings.",
+      );
+    }
+    throw new Error(
+      "No text-generation provider is configured. Set GEMINI_API_KEY or NVIDIA_API_KEY on the server.",
+    );
+  }
+
+  return { candidates, byokActive, config };
+}
+
+function logProviderFailure(entry: {
+  provider: GenerationProviderName;
+  model: string;
+  status: number | null;
+  errorCode: string;
+  attempt: number;
+  requestId?: string;
+  kind: ProviderFailureKind;
+}): void {
+  console.warn(
+    JSON.stringify({
+      event: "generation_provider_failure",
+      provider: entry.provider,
+      model: entry.model,
+      status: entry.status,
+      errorCode: entry.errorCode,
+      attempt: entry.attempt,
+      requestId: entry.requestId ?? null,
+      kind: entry.kind,
+    }),
+  );
+}
+
+function providerLabelFromCandidate(candidate: ModelCandidate): string {
+  return providerLabel(candidate.provider);
+}
+
 /**
- * Tries Gemini first, then NVIDIA NIM. Any Gemini failure (missing model,
- * quota, outage, empty output) falls through so generation is never blocked by
- * a single provider's availability.
+ * Walks the ordered model chain with up to two retries per model, honoring a
+ * shared deadline and Retry-After. BYOK users only ever use their own keys and
+ * never fall back to server keys or a provider they did not supply.
  */
 export async function generateWithFallback(
   request: GenerationRequest,
-  uid?: string,
+  uidOrOptions?: string | GenerationCallOptions,
 ): Promise<GenerationResult> {
-  const config = getGenerationConfig();
+  const options = normalizeCallOptions(uidOrOptions);
+  const { candidates, config } = await resolveModelCandidates(options.uid);
+  const deadlineAt =
+    options.deadlineAt ?? Date.now() + DEFAULT_GENERATION_BUDGET_MS;
+  const baseDelayMs = Math.max(
+    0,
+    options.retryBaseDelayMs ?? RETRY_BASE_DELAY_MS,
+  );
   const failures: string[] = [];
-  const byok = uid ? await loadByokKeys(uid) : {};
-  const geminiKey = byok.geminiApiKey ?? readEnv("GEMINI_API_KEY");
+  let anyRetryableFailure = false;
+  let attemptedAny = false;
+  let firstFailure: string | undefined;
+  let maxRetryAfterSeconds = 0;
 
-  if (geminiKey) {
-    if (Date.now() < geminiCooldownUntil) {
-      failures.push(`Gemini skipped: ${geminiSkipReason()}.`);
-    } else {
+  for (let index = 0; index < candidates.length; index += 1) {
+    const candidate = candidates[index];
+    if (!candidate) continue;
+
+    const loopNow = Date.now();
+    const globalRemaining = deadlineAt - loopNow;
+    if (globalRemaining <= 0) break;
+    if (attemptedAny && globalRemaining < MIN_GENERATION_ATTEMPT_BUDGET_MS) {
+      break;
+    }
+
+    const remainingModels = candidates.length - index;
+    const modelBudgetMs = Math.max(1, Math.floor(globalRemaining / remainingModels));
+    const modelDeadlineAt = Math.min(deadlineAt, loopNow + modelBudgetMs);
+
+    for (
+      let attemptIndex = 0;
+      attemptIndex <= MAX_RETRIES_PER_MODEL;
+      attemptIndex += 1
+    ) {
+      const attemptNumber = attemptIndex + 1;
+      const attemptNow = Date.now();
+      const remainingGlobal = deadlineAt - attemptNow;
+      const remainingModel = modelDeadlineAt - attemptNow;
+
+      if (remainingGlobal <= 0 || remainingModel <= 0) break;
+      if (attemptIndex > 0 && remainingModel < MIN_GENERATION_ATTEMPT_BUDGET_MS) {
+        break;
+      }
+
+      const providerTimeout =
+        candidate.provider === "gemini"
+          ? GEMINI_ATTEMPT_TIMEOUT_MS
+          : NVIDIA_ATTEMPT_TIMEOUT_MS;
+      const timeoutMs = Math.max(
+        1,
+        Math.min(providerTimeout, remainingModel, remainingGlobal),
+      );
+
+      attemptedAny = true;
+
       try {
-        const provider = new GeminiProvider(geminiKey, config.geminiModel);
-        const text = await provider.generate(request);
-        noteGeminiSuccess();
-        return { text, provider: "gemini", model: config.geminiModel };
-      } catch (error) {
-        const summary = errorSummary(error);
-        failures.push(`Gemini (${config.geminiModel}): ${summary}`);
-        noteGeminiFailure(error);
-        console.warn(
-          `Gemini generation failed; trying NVIDIA NIM. ${summary}`,
+        const text = await runAttemptWithTimeout(
+          (signal) => {
+            if (candidate.provider === "gemini") {
+              return new GeminiProvider(candidate.apiKey, candidate.model).generate(
+                request,
+                signal,
+              );
+            }
+            return new NvidiaProvider(
+              candidate.apiKey,
+              candidate.model,
+              config.nvidiaBaseUrl,
+            ).generate(request, signal);
+          },
+          timeoutMs,
+          deadlineAt,
+          options.signal,
         );
+
+        return {
+          text,
+          provider: candidate.provider,
+          model: candidate.model,
+          ...(firstFailure ? { fallbackReason: firstFailure } : {}),
+        };
+      } catch (error) {
+        const failure = classifyProviderError(error, candidate.provider);
+        logProviderFailure({
+          provider: candidate.provider,
+          model: candidate.model,
+          status: failure.status,
+          errorCode: failure.code,
+          attempt: attemptNumber,
+          requestId: options.requestId,
+          kind: failure.kind,
+        });
+
+        const summary = `${candidate.provider} ${candidate.model} (${failure.code})`;
+        failures.push(summary);
+        if (!firstFailure) firstFailure = summary;
+
+        if (failure.kind === "invalid-key") {
+          if (candidate.ownKey) {
+            throw new InvalidProviderKeyError(providerLabel(candidate.provider));
+          }
+          throw new Error(
+            `${providerLabelFromCandidate(candidate)} rejected the server API key. Check the server configuration.`,
+          );
+        }
+
+        if (failure.kind === "model-missing") {
+          break;
+        }
+
+        if (failure.kind === "fatal") {
+          throw new Error(
+            `${providerLabel(candidate.provider)} rejected the generation request (${failure.status ?? failure.code}).`,
+          );
+        }
+
+        anyRetryableFailure = true;
+        if (failure.retryAfterSeconds && failure.retryAfterSeconds > maxRetryAfterSeconds) {
+          maxRetryAfterSeconds = failure.retryAfterSeconds;
+        }
+
+        if (attemptIndex >= MAX_RETRIES_PER_MODEL) {
+          break;
+        }
+
+        const delayMs = computeRetryDelayMs(
+          attemptIndex,
+          baseDelayMs,
+          failure.retryAfterSeconds,
+        );
+        const afterFailureNow = Date.now();
+        const remainingAfter = Math.min(modelDeadlineAt, deadlineAt) - afterFailureNow;
+        if (remainingAfter - delayMs < MIN_GENERATION_ATTEMPT_BUDGET_MS) {
+          break;
+        }
+
+        await sleep(delayMs);
       }
     }
-  } else {
-    failures.push("Gemini: GEMINI_API_KEY is not configured.");
   }
 
-  const nvidiaKey = byok.nvidiaApiKey ?? readEnv("NVIDIA_API_KEY");
-  if (!nvidiaKey) {
-    failures.push("NVIDIA: NVIDIA_API_KEY is not configured.");
-    throw new Error(
-      `No text-generation provider is available. ${failures.join(" ")}`,
+  if (anyRetryableFailure) {
+    throw new ProvidersUnavailableError(
+      maxRetryAfterSeconds > 0
+        ? Math.min(300, maxRetryAfterSeconds)
+        : DEFAULT_RETRY_AFTER_SECONDS,
     );
   }
 
-  try {
-    const provider = new NvidiaProvider(
-      nvidiaKey,
-      config.nvidiaModel,
-      config.nvidiaBaseUrl,
-    );
-    const text = await provider.generate(request);
-    return {
-      text,
-      provider: "nvidia",
-      model: config.nvidiaModel,
-      fallbackReason: failures[0],
-    };
-  } catch (error) {
-    const summary = errorSummary(error);
-    failures.push(`NVIDIA (${config.nvidiaModel}): ${summary}`);
-    throw new Error(
-      `Text generation failed on every provider. ${failures.join(" ")}`,
-    );
+  if (failures.length === 0) {
+    if (Date.now() >= deadlineAt) {
+      throw new ProvidersUnavailableError(DEFAULT_RETRY_AFTER_SECONDS);
+    }
+    throw new Error("No text-generation model could be attempted.");
   }
+
+  throw new Error(`Text generation failed on every provider. ${failures.join("; ")}`);
 }
 
 function balancedObjectAt(text: string, start: number): string | null {
@@ -460,9 +952,13 @@ export function extractJsonObject(text: string): string {
 
 export async function generateJson(
   request: GenerationRequest,
-  uid?: string,
+  uidOrOptions?: string | GenerationCallOptions,
 ): Promise<JsonGenerationResult> {
-  const result = await generateWithFallback({ ...request, json: true }, uid);
+  const options = normalizeCallOptions(uidOrOptions);
+  const result = await generateWithFallback(
+    { ...request, json: true },
+    options,
+  );
   const jsonText = extractJsonObject(result.text);
 
   let data: unknown;

@@ -72,7 +72,7 @@ removed, and re-processed when their original URL is recoverable; file sources m
   - PDF: larger than 3.2 MB or 20 pages → sequential page ranges (≤ 3.5 MB, ≤ 25 pages)
   - DOCX: larger than 3.2 MB → paragraph sections of ~15,000 characters
   - PPTX: larger than 3.2 MB or 20 slides → batches of ~20 slides
-  Every part stays under Vercel's 4.5 MB body limit and 60-second function timeout.
+  Every part stays under Vercel's 4.5 MB body limit and 300-second function timeout.
 - Selected files upload one at a time through a visible queue (`File 1 of 3 • Part 2 of 5`) with an
   ETA based on the observed upload rate.
 - Split files use a three-step server flow: `init` creates one parent source, `append-part` parses
@@ -329,7 +329,8 @@ Emulator ports are configured in `firebase.json` (Auth 9099, Firestore 8080, Sto
    - Copy every key from `.env.local` (see table above)
    - **No `NEXT_PUBLIC_` prefix needed for server secrets** — only the six `NEXT_PUBLIC_FIREBASE_*` values go to Vercel with that prefix
    - `FIREBASE_ADMIN_PRIVATE_KEY`: paste the single-line value with `\n` escapes
-4. **Build Settings** — Vercel auto-detects Next.js; no custom config needed
+   - **Add server variables to the Preview scope too.** Vercel scopes Production, Preview, and Development separately; preview deployments do not inherit Production-only variables. Missing Firebase or AI keys in Preview will fail for reasons unrelated to app code. Use `vercel env add <NAME> preview` or tick Preview in the dashboard.
+4. **Build Settings** — Vercel auto-detects Next.js; `vercel.json` enables Fluid Compute so the 300-second slides route is allowed on Hobby
    - Framework: Next.js
    - Build Command: `npm run build`
    - Output Directory: `.next` (default)
@@ -340,6 +341,19 @@ Emulator ports are configured in `firebase.json` (Auth 9099, Firestore 8080, Sto
    ```
    The rules in `firestore.rules` scope all reads/writes to the authenticated owner.
 7. **Verify** — Open the deployed URL, sign in with Google, create a project, upload a PDF, run through intake → outline → slides → export PPTX.
+
+#### Preview smoke test (provider failure path)
+`vercel.json` currently auto-deploys only `main` (`"*": false`). To test a branch preview,
+either run `vercel deploy` from the branch (requires `vercel login`) or temporarily enable that
+branch in `git.deploymentEnabled`.
+
+Run these against a Preview deployment before merging provider-resilience changes:
+
+1. Generate an outline, then slides, and confirm both complete.
+2. In the **Preview** scope only, set `GENERATION_MODELS` to a bad model name. Click **Generate outline** and confirm the busy message with **Try again** appears and the usage chip does not drop (the reserved credit was refunded).
+3. Remove the bad Preview setting and confirm a normal run succeeds again.
+4. With a test account that has saved its own API key, generate an outline and confirm the server logs show only the user's provider (never a fallback to server keys).
+5. Open Vercel Logs and confirm each provider failure is one short structured JSON line, not a long stack dump.
 
 #### CI / Pre-merge checks
 Every PR should pass the same gates as local development:
@@ -357,7 +371,7 @@ If any gate fails, the PR is blocked.
 | Resource | Limit | Notes |
 | --- | --- | --- |
 | Vercel function body | 4.5 MB | Browser splits PDFs/DOCX/PPTX to 3.5 MB parts |
-| Vercel function timeout | 60 s | Slide generation batches fit in one call |
+| Vercel function timeout | 300 s (Fluid Compute) | Route `maxDuration`: outline 120 s, slides 300 s, intake/visuals 60 s; generation stops at 75 s / 240 s / 45 s so a busy provider can refund before the platform limit |
 | Firestore storage | 1 GiB | ~1000 projects with full decks |
 | Firestore reads/day | 50k | Typical project: <500 reads |
 | Firestore writes/day | 20k | Source ingestion dominates |
@@ -379,10 +393,11 @@ All limits are generous for a college project / demo. No paid Firebase plan is r
 | `FIREBASE_ADMIN_CLIENT_EMAIL` | server | Admin SDK service account |
 | `FIREBASE_ADMIN_PRIVATE_KEY` | server | Admin SDK service account (newline-escaped) |
 | `GEMINI_API_KEY` | server | Generation and embeddings |
-| `GEMINI_MODEL` | server | Primary generation model ID (defaults to `gemini-3.5-flash-lite`) |
+| `GEMINI_MODEL` | server | Optional legacy override for the first Gemini model (defaults to `gemini-3.5-flash-lite`); prefer `GENERATION_MODELS` |
 | `GEMINI_EMBEDDING_MODEL` | server | Embedding model ID (defaults to `gemini-embedding-001`) |
+| `GENERATION_MODELS` | server | Optional ordered JSON fallback chain of `{"provider":"gemini"\|"nvidia","model":"..."}` entries; overrides legacy model vars |
 | `NVIDIA_API_KEY` | server | Fallback generation and embedding via NVIDIA NIM |
-| `NVIDIA_MODEL` | server | NVIDIA fallback model ID (defaults to `nvidia/nemotron-3.5-bolt-e4b`) |
+| `NVIDIA_MODEL` | server | Optional legacy override for the first NVIDIA model (defaults to `nvidia/nemotron-3.5-lightning-30b-a3b`); prefer `GENERATION_MODELS` |
 | `NVIDIA_EMBEDDING_MODEL` | server | NVIDIA embedding model ID (defaults to `nvidia/nemotron-3.5-embed-1b`) |
 | `NVIDIA_BASE_URL` | server | Optional NVIDIA NIM base URL |
 | `WIKIMEDIA_USER_AGENT` | server | Wikimedia Commons requests (optional, Phase 5) |
@@ -391,8 +406,17 @@ All limits are generous for a college project / demo. No paid Firebase plan is r
 | `PIXABAY_API_KEY` | server | Stock photo search via Pixabay (optional) |
 | `NOTEBOOK_API_ENABLED` | server | Feature flag for the Gemini Notebook adapter |
 
-Text generation tries Gemini first and falls back to NVIDIA NIM automatically when Gemini returns
-a missing-model, quota, or availability error. Document chunks are embedded in batches of up to 100
+Text generation walks the ordered model chain (Gemini then NVIDIA NIM by default; configurable
+with `GENERATION_MODELS`). Each model is retried up to twice with exponential backoff and
+`Retry-After` support, and failures fall through to the next model until the request's time budget
+runs out. When every model is unavailable the API returns `503` with `code: "PROVIDERS_BUSY"`,
+the reserved quota credit is refunded, and the UI offers a retry. Users who save their own API key
+only ever use their own key and provider. Run `npm run check:models` to probe every configured model
+with a tiny prompt and print `OK` or `FAIL` per model. Quota is reserved once per route request,
+not per provider attempt, so retries never consume extra daily credits; a failed request refunds
+that single reserved credit.
+
+Document chunks are embedded in batches of up to 100
 texts and roughly 20,000 estimated tokens (Gemini's per-request cap), with a one-second pause
 between batches and three quota retries (2s, 5s, 10s). If Gemini still returns `429`, the remaining
 batches use NVIDIA NIM and each chunk records its provider so query embedding uses the matching

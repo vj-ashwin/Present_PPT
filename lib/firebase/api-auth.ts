@@ -3,6 +3,10 @@ import "server-only";
 import { NextResponse, type NextRequest } from "next/server";
 import { getAdminAuth } from "./admin";
 import type { DecodedIdToken } from "firebase-admin/auth";
+import {
+  isInvalidProviderKeyError,
+  isProvidersUnavailableError,
+} from "@/lib/generation/errors";
 
 export class ApiError extends Error {
   constructor(
@@ -12,6 +16,12 @@ export class ApiError extends Error {
     super(message);
     this.name = "ApiError";
   }
+}
+
+function safeLogValue(value: unknown): string | number | null {
+  if (typeof value === "string") return value.slice(0, 120);
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  return null;
 }
 
 /**
@@ -32,7 +42,16 @@ export async function requireVerifiedToken(
   try {
     return await getAdminAuth().verifyIdToken(token);
   } catch (error) {
-    console.error("Firebase ID token verification failed:", error);
+    const code =
+      error && typeof error === "object" && "code" in error
+        ? safeLogValue((error as { code?: unknown }).code)
+        : null;
+    console.warn(
+      JSON.stringify({
+        event: "auth_token_verification_failed",
+        errorCode: code,
+      }),
+    );
     throw new ApiError("Your sign-in session is invalid or has expired.", 401);
   }
 }
@@ -43,6 +62,28 @@ export async function requireUserId(request: NextRequest): Promise<string> {
 }
 
 export function errorResponse(error: unknown, fallbackStatus = 500): NextResponse {
+  if (isProvidersUnavailableError(error)) {
+    return NextResponse.json(
+      {
+        code: error.code,
+        message: error.message,
+        retryAfterSeconds:
+          typeof error.retryAfterSeconds === "number" &&
+          Number.isFinite(error.retryAfterSeconds)
+            ? Math.max(1, Math.ceil(error.retryAfterSeconds))
+            : 60,
+      },
+      { status: 503 },
+    );
+  }
+
+  if (isInvalidProviderKeyError(error)) {
+    return NextResponse.json(
+      { code: error.code, error: error.message },
+      { status: 400 },
+    );
+  }
+
   if (error && typeof error === "object" && "code" in error && error.code === "QUOTA_EXCEEDED") {
     const quotaError = error as {
       code: "QUOTA_EXCEEDED";
@@ -65,9 +106,31 @@ export function errorResponse(error: unknown, fallbackStatus = 500): NextRespons
     return NextResponse.json({ error: error.message }, { status: error.status });
   }
 
-  console.error("Unhandled API error:", error);
+  // Provider failures already log one structured line per attempt. Unexpected
+  // errors log one line here without stack dumps or request content.
+  const errorName =
+    error instanceof Error ? error.name.slice(0, 80) : typeof error;
+  const errorMessage: string =
+    error instanceof Error
+      ? error.message.slice(0, 240)
+      : String(safeLogValue(error) ?? "unknown");
+  console.error(
+    JSON.stringify({
+      event: "api_unhandled_error",
+      errorName,
+      message: sanitizeLogMessage(errorMessage),
+    }),
+  );
   return NextResponse.json(
     { error: "The server could not complete this request." },
     { status: fallbackStatus },
   );
+}
+
+function sanitizeLogMessage(message: string): string {
+  // Never log secrets that might appear in transport error strings.
+  return message
+    .replace(/AIza[\w-]+/g, "[redacted]")
+    .replace(/nvapi-[A-Za-z0-9_-]+/g, "[redacted]")
+    .replace(/Bearer\s+\S+/gi, "Bearer [redacted]");
 }

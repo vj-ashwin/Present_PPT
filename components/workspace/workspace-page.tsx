@@ -18,6 +18,7 @@ import { IntakeTab } from "./intake-tab";
 import { OutlineTab } from "./outline-tab";
 import { SlidesTab } from "./slides-tab";
 import { StudioPane, type ActiveGeneration } from "./studio-pane";
+import { toWorkspaceError, type WorkspaceError } from "./generation-error";
 import { WorkspaceQuotaBanner } from "./quota-banner";
 import type { SlideGenerationProgress } from "@/lib/projects/progress";
 import { usePaneState, PaneResizeHandle, CollapsedPaneStrip } from "./layout";
@@ -135,7 +136,10 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
   const [now, setNow] = useState(() => Date.now());
   const [loadingVersion, setLoadingVersion] = useState<string | null>(null);
   const [loadingDeckVersion, setLoadingDeckVersion] = useState<string | null>(null);
-  const [studioError, setStudioError] = useState<string | null>(null);
+  const [studioError, setStudioError] = useState<WorkspaceError | null>(null);
+  const [studioErrorRetry, setStudioErrorRetry] = useState<
+    "generate-outline" | "regenerate-outline" | "generate-slides" | null
+  >(null);
   const [mobilePane, setMobilePane] = useState<MobilePane>("center");
   const [sourceCount, setSourceCount] = useState(0);
 
@@ -333,6 +337,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
     if (activeGeneration) return;
     setActiveGeneration("generate-outline");
     setStudioError(null);
+    setStudioErrorRetry(null);
 
     try {
       const response = await apiFetch(`/api/projects/${projectId}/outline`, {
@@ -357,9 +362,8 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
         return;
       }
       console.error("Generate outline failed:", err);
-      setStudioError(
-        err instanceof Error ? err.message : "Failed to generate outline.",
-      );
+      setStudioError(toWorkspaceError(err, "Failed to generate outline."));
+      setStudioErrorRetry("generate-outline");
     } finally {
       setActiveGeneration(null);
     }
@@ -369,6 +373,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
     if (activeGeneration) return;
     setActiveGeneration("regenerate-outline");
     setStudioError(null);
+    setStudioErrorRetry(null);
 
     try {
       const response = await apiFetch(`/api/projects/${projectId}/outline`, {
@@ -393,9 +398,8 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
         return;
       }
       console.error("Regenerate outline failed:", err);
-      setStudioError(
-        err instanceof Error ? err.message : "Failed to regenerate outline.",
-      );
+      setStudioError(toWorkspaceError(err, "Failed to regenerate outline."));
+      setStudioErrorRetry("regenerate-outline");
     } finally {
       setActiveGeneration(null);
     }
@@ -405,6 +409,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
     if (loadingVersion || activeGeneration) return;
     setLoadingVersion(outlineId);
     setStudioError(null);
+    setStudioErrorRetry(null);
 
     try {
       const response = await apiFetch(`/api/projects/${projectId}/outline`, {
@@ -433,8 +438,9 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
       }
       console.error("Load outline version failed:", err);
       setStudioError(
-        err instanceof Error ? err.message : "Failed to load outline version.",
+        toWorkspaceError(err, "Failed to load outline version."),
       );
+      setStudioErrorRetry(null);
     } finally {
       setLoadingVersion(null);
     }
@@ -459,6 +465,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
     });
     setNow(Date.now());
     setStudioError(null);
+    setStudioErrorRetry(null);
 
     try {
       const response = await apiFetch(`/api/projects/${projectId}/slides`, {
@@ -495,9 +502,8 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
         return;
       }
       console.error("Generate slides failed:", err);
-      setStudioError(
-        err instanceof Error ? err.message : "Failed to generate slides.",
-      );
+      setStudioError(toWorkspaceError(err, "Failed to generate slides."));
+      setStudioErrorRetry("generate-slides");
     } finally {
       setActiveGeneration(null);
     }
@@ -507,6 +513,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
     if (loadingDeckVersion || activeGeneration) return;
     setLoadingDeckVersion(versionId);
     setStudioError(null);
+    setStudioErrorRetry(null);
 
     try {
       const response = await apiFetch(`/api/projects/${projectId}/slides`, {
@@ -533,11 +540,19 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
         return;
       }
       console.error("Load deck version failed:", err);
-      setStudioError(
-        err instanceof Error ? err.message : "Failed to load deck version.",
-      );
+      setStudioError(toWorkspaceError(err, "Failed to load deck version."));
+      setStudioErrorRetry(null);
     } finally {
       setLoadingDeckVersion(null);
+    }
+  };
+
+  const handleStudioRetry = () => {
+    if (studioErrorRetry === "generate-outline") void handleGenerateOutline();
+    else if (studioErrorRetry === "regenerate-outline") {
+      void handleRegenerateOutline();
+    } else if (studioErrorRetry === "generate-slides") {
+      void handleGenerateSlides();
     }
   };
 
@@ -851,7 +866,11 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
               loadingVersion={loadingVersion}
               loadingDeckVersion={loadingDeckVersion}
               error={studioError}
-              onDismissError={() => setStudioError(null)}
+              onRetry={studioErrorRetry ? handleStudioRetry : undefined}
+              onDismissError={() => {
+                setStudioError(null);
+                setStudioErrorRetry(null);
+              }}
               onCollapse={() => setRight(true)}
               history={history}
             />

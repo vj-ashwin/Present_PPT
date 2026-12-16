@@ -14,6 +14,7 @@ import {
   type SlideImage,
 } from "@/lib/validation/slide-schema";
 import { generateJson } from "@/lib/generation/provider";
+import { isTypedProviderError } from "@/lib/generation/errors";
 import {
   getChunksBySourceIds,
   getProjectEmbeddingProviders,
@@ -66,6 +67,9 @@ export interface SlideGenerationInput {
   };
   intake: TeacherIntake;
   gapAnswers: GapAnswer[];
+  /** Absolute epoch ms by which all provider calls must stop. */
+  deadlineAt?: number;
+  requestId?: string;
   onProgress?: (
     progress: SlideGenerationProgressUpdate,
   ) => Promise<void> | void;
@@ -86,6 +90,8 @@ export interface SingleSlideRegenerationInput {
   slideId: string;
   instruction: string;
   intake?: TeacherIntake;
+  deadlineAt?: number;
+  requestId?: string;
 }
 
 export interface SingleSlideRegenerationResult {
@@ -292,6 +298,8 @@ async function generateBatch(
   intake: TeacherIntake,
   gapAnswers: GapAnswer[],
   passages: RetrievedChunk[],
+  deadlineAt?: number,
+  requestId?: string,
 ): Promise<GeneratedBatch> {
   let lastProblem = "";
 
@@ -316,7 +324,7 @@ async function generateBatch(
           ) + retryNote,
         temperature: 0.3,
         maxOutputTokens: 4096,
-      }, uid);
+      }, { uid, deadlineAt, requestId });
 
       const rawSlides = extractSlideArray(result.data);
       if (rawSlides.length === 0) {
@@ -344,6 +352,7 @@ async function generateBatch(
         model: result.model,
       };
     } catch (error) {
+      if (isTypedProviderError(error)) throw error;
       lastProblem = errorMessage(error);
     }
   }
@@ -446,7 +455,10 @@ function mergeBatchSlide(
  * Configured stock providers (Pixabay/Pexels) are preferred, with Wikimedia as
  * the keyless fallback; structural content falls back to a Mermaid diagram.
  */
-async function autoFillSlideVisuals(slide: Slide): Promise<Slide> {
+async function autoFillSlideVisuals(
+  slide: Slide,
+  options?: { uid?: string; deadlineAt?: number; requestId?: string },
+): Promise<Slide> {
   // Skip if slide already has an image or Mermaid diagram
   if (slide.image || slide.mermaidCode) return slide;
 
@@ -459,7 +471,7 @@ async function autoFillSlideVisuals(slide: Slide): Promise<Slide> {
     // Import dynamically so the generation module stays light for unit tests
     // and the stock/Wikimedia clients only load on the server.
     const { findAutoFillVisual } = await import("@/lib/visuals/auto-fill");
-    const visual = await findAutoFillVisual(slide);
+    const visual = await findAutoFillVisual(slide, options);
 
     if (!visual) return slide;
 
@@ -480,7 +492,14 @@ async function autoFillSlideVisuals(slide: Slide): Promise<Slide> {
       visualAutoFilled: true,
     };
   } catch (error) {
-    console.warn(`Failed to auto-fill visual for slide ${slide.id}:`, error);
+    if (isTypedProviderError(error)) throw error;
+    console.warn(
+      JSON.stringify({
+        event: "slide_visual_autofill_failed",
+        slideId: slide.id,
+        errorMessage: errorMessage(error).slice(0, 200),
+      }),
+    );
     return slide;
   }
 }
@@ -581,11 +600,14 @@ export async function generateSlideDeck(
         intake,
         gapAnswers,
         batchPassages,
+        input.deadlineAt,
+        input.requestId,
       );
       batchSlides = generated.slides;
       batchProviders.push(generated.provider);
       batchModels.push(generated.model);
     } catch (error) {
+      if (isTypedProviderError(error)) throw error;
       const message = errorMessage(error);
       const slideRange = `${batchStart + 1}-${batchStart + batch.length}`;
       warnings.push(
@@ -631,7 +653,11 @@ export async function generateSlideDeck(
   // Auto-fill missing visuals for all slides
   const slidesWithVisuals: Slide[] = [];
   for (const slide of mergedSlides) {
-    const slideWithVisuals = await autoFillSlideVisuals(slide);
+    const slideWithVisuals = await autoFillSlideVisuals(slide, {
+      uid,
+      deadlineAt: input.deadlineAt,
+      requestId: input.requestId,
+    });
     slidesWithVisuals.push(slideWithVisuals);
   }
 
@@ -856,7 +882,11 @@ export async function regenerateSlide(
           ) + retryNote,
         temperature: 0.3,
         maxOutputTokens: 4096,
-      }, uid);
+      }, {
+        uid,
+        deadlineAt: input.deadlineAt,
+        requestId: input.requestId,
+      });
 
       const rawSlide = extractSingleSlide(result.data);
       const repaired = rawSlide ? repairSlide(rawSlide) : null;
@@ -901,6 +931,7 @@ export async function regenerateSlide(
         passagesUsed: passages.length,
       };
     } catch (error) {
+      if (isTypedProviderError(error)) throw error;
       lastProblem = errorMessage(error);
     }
   }

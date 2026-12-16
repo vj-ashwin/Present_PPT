@@ -6,7 +6,11 @@ vi.mock("@/lib/firebase/client", () => ({
   }),
 }));
 
-import { ApiClientError, apiFetch } from "@/lib/api/client";
+import {
+  ApiClientError,
+  apiFetch,
+  isProvidersBusyError,
+} from "@/lib/api/client";
 
 function jsonResponse(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), {
@@ -97,5 +101,74 @@ describe("apiFetch error messages", () => {
       message: "Request failed with status 400.",
       status: 400,
     });
+  });
+
+  it("surfaces the message, code, and retry delay for a busy provider response", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse(
+          {
+            code: "PROVIDERS_BUSY",
+            message:
+              "The AI service is busy right now. Your daily outline credit was not used. Please try again in a minute.",
+            retryAfterSeconds: 45,
+          },
+          503,
+        ),
+      ),
+    );
+
+    const error = await apiFetch("/api/projects/p1/outline", {
+      method: "POST",
+    }).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(ApiClientError);
+    expect(isProvidersBusyError(error)).toBe(true);
+    expect(error).toMatchObject({
+      status: 503,
+      code: "PROVIDERS_BUSY",
+      retryAfterSeconds: 45,
+      message:
+        "The AI service is busy right now. Your daily outline credit was not used. Please try again in a minute.",
+    });
+  });
+
+  it("prefers message over error when both are present", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse({ message: "Primary message", error: "Legacy error" }, 400),
+      ),
+    );
+
+    await expect(apiFetch("/api/projects/p1/slides")).rejects.toMatchObject({
+      message: "Primary message",
+      status: 400,
+    });
+  });
+
+  it("classifies an invalid-key response as not a busy-provider error", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse(
+          {
+            code: "INVALID_API_KEY",
+            error:
+              "Your API key was rejected by Gemini. Update or remove it in Settings and try again.",
+          },
+          400,
+        ),
+      ),
+    );
+
+    const error = await apiFetch("/api/projects/p1/outline").catch(
+      (caught: unknown) => caught,
+    );
+
+    expect(error).toBeInstanceOf(ApiClientError);
+    expect((error as ApiClientError).code).toBe("INVALID_API_KEY");
+    expect(isProvidersBusyError(error)).toBe(false);
   });
 });

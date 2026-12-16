@@ -15,6 +15,8 @@ import {
   SLIDE_BATCH_SIZE,
 } from "@/lib/generation/slides";
 import { loadActiveOutline } from "@/lib/outline/store";
+import { createGenerationDeadline } from "@/lib/generation/deadline";
+import { getRequestId } from "@/lib/api/request-id";
 import { loadIntakeAndGaps } from "@/lib/outline/route-helpers";
 import {
   getChunksBySourceIds,
@@ -260,17 +262,9 @@ async function persistActiveDeck(
 }
 
 function slidesErrorResponse(error: unknown): NextResponse {
-  if (error instanceof ApiError) {
-    return errorResponse(error);
-  }
-
-  // Unknown failures (provider limits, malformed LLM output, Firestore) must
-  // surface their real cause; the generic fallback hides too much.
-  console.error("Slides API request failed:", error);
-  return NextResponse.json(
-    { error: errorMessage(error) || "The slides request failed." },
-    { status: 500 },
-  );
+  // Shared handler maps busy providers to 503 and invalid keys to 400 with one
+  // structured log line instead of dumping stacks or leaking raw failures.
+  return errorResponse(error);
 }
 
 async function loadValidatedActiveDeck(
@@ -442,7 +436,10 @@ export async function POST(request: NextRequest, context: RouteContext) {
     const totalBatches = Math.ceil(totalSlides / SLIDE_BATCH_SIZE);
     const startedAt = new Date().toISOString();
     let progressStarted = false;
-    await reserveQuota(uid, token, "ppt");
+    const reservation = await reserveQuota(uid, token, "ppt");
+    const shouldRefund = reservation?.status !== "bypassed";
+    const deadlineAt = createGenerationDeadline(maxDuration, "slides");
+    const requestId = getRequestId(request);
 
     try {
       await markSlideProgress(projectRef, {
@@ -468,6 +465,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
           },
           intake,
           gapAnswers,
+          deadlineAt,
+          requestId,
           onProgress: async (update) => {
             await markSlideProgress(projectRef, { ...update });
           },
@@ -529,12 +528,30 @@ export async function POST(request: NextRequest, context: RouteContext) {
           });
         } catch (progressError) {
           console.error(
-            "Failed to persist slide generation failure:",
-            progressError,
+            JSON.stringify({
+              event: "slide_progress_persist_failed",
+              requestId,
+              errorName:
+                progressError instanceof Error ? progressError.name : typeof progressError,
+            }),
           );
         }
       }
-      await refundQuota(uid, "ppt");
+      if (shouldRefund) {
+        try {
+          await refundQuota(uid, "ppt");
+        } catch (refundError) {
+          console.error(
+            JSON.stringify({
+              event: "quota_refund_failed",
+              action: "ppt",
+              requestId,
+              errorName:
+                refundError instanceof Error ? refundError.name : typeof refundError,
+            }),
+          );
+        }
+      }
       throw error;
     }
   } catch (error) {
@@ -544,7 +561,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
 export async function PUT(request: NextRequest, context: RouteContext) {
   try {
-    const uid = await requireUserId(request);
+    const token = await requireVerifiedToken(request);
+    const uid = token.uid;
     const { projectId } = await context.params;
 
     const projectRef = await getProjectRef(uid, projectId);
@@ -779,60 +797,78 @@ export async function PUT(request: NextRequest, context: RouteContext) {
       }
 
       const { intake } = await loadIntakeAndGaps(projectRef);
-      const token = await requireVerifiedToken(request);
-      await reserveQuota(uid, token, "regen");
-      let regenerated;
+      const reservation = await reserveQuota(uid, token, "regen");
+      const shouldRefund = reservation?.status !== "bypassed";
+      const deadlineAt = createGenerationDeadline(maxDuration, "slides");
+      const requestId = getRequestId(request);
+
       try {
-        regenerated = await regenerateSlide({
+        const regenerated = await regenerateSlide({
           uid,
           projectId,
           deck: currentDeck,
           slideId,
           instruction,
           intake: intake ?? undefined,
+          deadlineAt,
+          requestId,
         });
+        const { slide, provider, model, passagesUsed } = regenerated;
+
+        const updatedDeck = {
+          ...active.raw,
+          ...currentDeck,
+          slides: currentDeck.slides.map((candidate) =>
+            candidate.id === slideId ? slide : candidate,
+          ),
+        };
+
+        const stored = await persistActiveDeck(
+          projectRef,
+          active.versionId,
+          updatedDeck,
+        );
+        const history = await loadDeckHistory(projectRef);
+
+        return NextResponse.json(
+          {
+            deck: serializeDeckResponse(
+              {
+                ...currentDeck,
+                slides: currentDeck.slides.map((candidate) =>
+                  candidate.id === slideId ? slide : candidate,
+                ),
+                versionId: active.versionId,
+              } as SlideDeck,
+              active.versionId,
+              stored,
+            ),
+            history,
+            provider,
+            model,
+            passagesUsed,
+            message: "Slide regenerated.",
+          },
+          { headers: { "Cache-Control": "no-store" } },
+        );
       } catch (error) {
-        await refundQuota(uid, "regen");
+        if (shouldRefund) {
+          try {
+            await refundQuota(uid, "regen");
+          } catch (refundError) {
+            console.error(
+              JSON.stringify({
+                event: "quota_refund_failed",
+                action: "regen",
+                requestId,
+                errorName:
+                  refundError instanceof Error ? refundError.name : typeof refundError,
+              }),
+            );
+          }
+        }
         throw error;
       }
-      const { slide, provider, model, passagesUsed } = regenerated;
-
-      const updatedDeck = {
-        ...active.raw,
-        ...currentDeck,
-        slides: currentDeck.slides.map((candidate) =>
-          candidate.id === slideId ? slide : candidate,
-        ),
-      };
-
-      const stored = await persistActiveDeck(
-        projectRef,
-        active.versionId,
-        updatedDeck,
-      );
-      const history = await loadDeckHistory(projectRef);
-
-      return NextResponse.json(
-        {
-          deck: serializeDeckResponse(
-            {
-              ...currentDeck,
-              slides: currentDeck.slides.map((candidate) =>
-                candidate.id === slideId ? slide : candidate,
-              ),
-              versionId: active.versionId,
-            } as SlideDeck,
-            active.versionId,
-            stored,
-          ),
-          history,
-          provider,
-          model,
-          passagesUsed,
-          message: "Slide regenerated.",
-        },
-        { headers: { "Cache-Control": "no-store" } },
-      );
     }
 
     if (action === "load-version") {
