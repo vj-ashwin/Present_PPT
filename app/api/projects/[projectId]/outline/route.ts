@@ -292,7 +292,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       outlineId = versionRef.id;
       now = new Date().toISOString();
       outlineDoc = {
-        ...outline,
+        ...stripUndefined(outline),
         id: outlineId,
         approved: false,
         createdAt: FieldValue.serverTimestamp(),
@@ -534,7 +534,7 @@ export async function PUT(request: NextRequest, context: RouteContext) {
         outlineId = versionRef.id;
         now = new Date().toISOString();
         outlineDoc = {
-          ...outline,
+          ...stripUndefined(outline),
           id: outlineId,
           approved: false,
           createdAt: FieldValue.serverTimestamp(),

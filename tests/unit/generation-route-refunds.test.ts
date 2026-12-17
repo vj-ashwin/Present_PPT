@@ -152,6 +152,17 @@ function createFakeDb(initial: Record<string, DocData>) {
     doc(id?: string) {
       return makeDoc(`${base}/${id ?? "auto-id"}`);
     },
+    orderBy() {
+      return {
+        limit() {
+          return {
+            async get() {
+              return { docs: [] };
+            },
+          };
+        },
+      };
+    },
   });
 
   const db = {
@@ -342,6 +353,47 @@ describe("generation route credit refunds", () => {
 
     expect(response.status).toBe(500);
     expect(hoisted.refundQuota).not.toHaveBeenCalled();
+  });
+
+  it("outline POST strips undefined optional fields before persisting to Firestore", async () => {
+    const { db, writes } = createFakeDb({
+      [PROJECT_PATH]: {},
+      [`${PROJECT_PATH}/intake/answers`]: INTAKE,
+    });
+    hoisted.getAdminDb.mockReturnValue(db);
+    hoisted.generateOutline.mockResolvedValue({
+      title: "Kinematics",
+      learningObjectives: ["Describe motion"],
+      slides: [
+        {
+          id: "slide-1",
+          order: 0,
+          title: "Introduction",
+          layoutType: "Definition",
+          keyPoints: ["Point one"],
+          notes: undefined,
+          suggestedVisual: undefined,
+          sourceCitations: [],
+          estimatedMinutes: 3,
+        },
+      ],
+    });
+
+    const response = await outlinePost(
+      jsonRequest("http://localhost/api/projects/proj-1/outline", "POST", {}),
+      context,
+    );
+
+    expect(response.status).toBe(201);
+    const outlineWrites = writes.filter((write) =>
+      write.path.includes("/outlines/"),
+    );
+    expect(outlineWrites).toHaveLength(2);
+    for (const write of outlineWrites) {
+      const slides = write.data.slides as Array<Record<string, unknown>>;
+      expect(Object.hasOwn(slides[0], "notes")).toBe(false);
+      expect(Object.hasOwn(slides[0], "suggestedVisual")).toBe(false);
+    }
   });
 
   it("outline PUT regenerate refunds the reserved outline credit on failure", async () => {

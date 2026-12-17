@@ -2,6 +2,7 @@ import "server-only";
 
 import { z } from "zod";
 import {
+  LAYOUT_TYPES,
   OutlineSchema,
   validateOutline,
   repairOutline,
@@ -17,16 +18,7 @@ import { embedQueryForProviders } from "@/lib/retrieval/embedding";
 import type { TeacherIntake } from "@/lib/validation/intake-schema";
 import type { GapAnswer } from "@/lib/validation/intake-schema";
 
-const LAYOUT_TYPES = [
-  "Title",
-  "Definition",
-  "ConceptDiagram",
-  "FormulaExample",
-  "ComparisonTable",
-  "Flowchart",
-  "Summary",
-  "ExamQA",
-] as const;
+const LAYOUT_LIST = LAYOUT_TYPES.join("|");
 
 const OUTLINE_SYSTEM_PROMPT = `You are an expert teaching assistant helping a professor create a lecture slide outline.
 
@@ -36,7 +28,7 @@ CRITICAL CONSTRAINTS:
 - Exactly the number of slides the professor requested (or within the recommended range).
 - Each slide: ~40 words max, max 5 bullet points, max 8 words per bullet point.
 - Every slide MUST cite specific sources using the provided citation format.
-- Layout types are strictly limited to: Title, Definition, ConceptDiagram, FormulaExample, ComparisonTable, Flowchart, Summary, ExamQA.
+- Layout types are strictly limited to: ${LAYOUT_TYPES.join(", ")}.
 - Use the intake preferences: approach (theory_first/problem_first/mixed), worked examples count, show derivations, exam focus.
 - Incorporate the professor's gap answers to resolve ambiguities.
 
@@ -49,7 +41,7 @@ RESPOND WITH A SINGLE JSON OBJECT MATCHING THIS SCHEMA:
       "id": "string (unique, e.g., slide-1)",
       "order": 0,
       "title": "string (max 200 chars)",
-      "layoutType": "Title|Definition|ConceptDiagram|FormulaExample|ComparisonTable|Flowchart|Summary|ExamQA",
+      "layoutType": "${LAYOUT_LIST}",
       "keyPoints": ["string (max 200 chars)", ... max 5],
       "suggestedVisual": "optional string (max 500 chars) describing a diagram/visual to generate",
       "sourceCitations": [

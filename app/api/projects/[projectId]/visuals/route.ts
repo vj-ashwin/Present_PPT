@@ -8,6 +8,7 @@ import {
 } from "@/lib/firebase/api-auth";
 import { refundQuota, reserveQuota } from "@/lib/auth/quota";
 import { getAdminDb } from "@/lib/firebase/admin";
+import { stripUndefined } from "@/lib/firebase/strip-undefined";
 import {
   OutlineSchema,
   WikimediaImageSchema,
@@ -102,9 +103,7 @@ async function saveOutline(
   // Preserve document metadata (approved, createdAt, generation provider) while
   // replacing only the validated outline fields.
   const outlineDoc = {
-    ...raw,
-    ...outline,
-    id: outlineId,
+    ...stripUndefined({ ...raw, ...outline, id: outlineId }),
     updatedAt: FieldValue.serverTimestamp(),
   };
 
