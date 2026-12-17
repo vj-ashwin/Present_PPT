@@ -237,8 +237,20 @@ export async function buildPptxBuffer(options: ExportOptions): Promise<Buffer> {
     return 16;
   }
 
+  // PowerPoint only applies shrink-on-overflow after the text is edited, so the
+  // size is estimated here to keep long bullets inside their card on open.
+  function fitFontSize(bullets: string[], widthIn: number, heightIn: number, start: number): number {
+    for (let size = start; size > 11; size -= 1) {
+      const charsPerLine = Math.max(8, Math.floor((widthIn * 72) / (size * 0.52)));
+      const lines = bullets.reduce((total, bullet) => total + Math.max(1, Math.ceil(bullet.length / charsPerLine)), 0);
+      const needed = lines * ((size * 1.2 * 1.15) / 72) + bullets.length * (8 / 72);
+      if (needed <= heightIn) return size;
+    }
+    return 11;
+  }
+
   function renderBulletCard(slide: PptxGenJS.Slide, x: number, y: number, w: number, h: number, bullets: string[], options?: { fontSize?: number; color?: string; fontFace?: string }): void {
-    const fontSize = options?.fontSize ?? getBulletFontSize(bullets.length);
+    const fontSize = fitFontSize(bullets, w - 0.3 - 0.25, h - 0.24, options?.fontSize ?? getBulletFontSize(bullets.length));
     const color = options?.color ?? textColor;
     const fontFace = options?.fontFace ?? bodyFont.name;
 
@@ -355,10 +367,15 @@ export async function buildPptxBuffer(options: ExportOptions): Promise<Buffer> {
     // Layout-specific content
     switch (slide.layout) {
       case "Title": {
-        pptxSlide.addText(slide.title, { x: contentX, y: 2.0, w: contentW, h: 1.4, fontSize: 40, bold: true, color: primaryColor, fontFace: headingFont.name, align: "center", valign: "middle" });
-        pptxSlide.addShape(pres.ShapeType.rect, { x: contentX + contentW * 0.25, y: 3.6, w: contentW * 0.5, h: 0.04, fill: { color: accentColor } });
+        const coverVisual = slideHasVisual(slide);
+        const textW = coverVisual ? contentW * 0.55 : contentW;
+        if (coverVisual) {
+          placeVisual(slide, pptxSlide, contentX + textW + 0.3, 1.0, contentW - textW - 0.3, 3.4);
+        }
+        pptxSlide.addText(slide.title, { x: contentX, y: 2.0, w: textW, h: 1.4, fontSize: 40, bold: true, color: primaryColor, fontFace: headingFont.name, align: "center", valign: "middle" });
+        pptxSlide.addShape(pres.ShapeType.rect, { x: contentX + textW * 0.25, y: 3.6, w: textW * 0.5, h: 0.04, fill: { color: accentColor } });
         if (slide.subtitle) {
-          pptxSlide.addText(slide.subtitle, { x: contentX + contentW * 0.15, y: 3.8, w: contentW * 0.7, h: 0.7, fontSize: 20, color: mutedColor, fontFace: bodyFont.name, align: "center", lineSpacingMultiple: 1.5 });
+          pptxSlide.addText(slide.subtitle, { x: contentX + textW * 0.15, y: 3.8, w: textW * 0.7, h: 0.7, fontSize: 20, color: mutedColor, fontFace: bodyFont.name, align: "center", lineSpacingMultiple: 1.5 });
         }
         if (slide.bullets.length > 0) {
           const cardCount = Math.min(slide.bullets.length, 4);
@@ -541,12 +558,19 @@ export async function buildPptxBuffer(options: ExportOptions): Promise<Buffer> {
         const half = Math.ceil(bullets.length / 2);
         const leftBullets = leftItems.length > 0 ? leftItems : bullets.slice(0, half);
         const rightBullets = rightItems.length > 0 ? rightItems : bullets.slice(half);
-        const colW = (contentW - 0.3) / 2;
+        const hasVisual = slideHasVisual(slide);
+        // With a picture, the columns share the left 60% and the visual sits right.
+        const columnsW = hasVisual ? contentW * 0.6 : contentW;
+        const colW = (columnsW - 0.3) / 2;
         const leftX = contentX;
         const rightX = contentX + colW + 0.3;
         const cardH = Math.min(5.0, CONTENT_ZONE_BOTTOM - currentY - 0.2);
         renderBulletCard(pptxSlide, leftX, currentY, colW, cardH, leftBullets);
         renderBulletCard(pptxSlide, rightX, currentY, colW, cardH, rightBullets);
+        if (hasVisual) {
+          const visualX = contentX + columnsW + 0.25;
+          placeVisual(slide, pptxSlide, visualX, currentY, contentW - columnsW - 0.25, cardH);
+        }
         break;
       }
 

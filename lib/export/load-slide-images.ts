@@ -5,7 +5,7 @@ import {
   type PowerPointImage,
 } from "@/lib/images/process";
 import { isProjectImagePath, readImage } from "@/lib/images/slide-image-storage";
-import { safeFetchImage } from "@/lib/security/safe-fetch";
+import { RemoteImageError, safeFetchImage } from "@/lib/security/safe-fetch";
 import { resolveSlideVisual } from "@/lib/visuals/resolve-slide-visual";
 import type { SlideDeck } from "@/lib/validation/slide-schema";
 
@@ -22,16 +22,39 @@ export interface SlideImageLoaderDeps {
 
 const defaultDeps: SlideImageLoaderDeps = {
   readStored: readImage,
-  fetchRemote: async (url) => {
-    const host = new URL(url).hostname.toLowerCase();
-    const result = await safeFetchImage(url, {
-      headers: host.endsWith("pixabay.com")
-        ? { Referer: "https://pixabay.com/" }
-        : {},
-    });
-    return result.bytes;
-  },
+  fetchRemote: fetchWithRetry,
 };
+
+const RETRY_DELAYS_MS = [1500, 3500];
+const lastHostRequest = new Map<string, number>();
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Hosts such as Wikimedia answer 429 when several images come from them in a
+ * burst, so requests to one host are spaced out and rate limits or timeouts
+ * are retried with a short backoff before giving up.
+ */
+async function fetchWithRetry(url: string): Promise<Buffer> {
+  const origin = new URL(url).origin;
+  for (let attempt = 0; ; attempt += 1) {
+    const wait = (lastHostRequest.get(origin) ?? 0) + 600 - Date.now();
+    if (wait > 0) await sleep(wait);
+    lastHostRequest.set(origin, Date.now());
+
+    try {
+      // Many image hosts refuse requests without a same-site Referer.
+      const result = await safeFetchImage(url, {
+        headers: { Referer: `${origin}/` },
+        timeoutMs: 15_000,
+      });
+      return result.bytes;
+    } catch (error) {
+      const retryable = error instanceof RemoteImageError && error.retryable;
+      if (!retryable || attempt >= RETRY_DELAYS_MS.length) throw error;
+      await sleep(RETRY_DELAYS_MS[attempt]);
+    }
+  }
+}
 
 /**
  * Loads the bytes of every slide image the resolver picked, converted for
@@ -70,23 +93,28 @@ export async function loadSlideImages(
         ].filter((value, i, all): value is string =>
           Boolean(value) && all.indexOf(value) === i,
         );
+        let lastReason = "";
         for (const candidate of candidates) {
           try {
             bytes = await deps.fetchRemote(candidate);
             await toPowerPointImage(bytes);
             break;
-          } catch {
+          } catch (error) {
+            lastReason = error instanceof Error ? error.message : "unknown";
             bytes = null;
           }
         }
-        if (!bytes) throw new Error("Remote image unavailable.");
+        if (!bytes) throw new Error(lastReason || "Remote image unavailable.");
       }
       images[slide.id] = await toPowerPointImage(bytes);
-    } catch {
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : "";
       warnings.push({
         slideId: slide.id,
         slideNumber: index + 1,
-        message: `Slide ${index + 1}: Image could not be loaded.`,
+        message: `Slide ${index + 1}: Image could not be loaded${
+          reason ? ` (${reason.slice(0, 120)})` : ""
+        }.`,
       });
     }
   }

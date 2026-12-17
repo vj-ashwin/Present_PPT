@@ -152,12 +152,31 @@ describe("pptx export with images", () => {
       },
     });
     expect(images).toEqual({});
-    expect(warnings[0].message).toBe("Slide 1: Image could not be loaded.");
+    expect(warnings[0].message).toMatch(/^Slide 1: Image could not be loaded/);
 
     const buffer = await buildPptxBuffer({ deck, theme: resolveTheme(), slideImages: images });
     const zip = await JSZip.loadAsync(buffer);
     const xml = await zip.file("ppt/slides/slide1.xml")!.async("string");
     expect(xml).toContain("Image could not be loaded");
+  });
+
+  it("places the image beside the columns on a Two-column slide", async () => {
+    const deck = await makeDeck({
+      layout: "TwoColumn",
+      leftColumn: ["Left one"],
+      rightColumn: ["Right one"],
+      storedImage: stored,
+    });
+    const { images } = await loadSlideImages("p1", deck, new Set(), {
+      readStored: async () => pngBytes(400, 300),
+      fetchRemote: async () => Buffer.alloc(0),
+    });
+    const buffer = await buildPptxBuffer({ deck, theme: resolveTheme(), slideImages: images });
+    const zip = await JSZip.loadAsync(buffer);
+    const xml = await zip.file("ppt/slides/slide1.xml")!.async("string");
+    expect(xml).toContain("<p:pic>");
+    expect(xml).toContain("Left one");
+    expect(xml).toContain("Right one");
   });
 
   it("rejects a stored path outside the project", async () => {

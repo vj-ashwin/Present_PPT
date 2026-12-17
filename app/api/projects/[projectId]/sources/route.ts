@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { invalidateAllChunkCaches } from "@/lib/retrieval/vector";
 import {
   FieldValue,
   type DocumentReference,
@@ -1344,7 +1345,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
   }
 }
 
-export async function POST(request: NextRequest, context: RouteContext) {
+async function postHandler(request: NextRequest, context: RouteContext) {
   try {
     const token = await requireVerifiedToken(request);
     const uid = token.uid;
@@ -1390,7 +1391,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
   }
 }
 
-export async function DELETE(request: NextRequest, context: RouteContext) {
+async function deleteHandler(request: NextRequest, context: RouteContext) {
   let sourceId: string | null = null;
   let stage = "request";
 
@@ -1465,4 +1466,25 @@ export async function DELETE(request: NextRequest, context: RouteContext) {
     console.error("[sources] delete failed", { sourceId, stage, error });
     return errorResponse(error);
   }
+}
+
+async function withChunkCacheReset(
+  uidSource: NextRequest,
+  context: RouteContext,
+  handler: (request: NextRequest, context: RouteContext) => Promise<Response>,
+): Promise<Response> {
+  const { projectId } = await context.params;
+  try {
+    return await handler(uidSource, context);
+  } finally {
+    invalidateAllChunkCaches(projectId);
+  }
+}
+
+export async function POST(request: NextRequest, context: RouteContext) {
+  return withChunkCacheReset(request, context, postHandler);
+}
+
+export async function DELETE(request: NextRequest, context: RouteContext) {
+  return withChunkCacheReset(request, context, deleteHandler);
 }

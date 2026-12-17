@@ -1,23 +1,24 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
-import { getAdminStorage } from "@/lib/firebase/admin";
+import { getAdminDb } from "@/lib/firebase/admin";
+import { ApiError } from "@/lib/firebase/api-auth";
+import { makeThumbnailDataUrl } from "@/lib/images/process";
 import type { SlideDeck, StoredImage } from "@/lib/validation/slide-schema";
 
-const SIGNED_URL_TTL_MS = 6 * 60 * 60 * 1000;
+/**
+ * Slide images live in the server-only Firestore collection `slideImages`
+ * (no client rules grant access), so the app needs no Storage bucket and stays
+ * on the Spark plan. `storagePath` is kept as the logical key.
+ */
+const COLLECTION = "slideImages";
 
-function bucketName(): string {
-  const name =
-    process.env.FIREBASE_STORAGE_BUCKET ??
-    process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET;
-  if (!name) {
-    throw new Error("The Firebase Storage bucket is not configured.");
-  }
-  return name;
+function imageDocId(storagePath: string): string {
+  return storagePath.replace(/\//g, "~");
 }
 
-function bucket() {
-  return getAdminStorage().bucket(bucketName());
+function imageCollection() {
+  return getAdminDb().collection(COLLECTION);
 }
 
 export function projectImagePrefix(projectId: string): string {
@@ -56,62 +57,84 @@ export async function saveImage(
   data: Buffer,
   contentType: string,
 ): Promise<void> {
-  await bucket().file(storagePath).save(data, {
-    contentType,
-    resumable: false,
-    metadata: { cacheControl: "private, max-age=0" },
-  });
-}
-
-export async function readImage(storagePath: string): Promise<Buffer> {
-  const [contents] = await bucket().file(storagePath).download();
-  return contents;
-}
-
-export async function deleteImage(storagePath: string): Promise<void> {
   try {
-    await bucket().file(storagePath).delete({ ignoreNotFound: true });
+    const thumbnail = await makeThumbnailDataUrl(data);
+    await imageCollection()
+      .doc(imageDocId(storagePath))
+      .set({
+        path: storagePath,
+        projectId: storagePath.split("/")[1] ?? "",
+        data,
+        contentType,
+        thumbnail,
+        bytes: data.byteLength,
+        createdAt: new Date(),
+      });
   } catch (error) {
-    const code = (error as { code?: number }).code;
-    if (code !== 404) throw error;
+    console.error(
+      JSON.stringify({
+        event: "image_save_failed",
+        errorName: error instanceof Error ? error.name : typeof error,
+      }),
+    );
+    throw new ApiError("The image could not be saved. Try again.", 503);
   }
 }
 
-export async function deleteImagePrefix(prefix: string): Promise<void> {
-  await bucket().deleteFiles({ prefix, force: true });
+export async function readImage(storagePath: string): Promise<Buffer> {
+  const snapshot = await imageCollection().doc(imageDocId(storagePath)).get();
+  const data = snapshot.data()?.data as Uint8Array | undefined;
+  if (!snapshot.exists || !data) throw new Error("Stored image not found.");
+  return Buffer.from(data);
 }
 
-export async function signedReadUrl(storagePath: string): Promise<string> {
-  const [url] = await bucket()
-    .file(storagePath)
-    .getSignedUrl({
-      version: "v4",
-      action: "read",
-      expires: Date.now() + SIGNED_URL_TTL_MS,
-    });
-  return url;
+export async function deleteImage(storagePath: string): Promise<void> {
+  await imageCollection().doc(imageDocId(storagePath)).delete();
+}
+
+export async function deleteImagePrefix(prefix: string): Promise<void> {
+  const snapshot = await imageCollection()
+    .where("path", ">=", prefix)
+    .where("path", "<", `${prefix}\uf8ff`)
+    .select()
+    .get();
+  if (snapshot.empty) return;
+  const db = getAdminDb();
+  for (let index = 0; index < snapshot.docs.length; index += 400) {
+    const batch = db.batch();
+    for (const doc of snapshot.docs.slice(index, index + 400)) {
+      batch.delete(doc.ref);
+    }
+    await batch.commit();
+  }
+}
+
+async function readThumbnails(
+  paths: string[],
+): Promise<Map<string, string | undefined>> {
+  const result = new Map<string, string | undefined>();
+  if (paths.length === 0) return result;
+  const refs = paths.map((path) => imageCollection().doc(imageDocId(path)));
+  const snapshots = await getAdminDb().getAll(...refs);
+  snapshots.forEach((snapshot, index) => {
+    const thumbnail = snapshot.data()?.thumbnail;
+    result.set(paths[index], typeof thumbnail === "string" ? thumbnail : undefined);
+  });
+  return result;
 }
 
 export async function withDisplayUrl(
   projectId: string,
   image: StoredImage,
 ): Promise<StoredImage> {
-  if (!isProjectImagePath(projectId, image.storagePath)) {
-    const { displayUrl: _discard, ...rest } = image;
-    void _discard;
-    return rest;
-  }
+  const { displayUrl: _discard, ...rest } = image;
+  void _discard;
+  if (!isProjectImagePath(projectId, image.storagePath)) return rest;
   try {
-    return { ...image, displayUrl: await signedReadUrl(image.storagePath) };
-  } catch (error) {
-    console.error(
-      JSON.stringify({
-        event: "slide_image_sign_failed",
-        errorName: error instanceof Error ? error.name : typeof error,
-      }),
-    );
-    const { displayUrl: _discard, ...rest } = image;
-    void _discard;
+    const thumbnails = await readThumbnails([image.storagePath]);
+    const displayUrl = thumbnails.get(image.storagePath);
+    return displayUrl ? { ...rest, displayUrl } : rest;
+  } catch {
     return rest;
   }
 }
@@ -122,13 +145,26 @@ export async function attachDisplayUrls<T extends Pick<SlideDeck, "slides">>(
   deck: T,
 ): Promise<T> {
   if (!deck.slides.some((slide) => slide.storedImage)) return deck;
-  const slides = await Promise.all(
-    deck.slides.map(async (slide) =>
-      slide.storedImage
-        ? { ...slide, storedImage: await withDisplayUrl(projectId, slide.storedImage) }
-        : slide,
-    ),
-  );
+  const paths = deck.slides
+    .map((slide) => slide.storedImage?.storagePath)
+    .filter((path): path is string => Boolean(path))
+    .filter((path) => isProjectImagePath(projectId, path));
+  let thumbnails = new Map<string, string | undefined>();
+  try {
+    thumbnails = await readThumbnails(paths);
+  } catch {
+    // Missing thumbnails show the "could not be loaded" state in the editor.
+  }
+  const slides = deck.slides.map((slide) => {
+    if (!slide.storedImage) return slide;
+    const { displayUrl: _discard, ...rest } = slide.storedImage;
+    void _discard;
+    const displayUrl = thumbnails.get(slide.storedImage.storagePath);
+    return {
+      ...slide,
+      storedImage: displayUrl ? { ...rest, displayUrl } : rest,
+    };
+  });
   return { ...deck, slides };
 }
 

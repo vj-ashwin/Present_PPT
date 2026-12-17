@@ -9,6 +9,7 @@ import {
 } from "@/lib/images/client-image";
 import type { Slide } from "@/lib/validation/slide-schema";
 import { WikimediaImageDisplay } from "./wikimedia-image-picker";
+import { layoutShowsVisual } from "@/lib/visuals/resolve-slide-visual";
 import type { SlideImageController } from "./use-slide-image";
 
 interface SlideImagePanelProps {
@@ -171,6 +172,17 @@ export function SlideImagePanel({
           }}
         />
       </div>
+
+      {(stored || slide.image) && !layoutShowsVisual(slide.layout) ? (
+        <p
+          role="status"
+          className="mt-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+        >
+          This layout does not display images, so the image will not appear in
+          the preview or the .pptx. Switch to Definition or Two-column to show
+          it.
+        </p>
+      ) : null}
 
       {controller?.error ? (
         <div

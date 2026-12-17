@@ -57,6 +57,8 @@ async function autoFillSlideVisualsForExport(
   return { ...deck, slides: slidesWithVisuals };
 }
 
+export const maxDuration = 60;
+
 export async function POST(request: NextRequest, context: RouteContext) {
   try {
     const uid = await requireUserId(request);

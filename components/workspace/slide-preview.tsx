@@ -29,6 +29,8 @@ const SIDE_VISUAL_LAYOUTS = new Set<Slide["layout"]>([
   "Summary",
   "ExamQA",
   "WorkedExample",
+  "TwoColumn",
+  "Title",
 ]);
 
 /**

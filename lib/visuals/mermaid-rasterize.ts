@@ -84,14 +84,18 @@ export async function rasterizeAllDeckDiagrams(deck: {
     mermaidCode?: string;
     mermaidType?: string;
   }>;
-}): Promise<Record<string, string>> {
+}, onProgress?: (done: number, total: number) => void): Promise<Record<string, string>> {
   const result: Record<string, string> = {};
+  const total = deck.slides.filter((slide) => slide.mermaidCode).length;
+  let done = 0;
 
   // Load mermaid dynamically
   const mermaid = await loadMermaid();
 
   for (const slide of deck.slides) {
     if (!slide.mermaidCode) continue;
+    onProgress?.(done, total);
+    done += 1;
 
     try {
       // Render mermaid to SVG

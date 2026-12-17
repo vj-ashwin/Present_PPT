@@ -6,6 +6,7 @@ export type DetectedImageType = "png" | "jpeg" | "webp" | "gif";
 
 export const STORED_IMAGE_MAX_DIMENSION = 1920;
 const MAX_INPUT_PIXELS = 50_000_000;
+const MAX_STORED_BYTES = 850_000;
 
 const CONTENT_TYPES = {
   png: "image/png",
@@ -106,18 +107,70 @@ export async function prepareStoredImage(
           : pipeline.webp({ quality: 88 });
     const { data, info } = await encoded.toBuffer({ resolveWithObject: true });
 
-    return {
+    const first: StoredImageData = {
       buffer: data,
       contentType: CONTENT_TYPES[target],
       extension: EXTENSIONS[target],
       width: info.width,
       height: info.height,
     };
+    return data.byteLength <= MAX_STORED_BYTES
+      ? first
+      : await shrinkToLimit(input, info.width, info.height);
   } catch {
     throw new ImageValidationError(
       "The image could not be read. Try another PNG, JPEG, or WebP file.",
     );
   }
+}
+
+/**
+ * Slide images are kept in Firestore, whose documents cap at 1 MiB. Oversized
+ * images are re-encoded smaller (JPEG, or WebP when transparent).
+ */
+async function shrinkToLimit(
+  input: Buffer,
+  width: number,
+  height: number,
+): Promise<StoredImageData> {
+  const hasAlpha = Boolean((await sharp(input).metadata()).hasAlpha);
+  let scale = 0.85;
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const pipeline = sharp(input, { limitInputPixels: MAX_INPUT_PIXELS })
+      .rotate()
+      .resize({
+        width: Math.max(1, Math.round(width * scale)),
+        height: Math.max(1, Math.round(height * scale)),
+        fit: "inside",
+        withoutEnlargement: true,
+      });
+    const { data, info } = await (hasAlpha
+      ? pipeline.webp({ quality: 80 })
+      : pipeline.jpeg({ quality: 80 })
+    ).toBuffer({ resolveWithObject: true });
+    if (data.byteLength <= MAX_STORED_BYTES) {
+      return {
+        buffer: data,
+        contentType: hasAlpha ? CONTENT_TYPES.webp : CONTENT_TYPES.jpeg,
+        extension: hasAlpha ? "webp" : "jpg",
+        width: info.width,
+        height: info.height,
+      };
+    }
+    scale *= 0.8;
+  }
+  throw new ImageValidationError("The image is too detailed to store. Use a smaller image.");
+}
+
+/** Small JPEG data URL used for editor previews; the full image stays server-side. */
+export async function makeThumbnailDataUrl(input: Buffer): Promise<string> {
+  const data = await sharp(input, { limitInputPixels: MAX_INPUT_PIXELS })
+    .rotate()
+    .resize({ width: 640, height: 640, fit: "inside", withoutEnlargement: true })
+    .flatten({ background: "#ffffff" })
+    .jpeg({ quality: 72 })
+    .toBuffer();
+  return `data:image/jpeg;base64,${data.toString("base64")}`;
 }
 
 export interface PowerPointImage {

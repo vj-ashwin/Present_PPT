@@ -11,9 +11,13 @@ export class UnsafeUrlError extends Error {
 }
 
 export class RemoteImageError extends Error {
-  constructor(message: string) {
+  /** True for rate limits and timeouts, which are worth retrying. */
+  readonly retryable: boolean;
+
+  constructor(message: string, retryable = false) {
     super(message);
     this.name = "RemoteImageError";
+    this.retryable = retryable;
   }
 }
 
@@ -246,6 +250,7 @@ export async function safeFetchImage(
         signal.aborted
           ? "The image took too long to download."
           : "The image could not be downloaded.",
+        signal.aborted,
       );
     }
 
@@ -264,6 +269,7 @@ export async function safeFetchImage(
       await response.body?.cancel().catch(() => undefined);
       throw new RemoteImageError(
         `The image host responded with status ${response.status}.`,
+        response.status === 429 || response.status >= 500,
       );
     }
 

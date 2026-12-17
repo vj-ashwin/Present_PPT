@@ -178,3 +178,348 @@ before approval.
 
 Start with Phase 1 only.
 
+# OpenCode Prompts (run in order, one at a time)
+
+General rules for every prompt: be compact, do not re-explain the plan, show a diff summary only,
+run `npm run typecheck`, `npm run lint`, `npm run test`, `npm run build`, **commit locally but do NOT
+`git push` until I reply "approved"**.
+
+---
+
+## Prompt 1 - Debug production crash (ERR_REQUIRE_ESM)
+
+```
+Fix this Vercel production crash (private key was already updated, it is NOT the cause):
+
+Error: Failed to load external module firebase-admin-<hash>/auth: Error [ERR_REQUIRE_ESM]:
+require() of ES Module node_modules/jose/dist/webapi/index.js from
+node_modules/jwks-rsa/src/utils.js not supported.
+
+Diagnose first, then fix. Do not guess.
+
+1. Diagnose (report results briefly):
+   - `node -v`, `engines` in package.json, Next.js version, firebase-admin version
+   - `npm ls jose jwks-rsa firebase-admin` (which jose versions exist, who needs them)
+   - grep where firebase-admin is imported; confirm only server code imports it and routes using
+     it have `export const runtime = "nodejs"`.
+2. Fix, in this order, stopping when the production-mode test passes:
+   a. Set `"engines": {"node": "22.x"}` (Node >= 22.12 can require() ESM) and tell me to set
+      Node 22.x in Vercel Project Settings if it differs.
+   b. `next.config.ts`: add `serverExternalPackages: ["firebase-admin"]`.
+   c. If jose v6 is still resolved for jwks-rsa: add a SCOPED override so only jwks-rsa gets a
+      CommonJS-compatible jose, using the version range jwks-rsa declares (likely ^4.15.x):
+      `"overrides": { "jwks-rsa": { "jose": "<range from jwks-rsa package.json>" } }`
+      Do not add a global jose override unless my own code does not import jose. Reinstall
+      cleanly (delete node_modules + lockfile only if needed) and re-run `npm ls jose`.
+   d. Last resort: replace `getAuth().verifyIdToken` with token verification via `jose`
+      (ESM import) against Google's JWKS, keeping the same function signature.
+3. Verify with a PRODUCTION build, not dev: `npm run build && npm start`, then call the
+   auth-protected route with a real Firebase ID token and confirm no ERR_REQUIRE_ESM.
+4. Check env handling: FIREBASE_PRIVATE_KEY must be used as
+   `process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, "\n")`.
+5. Run typecheck, lint, test, build. Commit locally:
+   "fix(deploy): resolve firebase-admin jose ERR_REQUIRE_ESM on vercel".
+6. STOP. Show a short summary and wait for my approval before `git push`.
+```
+
+After approval + push: Vercel -> Settings -> General -> unpause, then test login on the live URL.
+
+---
+
+## Prompt 2 - Phase 9 (settings) + 9A (limits, admin file, limit disclosure)
+
+```
+Implement Phase 9 (settings) and 9A (usage limits + admin file + limit disclosure). Keep output compact.
+
+PHASE 9 - Settings
+- Gear icon in the header linking to /settings (protected route).
+- Sections: Profile (name, email, sign out), Daily limits & usage (used/left for PPT, outlines,
+  sources, slide regenerations; reset time midnight IST), API key (placeholder card, built in 9B),
+  Delete my data (confirm dialog).
+- Admins also see an "Admin" tab (today's total AI calls, PPTs, outlines, sources, per-user counts).
+
+PHASE 9A - Limits (server-side only; never trust the client)
+- `src/config/limits.ts` (single source of truth, also used by the UI text):
+  DAILY_PPT_LIMIT = 1, DAILY_OUTLINE_LIMIT = 3, DAILY_SOURCE_LIMIT = 3,
+  DAILY_SLIDE_REGENERATIONS = 15, DAILY_AI_CALLS_PER_USER, GLOBAL_DAILY_AI_CALL_CAP,
+  plus technical limits for everyone: MAX_FILE_MB, MAX_PAGES, MAX_INPUT_TOKENS_PER_PPT.
+- `src/config/admins.json`: ["ashwinvjkgi@gmail.com", "vidhiyavjv@gmail.com"]. Loader in
+  `src/lib/admins.ts` with `import "server-only"`; lower-case compare; optionally merge an
+  ADMIN_EMAILS env var. Admin check uses the VERIFIED Firebase ID token email with
+  email_verified = true. Never import the admin list in client code.
+- Who is limited: everyone who is NOT an admin and does NOT have a valid saved own API key (9B).
+  Admins and own-key users have NO caps (no daily limits, no global cap); still record usage.
+- Usage doc `usage/{uid}_{YYYY-MM-DD}` (Asia/Kolkata date):
+  { pptCount, outlineCount, sourceCount, regenCount, aiCalls }, plus
+  `usage_global/{YYYY-MM-DD}` { aiCalls }.
+- Counting rules, each done in a Firestore transaction (concurrent requests cannot both pass):
+  - PPT: reserve when deck generation starts; refund if it fails before producing a deck.
+  - Outline: count each AI outline generation (including regenerate outline); manual edits are free.
+  - Source: count when a source is added (file, YouTube, article, notebook); refund if ingestion
+    fails; deleting a source does not refund.
+  - Slide regeneration: count against DAILY_SLIDE_REGENERATIONS.
+- All model calls go through one wrapper `callModel()` that enforces the per-user and global
+  AI-call caps for limited users. On 429: exponential backoff (max 3), then a friendly
+  "capacity reached, try later or add your own API key" error.
+- Firestore rules: clients may read their own usage doc, never write it.
+
+DISCLOSURE - users must see limits BEFORE they start
+- First-login "Before you start" screen: lists the daily limits (1 PPT, 3 outlines, 3 sources),
+  reset time, and "No limits if you add your own Gemini/NVIDIA key". User must acknowledge once;
+  store `limitsAcknowledgedAt` on the user doc and block the app until acknowledged.
+- Persistent usage chip in the header: remaining PPT / outlines / sources.
+- Before each limited action show the remaining count; PPT generation needs a confirm dialog
+  ("This uses your 1 PPT for today").
+- When a limit is hit: name the limit, the reset time, and offer the own-key option.
+- Mention the limits on the landing/login page too.
+- All limit wording is generated from `limits.ts`, never hard-coded.
+
+TESTS: 2nd PPT blocked, 4th outline blocked, 4th source blocked, refunds work, admin and own-key
+bypass, concurrent requests, IST rollover, UI text matches limits.ts.
+Ask before adding Firebase App Check; if I say yes, wire reCAPTCHA-based App Check on API routes.
+
+Run typecheck, lint, test, build. Commit locally. STOP and wait for my approval before git push.
+```
+
+---
+
+## Prompt 3 - Phase 9B: Own-key gateway (stored encrypted server-side)
+
+```
+Implement Phase 9B: users can use their own Gemini or NVIDIA API key. Keep output compact.
+
+PROVIDERS
+- `ModelProvider` interface (generateJson, embed) with GeminiProvider and NvidiaProvider
+  (NVIDIA NIM, OpenAI-compatible endpoint https://integrate.api.nvidia.com/v1; keys start "nvapi-").
+  Verify current API details in the official docs before coding.
+- Structured output validated with zod; on invalid JSON retry once, then fail clearly.
+- IMPORTANT: embeddings differ per provider/model. Store `embeddingModel` on every chunk and
+  project; never mix models in one project's index. If the user changes provider, ask me whether
+  to lock the provider per project or offer a "re-index sources" action, before building it.
+
+KEY STORAGE (decided: encrypted, server-side, persists across logins and devices)
+- Encrypt with AES-256-GCM using KEY_ENCRYPTION_SECRET (env, 32 bytes); store ciphertext, IV, auth
+  tag and a `keyVersion` (so the secret can be rotated) in `users/{uid}/private/apiKeys`.
+  Firestore rules deny ALL client access to that path; only server code (Admin SDK) touches it.
+- Decrypt only inside server code at request time. Never log keys, never return a key to the
+  browser; UI shows only the last 4 characters.
+- "Test key" button does a cheap call and shows valid/invalid before saving. Remove-key button.
+- Detect 401/403 mid-generation: stop cleanly and ask the user to update the key.
+- If the key is removed or invalid, the user falls back to the daily limits from 9A.
+
+SETTINGS UI (inside the API key card)
+- Provider select (Gemini / NVIDIA), masked key input, Test, Save, Remove, status badge
+  ("Own key active - no daily limits").
+- Collapsible step-by-step guides (verify current steps/URLs before writing them):
+  Gemini: open aistudio.google.com/apikey, sign in, Create API key, copy it, paste here, Test, Save.
+  NVIDIA: open build.nvidia.com, sign in/create account, choose a model, Get API Key, copy the
+  nvapi-... key, paste here, Test, Save.
+- Notice: "Your key is stored encrypted on our server and used only to run your requests. You can
+  remove it anytime. Free-tier keys may let the provider use your content for product improvement;
+  check the provider's terms."
+- Also show this option on the limits screens ("No limits with your own key").
+
+LIMIT BEHAVIOUR
+- Valid own key => fully uncapped (no PPT/outline/source/regeneration limits, no global cap).
+- Technical limits (file size, pages, request timeouts) still apply to everyone.
+
+TESTS: encryption round-trip and key rotation, key never present in any API response or log,
+rules deny client reads, provider switch handling, invalid-key flow, uncapped behaviour,
+fallback to limits after key removal.
+Run typecheck, lint, test, build. Commit locally. STOP and wait for my approval before git push.
+```
+## Prompt - Phase 9C: Appearance (Light / Dark / System)
+
+Read `AGENTS.md`, `Plan.md` and `Prompt.md` first. Verify we are on the `phase-9` branch. Do NOT touch
+`main`, `Plan.md` or `Prompt.md`. Keep output compact. Implement Phase 9C:
+
+1. Theme engine (`app/layout.tsx`, `app/globals.css`, `lib/theme/theme-provider.tsx`)
+   - Modes: "light", "dark", "system". Default when nothing stored: "system".
+   - Persist in `localStorage` key `present_ppt_theme`. Wrap all storage access in try/catch and
+     validate the value; unknown values fall back to "system".
+   - Add a tiny blocking inline script in `<head>` that resolves the theme before first paint and sets
+     `data-theme` ("light" or "dark") and `color-scheme` on `<html>`; add `suppressHydrationWarning`
+     on `<html>`. No white flash on reload.
+   - Listen to `window.matchMedia("(prefers-color-scheme: dark)")` live, only while mode is "system".
+   - Update `<meta name="theme-color">` to match the resolved theme.
+   - Pure helper `resolveTheme(mode, systemPrefersDark)` so it is unit-testable.
+   - No new dependencies.
+2. Semantic tokens
+   - Define tokens in `globals.css` (background, surface, border, text, muted text, accent, danger,
+     success, focus ring) with light and dark values; migrate components from hard-coded colors to tokens.
+   - If Tailwind v4 is used, configure the dark variant to follow the `data-theme` attribute.
+   - Audit and theme: app shell/headers, /dashboard, /settings, /signin, 3-pane workspace (sources
+     panel, tabs, intake form, outline history, studio panel), modals/dialogs, inputs, selects, cards,
+     status badges (e.g. "Outline approved", "Active"), error banners (e.g. failed-request box),
+     toasts, scrollbars and public pages. Check text and control contrast for WCAG AA and keep a
+     visible focus ring.
+3. Slide Canvas Isolation
+   - The slide preview canvas, slide thumbnails, Mermaid diagram rendering and the .pptx / image export
+     must stay styled only by the deck's own slide theme and never change with app theme.
+   - If any export captures the DOM, force the light/slide-theme scope during capture. Export code must
+     not read app UI tokens.
+4. Settings Appearance card (`app/settings/page.tsx`)
+   - Add an "Appearance" section with three selectable options: Light, Dark, System.
+   - System shows the resolved OS theme, e.g. "System (currently Dark)", and is selected by default.
+   - Use radio-group semantics, keyboard navigation and an immediate apply on selection.
+5. Cross-device sync
+   - When signed in, also save the choice to `users/{uid}.preferences.theme` through the existing
+     server/user-doc pattern, and on login apply the saved value if it differs from local.
+   - Update Firestore rules so users can read/write only their own `preferences`. Signed-out users use
+     localStorage only.
+6. Tests (`tests/unit/phase9c-theme.test.ts`)
+   - Default resolves to "system"; system follows OS value; light/dark persist; corrupt or missing
+     storage falls back to "system"; OS change updates only when mode is "system"; slide canvas
+     styles are identical in light and dark; profile sync applies after login.
+7. Verify and commit
+   - Run `npm run typecheck`, `npm run lint`, `npm run test`, `npm run build`.
+   - Production check: with the OS in dark and light, reload /settings and the workspace and confirm no
+     flash; confirm an exported .pptx and a slide preview look identical in both modes.
+   - Commit locally: `feat(phase-9c): add Appearance settings (Light, Dark, System default)`.
+   - STOP. Show a short summary and wait for my approval, then push ONLY to `origin phase-9`.
+
+## Prompt - Phase 9D: Separate API key pools (admin vs public)
+
+Read AGENTS.md, Plan.md and Prompt.md first. Check the branch with `git branch`; never touch main,
+Plan.md or Prompt.md. Keep output compact. Implement Phase 9D:
+
+1. Pool resolution (`lib/generation/key-pools.ts`, server-only)
+   - `resolveKeySource(user)` returns one of: own key (valid saved user key), admin pool, public pool.
+     Admin = verified Firebase ID token email in the admins file with email_verified = true.
+   - Env vars: GEMINI_API_KEY_ADMIN, NVIDIA_API_KEY_ADMIN, GEMINI_API_KEY_PUBLIC, NVIDIA_API_KEY_PUBLIC.
+     Legacy GEMINI_API_KEY / NVIDIA_API_KEY act as the PUBLIC pool; admins use them only while admin
+     vars are missing, with a one-time warning log.
+   - Pools never fall back to each other. Own-key users never use pool keys.
+   - Refuse to enable a pool when the admin and public key values are identical (log a clear error).
+2. Wire into the generation layer
+   - Provider calls (text generation, embeddings, query embeddings, visuals, key-test script) receive
+     the resolved key source; keep the existing retry/fallback chain but only inside that source's keys.
+   - Free-limit checks (9A) still run before any provider call; pool keys are only touched after a
+     successful reservation or for admins.
+3. Usage and monitoring
+   - Count AI calls per pool: `usage_global/{date}_{pool}` with per-pool caps in limits config.
+     Errors or quota exhaustion in one pool must not change the other pool's state.
+   - Admin tab: per-pool calls today, last error time/code; never show keys.
+   - Structured logs include `pool` = admin | public | own, never key material.
+4. Tooling and docs
+   - `npm run check:models` tests each configured pool separately and prints OK/FAIL per pool.
+   - Update `.env.example` and README: explain the four variables, that Gemini limits apply per
+     Google Cloud project (create the admin key in a separate project), that the NVIDIA admin key
+     should come from a separate account, and how to set them in Vercel per environment.
+5. Tests
+   - Admin uses admin pool; normal user uses public pool; own-key user uses only own key.
+   - Simulated 429/503 on the public pool does not change admin behavior or counters.
+   - Pools never cross-fall-back; identical keys are rejected; legacy fallback warns once.
+   - Non-admin with a spoofed client flag or unverified email never gets the admin pool.
+6. Run typecheck, lint, test, build. Commit locally:
+   "feat(phase-9d): add separate admin and public API key pools".
+   STOP, summarize, and wait for my approval before pushing.
+
+## Prompt - Phase 9E: SerpApi image search + in-browser PPT Editor
+
+Read AGENTS.md, Plan.md and Prompt.md first. Check the branch; keep output compact. Do not start until
+9D is approved.
+
+1. Workspace tabs: 1. Intake, 2. Outline, 3. PPT Draft, 4. PPT Editor (locked until the draft exists).
+2. SerpApi Google Images search (server-only key SERPAPI_API_KEY) behind the visuals provider
+   interface. No scraping. Imports go through the safe image import route (SSRF checks, Storage,
+   attribution, "verify reuse rights" label). Separate per-user daily cap and cache; visible errors.
+3. PPT Editor: edit text, bullets, layout, image and diagram in the page, undo/redo, autosave,
+   citation inspection, and Export PPTX from the same tab. Preview and export share one layout
+   engine so they match.
+4. Tests: search provider mock, cap enforcement, import safety, editor state, export parity.
+5. Run typecheck, lint, test, build. Commit locally: "feat(phase-9e): add image search and PPT editor".
+   STOP and wait for my approval before pushing.
+
+## Prompt - Phase 9F: Professional UI polish (webpage and PPT)
+
+Do not start until 9E is approved.
+
+1. Webpage: consistent spacing and type scale, one accent colour, less clutter, clear empty, loading
+   and error states, light and dark verified.
+2. PPT: cleaner templates, consistent margins, auto-fit text, aligned columns, contained images,
+   no overlaps.
+3. Acceptance: review preview and exported .pptx for every layout with long text, images and
+   diagrams; no overflow or misalignment.
+4. Run typecheck, lint, test, build. Commit locally: "feat(phase-9f): polish webpage and PPT design".
+   STOP and wait for my approval before pushing.
+
+
+Phase 10A: Public site foundation (legal pages, guides, SEO, ads.txt)
+
+Run only after Phase 9 is approved and pushed, and after the custom domain is connected.
+
+Implement Phase 10A: a public, crawlable content layer for Google AdSense eligibility.
+Do NOT add any ad code in this phase. Keep output compact.
+
+RULES (AdSense policy): no ads or ad scripts on /signin, /settings, /projects/*, admin, modals,
+or loading/export screens. Public pages only, and only content-rich ones.
+
+1. Public route group (no auth required, server-rendered, crawlable):
+   - `/about`, `/contact` (real contact email from env CONTACT_EMAIL), `/privacy-policy`, `/terms`.
+   - Create privacy/terms page TEMPLATES with clearly marked placeholders for me to review. The
+     privacy policy must cover: Google sign-in/Firebase data, uploaded material and prompts sent to
+     Gemini/NVIDIA or the user's own key, encrypted API key storage and deletion, daily usage limits,
+     cookies and Google advertising (AdSense) with personalised ads, how to delete my data, contact.
+     Add a visible note in the file: "Review with a professional before publishing".
+   - Footer with these links on the landing page and public pages.
+2. Guides: MDX content system at `content/guides/*.mdx` with frontmatter
+   `{ title, description, date, reviewed: boolean }`. Routes `/guides` (list) and `/guides/[slug]`.
+   - Only `reviewed: true` guides are listed, routed, put in the sitemap, or eligible for ads.
+   - Create 2 SAMPLE files with `reviewed: false` and "WRITE ME" outlines only (no fake long
+     content). I will write the real guides myself.
+   - Build a small word-count helper; a guide under 600 words is not ad-eligible.
+3. Gallery: `/gallery` + `/gallery/[slug]` reading curated sample decks from `content/gallery/*.json`
+   (my own decks only; never read user projects). Same `reviewed` rule.
+4. SEO: `app/sitemap.ts` (public reviewed pages only), `app/robots.ts` (allow public pages and
+   Google crawlers; disallow /projects, /settings, /api, /admin), metadata + canonical URLs +
+   Open Graph on public pages, `noindex` on app routes.
+5. `public/ads.txt` with a placeholder line
+   `google.com, pub-XXXXXXXXXXXXXXXX, DIRECT, f08c47fec0942fa0` and a TODO comment file note in the
+   README telling me to replace XXXXXXXXXXXXXXXX with my publisher id.
+6. AdSense site verification: add support for a `NEXT_PUBLIC_ADSENSE_ACCOUNT` env var that renders
+   `<meta name="google-adsense-account" content="...">` on public pages only (NOT the ad script).
+7. Tests: unreviewed guides are hidden everywhere, sitemap contents, robots rules, no ad script or
+   verification meta on app routes.
+8. Run typecheck, lint, test, build. Commit locally:
+   "feat(public): add legal pages, guides, sitemap, robots and ads.txt scaffolding".
+   STOP and wait for my approval before `git push`.
+Prompt 5 - Phase 10C: AdSlot, consent and role-aware ad rules
+
+Run after you have written the guides, set up Google's Privacy & messaging (consent) in your AdSense account, and want to submit.
+
+Implement Phase 10C: policy-safe ad placement. Keep output compact.
+
+CONFIG: `src/config/ads.ts` with ADS_ALLOWED_ROUTE_PATTERNS = ["/guides/*", "/gallery/*"],
+MIN_WORDS_FOR_ADS = 600, slot ids from env. Env vars: NEXT_PUBLIC_ADSENSE_CLIENT_ID,
+NEXT_PUBLIC_ADS_ENABLED (default false), NEXT_PUBLIC_ADSENSE_SLOT_* .
+
+LOGIC: pure, unit-tested `shouldShowAds({ pathname, isAdmin, hasOwnKey, isProduction,
+consentReady, pageReviewed, wordCount, adsEnabled, clientIdSet })`. Ads show ONLY if the route is in
+the allowlist, the page is reviewed and long enough, the user is not an admin, the user has no
+own API key, the build is production, ads are enabled, and consent state is resolved.
+Never on /, /about, /contact, /privacy-policy, /terms, /signin, /settings, /projects/*, admin,
+modals, generation/export wait screens.
+
+COMPONENT: `<AdSlot slot="..." />`:
+- Renders NOTHING when shouldShowAds is false (no empty box).
+- Loads the AdSense script lazily, only on pages that render an AdSlot (not in the root layout).
+- Fixed min-height to avoid layout shift; small label exactly "Advertisement".
+- No auto-refresh, no pop-ups, no overlays, no floating boxes; not near buttons/navigation.
+- Use manual ad units only; make sure Auto ads are not enabled for app routes (note this for me).
+
+CONSENT: integrate Google's Privacy & messaging CMP (certified, TCF-compatible) for EEA/UK/CH users:
+load its message script only where ads can show, and do not request ads until consent state is
+resolved. Document in the README exactly which steps I must do in the AdSense dashboard.
+
+PLACEMENT: add at most 1-2 AdSlots inside guide/gallery pages, between content sections, clearly
+separated from content and navigation.
+
+SAFETY: dev/preview builds never load ad scripts; add a README note: never click my own ads.
+Tests: shouldShowAds matrix (every route class x admin/own-key/guest x reviewed/word count x consent),
+AdSlot renders nothing when disabled, script not present on app routes.
+Run typecheck, lint, test, build. Commit locally:
+"feat(ads): add role-aware AdSlot, consent handling and ad route rules".
+STOP and wait for my approval before `git push`.
+
+After the push: set NEXT_PUBLIC_ADS_ENABLED=false first, apply for AdSense, and enable it only after approval.

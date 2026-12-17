@@ -91,6 +91,21 @@ export function resolveSlideVisual(
   return { kind: "none", source: null, alt: "" };
 }
 
+/** Layouts that reserve a picture area in both the preview and the export. */
+const VISUAL_LAYOUTS = new Set<string>([
+  "Definition",
+  "Summary",
+  "ExamQA",
+  "WorkedExample",
+  "ConceptDiagram",
+  "TwoColumn",
+  "Title",
+]);
+
+export function layoutShowsVisual(layout: string): boolean {
+  return VISUAL_LAYOUTS.has(layout);
+}
+
 export function hasImageAndDiagram(slide: SlideVisualInput): boolean {
   return Boolean(
     (slide.storedImage || slide.image?.url) && slide.mermaidCode?.trim(),
