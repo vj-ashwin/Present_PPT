@@ -11,6 +11,10 @@ import { buildImageSearchQuery } from "@/lib/visuals/wikimedia";
 import { LAYOUT_LABELS, LAYOUT_TYPES } from "@/lib/validation/slide-schema";
 import { MermaidRenderer } from "./mermaid-renderer";
 import { WikimediaImageDisplay, WikimediaImagePicker } from "./wikimedia-image-picker";
+import {
+  hasImageAndDiagram,
+  resolveSlideVisual,
+} from "@/lib/visuals/resolve-slide-visual";
 
 interface SlideEditorFormProps {
   projectId: string;
@@ -333,6 +337,34 @@ export function SlideEditorForm({
           </button>
         )}
       </div>
+
+      {hasImageAndDiagram(slide) ? (
+        <div
+          role="group"
+          aria-label="Visual shown on the slide"
+          className="flex items-center gap-2 border-t border-slate-100 pt-4"
+        >
+          <span className="text-sm font-medium text-slate-700">Show on slide</span>
+          {(["image", "diagram"] as const).map((choice) => {
+            const active = resolveSlideVisual(slide).kind === choice;
+            return (
+              <button
+                key={choice}
+                type="button"
+                aria-pressed={active}
+                onClick={() => onChange({ visualPreference: choice })}
+                className={`rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
+                  active
+                    ? "border-blue-700 bg-blue-700 text-white"
+                    : "border-slate-300 text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                {choice === "image" ? "Use image" : "Use diagram"}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
 
       <div className="border-t border-slate-100 pt-4">
         <div className="flex items-center justify-between">

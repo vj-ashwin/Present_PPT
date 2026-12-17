@@ -130,7 +130,24 @@ export function StudioPane({
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
 
-      setNotice(`Exported "${deck.title}" as .pptx successfully.`);
+      const warningHeader = response.headers.get("X-Export-Warnings");
+      let warnings: string[] = [];
+      if (warningHeader) {
+        try {
+          const parsed: unknown = JSON.parse(decodeURIComponent(warningHeader));
+          if (Array.isArray(parsed)) {
+            warnings = parsed.filter((item): item is string => typeof item === "string");
+          }
+        } catch {
+          warnings = ["Some images could not be loaded."];
+        }
+      }
+
+      setNotice(
+        warnings.length > 0
+          ? `Exported "${deck.title}" as .pptx with warnings: ${warnings.join(" ")}`
+          : `Exported "${deck.title}" as .pptx successfully.`,
+      );
     } catch (error) {
       if (error instanceof ApiClientError && error.status === 401) {
         router.push("/signin");

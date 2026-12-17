@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { ApiError, errorResponse, requireUserId } from "@/lib/firebase/api-auth";
 import { getAdminDb } from "@/lib/firebase/admin";
 import { buildPptxBuffer } from "@/lib/export/pptx";
+import { loadSlideImages } from "@/lib/export/load-slide-images";
 import { loadActiveDeck } from "@/lib/projects/deck-store";
 import type { SlideDeck, Slide } from "@/lib/validation/slide-schema";
 import { resolveSlideTheme } from "@/lib/design/slide-themes";
@@ -10,10 +11,6 @@ import type { SlideTheme } from "@/lib/validation/theme-schema";
 type RouteContext = {
   params: Promise<{ projectId: string }>;
 };
-
-// Image fetching with retry logic (mirrors image-proxy route)
-const USER_AGENT = "Present_PPT/1.0 (https://github.com/vj-ashwin/Present_PPT; educational use)";
-const MAX_ATTEMPTS = 4;
 
 // Auto-fill missing photos as a safety net during export. Slide generation
 // already adds diagrams, but a diagram added here would have no client-side
@@ -28,7 +25,7 @@ async function autoFillSlideVisualsForExport(
   for (const slide of deck.slides) {
     // Never re-add a visual the teacher explicitly removed; `visualAutoFilled`
     // survives the removal so the export safety net knows to leave it alone.
-    if (slide.image || slide.mermaidCode || slide.visualAutoFilled) {
+    if (slide.image || slide.storedImage || slide.mermaidCode || slide.visualAutoFilled) {
       slidesWithVisuals.push(slide);
       continue;
     }
@@ -58,83 +55,6 @@ async function autoFillSlideVisualsForExport(
   }
 
   return { ...deck, slides: slidesWithVisuals };
-}
-
-interface FetchedImage {
-  base64: string;
-  contentType: string;
-}
-
-async function fetchImageWithRetry(url: string): Promise<FetchedImage | null> {
-  const headers: Record<string, string> = {
-    "User-Agent": USER_AGENT,
-    Accept: "image/*",
-  };
-
-  // Add referer for Pixabay
-  try {
-    const urlObj = new URL(url);
-    if (["pixabay.com", "www.pixabay.com", "cdn.pixabay.com"].includes(urlObj.hostname.toLowerCase())) {
-      headers.Referer = "https://pixabay.com/";
-    }
-  } catch {
-    // Ignore URL parsing errors
-  }
-
-  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
-    try {
-      const response = await fetch(url, { headers, cache: "no-store" });
-      const contentType = response.headers.get("content-type") ?? "";
-
-      if (response.ok && contentType.toLowerCase().startsWith("image/")) {
-        const declaredLength = Number(response.headers.get("content-length") ?? 0);
-        if (declaredLength > 8 * 1024 * 1024) return null;
-
-        const bytes = await response.arrayBuffer();
-        if (bytes.byteLength > 8 * 1024 * 1024) return null;
-
-        const base64 = Buffer.from(bytes).toString("base64");
-        return { base64, contentType };
-      }
-
-      const retryable = response.status === 429 || response.status >= 500;
-      if (!retryable) return null;
-    } catch {
-      // Network failures are retried below
-    }
-
-    if (attempt < MAX_ATTEMPTS) {
-      await new Promise((resolve) => setTimeout(resolve, 250 * attempt));
-    }
-  }
-
-  return null;
-}
-
-async function fetchSlideImages(
-  deck: SlideDeck
-): Promise<Record<string, { base64: string; contentType: string }>> {
-  const result: Record<string, { base64: string; contentType: string }> = {};
-
-  for (const slide of deck.slides) {
-    if (!slide.image) continue;
-
-    // Pixabay's full-size URL can expire while the thumbnail stays valid.
-    // Try the primary URL first, then fall back to the thumbnail.
-    const fetched =
-      (slide.image.url
-        ? await fetchImageWithRetry(slide.image.url)
-        : null) ??
-      (slide.image.thumbnailUrl
-        ? await fetchImageWithRetry(slide.image.thumbnailUrl)
-        : null);
-
-    if (fetched) {
-      result[slide.id] = fetched;
-    }
-  }
-
-  return result;
 }
 
 export async function POST(request: NextRequest, context: RouteContext) {
@@ -180,8 +100,12 @@ export async function POST(request: NextRequest, context: RouteContext) {
     // Auto-fill missing visuals as a safety net
     const deckWithVisuals = await autoFillSlideVisualsForExport(deck as SlideDeck);
 
-    // Fetch all slide images
-    const slideImages = await fetchSlideImages(deckWithVisuals as SlideDeck);
+    // Load every image the shared resolver picked; failures become warnings.
+    const { images: slideImages, warnings } = await loadSlideImages(
+      projectId,
+      deckWithVisuals as SlideDeck,
+      new Set(Object.keys(mermaidPngDataUrls)),
+    );
 
     // Build the PPTX buffer
     const nodeBuffer = await buildPptxBuffer({
@@ -209,6 +133,9 @@ export async function POST(request: NextRequest, context: RouteContext) {
         "Content-Disposition": `attachment; filename="${filename}"`,
         "Content-Length": String(arrayBuffer.byteLength),
         "Cache-Control": "no-store",
+        ...(warnings.length > 0
+          ? { "X-Export-Warnings": encodeURIComponent(JSON.stringify(warnings.map((w) => w.message).slice(0, 20))) }
+          : {}),
       },
     });
   } catch (error) {
