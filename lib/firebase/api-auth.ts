@@ -131,6 +131,7 @@ function sanitizeLogMessage(message: string): string {
   // Never log secrets that might appear in transport error strings.
   return message
     .replace(/AIza[\w-]+/g, "[redacted]")
+    .replace(/\bAQ\.[A-Za-z0-9._-]{10,}/g, "[redacted]")
     .replace(/nvapi-[A-Za-z0-9_-]+/g, "[redacted]")
     .replace(/Bearer\s+\S+/gi, "Bearer [redacted]");
 }

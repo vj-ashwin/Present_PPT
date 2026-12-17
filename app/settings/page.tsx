@@ -314,7 +314,7 @@ export default function SettingsPage() {
                     id="gemini-api-key"
                     type="password"
                     autoComplete="off"
-                    placeholder="AIza…"
+                    placeholder="AIza… or AQ.…"
                     value={geminiKey}
                     onChange={(event) => setGeminiKey(event.target.value)}
                     className="min-w-0 flex-1 rounded-md border border-slate-300 px-3 py-2 text-sm"
@@ -379,7 +379,7 @@ export default function SettingsPage() {
                     <ol className="mt-1 list-decimal pl-5">
                       <li>Open <a className="text-blue-700 underline" href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">Google AI Studio</a> and sign in.</li>
                       <li>Select or create a Google Cloud project.</li>
-                      <li>Choose Create API key, then copy the <code>AIza...</code> key.</li>
+                      <li>Choose Create API key, then copy the key (starts with <code>AIza...</code> or <code>AQ....</code>).</li>
                       <li>Paste it above, then select Verify &amp; Save.</li>
                     </ol>
                   </div>

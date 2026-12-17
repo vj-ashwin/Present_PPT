@@ -37,4 +37,21 @@ describe("Phase 9B BYOK vault", () => {
     const { loadByokKeys } = await import("../../lib/auth/byok");
     expect(typeof loadByokKeys).toBe("function");
   });
+
+  it("accepts both classic AIza and newer AQ. Gemini key formats", async () => {
+    const { testByokKey } = await import("../../lib/auth/key-test");
+    const fetchMock = vi.fn(
+      async () => new Response(JSON.stringify({}), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      expect(await testByokKey("gemini", "AIzaTestGeminiKey1234")).toBe(true);
+      expect(await testByokKey("gemini", "AQ.Ab8TestGeminiKey1234567890")).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(await testByokKey("gemini", "not-a-valid-prefix")).toBe(false);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

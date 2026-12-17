@@ -6,6 +6,10 @@ import {
   getNvidiaBaseUrl,
 } from "@/lib/generation/models";
 
+// Google AI Studio issues both classic `AIza...` keys and newer `AQ....`
+// keys; both authenticate against the Gemini API.
+const GEMINI_KEY_PATTERN = /^(?:AIza[\w-]+|AQ\.[A-Za-z0-9._-]+)$/;
+
 // Verification always uses the verified live defaults rather than legacy
 // GEMINI_MODEL/NVIDIA_MODEL env overrides that may point at retired models.
 export async function testByokKey(
@@ -13,7 +17,7 @@ export async function testByokKey(
   apiKey: string,
 ): Promise<boolean> {
   if (provider === "gemini") {
-    if (!/^AIza[\w-]+/.test(apiKey)) return false;
+    if (!GEMINI_KEY_PATTERN.test(apiKey)) return false;
     try {
       const response = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(DEFAULT_GEMINI_MODEL)}:generateContent`,
