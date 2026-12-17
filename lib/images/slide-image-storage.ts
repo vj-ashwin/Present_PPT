@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { getAdminStorage } from "@/lib/firebase/admin";
 import type { SlideDeck, StoredImage } from "@/lib/validation/slide-schema";
 
-const SIGNED_URL_TTL_MS = 30 * 60 * 1000;
+const SIGNED_URL_TTL_MS = 6 * 60 * 60 * 1000;
 
 function bucketName(): string {
   const name =
@@ -25,7 +25,7 @@ export function projectImagePrefix(projectId: string): string {
 }
 
 export function slideImagePrefix(projectId: string, slideId: string): string {
-  return `${projectImagePrefix(projectId)}${slideId}/`;
+  return `${projectImagePrefix(projectId)}${safeSlideSegment(slideId)}/`;
 }
 
 /** A stored path is valid only inside its own project's slide folder. */

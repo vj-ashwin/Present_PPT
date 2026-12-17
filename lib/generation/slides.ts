@@ -916,6 +916,10 @@ export async function regenerateSlide(
           : slide.image
             ? { image: slide.image }
             : {}),
+        ...(slide.storedImage ? { storedImage: slide.storedImage } : {}),
+        ...(slide.visualPreference
+          ? { visualPreference: slide.visualPreference }
+          : {}),
         citations: reconcileCitations(
           repaired.citations,
           passages,

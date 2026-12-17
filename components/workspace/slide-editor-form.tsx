@@ -10,7 +10,9 @@ import type { MermaidDiagram } from "@/lib/validation/outline-schema";
 import { buildImageSearchQuery } from "@/lib/visuals/wikimedia";
 import { LAYOUT_LABELS, LAYOUT_TYPES } from "@/lib/validation/slide-schema";
 import { MermaidRenderer } from "./mermaid-renderer";
-import { WikimediaImageDisplay, WikimediaImagePicker } from "./wikimedia-image-picker";
+import { WikimediaImagePicker } from "./wikimedia-image-picker";
+import { SlideImagePanel } from "./slide-image-panel";
+import type { SlideImageController } from "./use-slide-image";
 import {
   hasImageAndDiagram,
   resolveSlideVisual,
@@ -21,6 +23,7 @@ interface SlideEditorFormProps {
   projectSubject?: string;
   slide: Slide;
   onChange: (patch: Partial<Slide>) => void;
+  imageController?: SlideImageController;
 }
 
 const MERMAID_TYPES: Array<{ value: MermaidDiagram["type"]; label: string }> = [
@@ -99,6 +102,7 @@ export function SlideEditorForm({
   projectSubject,
   slide,
   onChange,
+  imageController,
 }: SlideEditorFormProps) {
   const [showImagePicker, setShowImagePicker] = useState(false);
   // Keep the diagram editor open when a teacher clears the code. An empty
@@ -292,51 +296,12 @@ export function SlideEditorForm({
         />
       </div>
 
-      <div className="border-t border-slate-100 pt-4">
-        <div className="flex items-center justify-between">
-          <span className="text-sm font-medium text-slate-700">Image</span>
-          {slide.image && (
-            <button
-              type="button"
-              onClick={() => onChange({ image: undefined })}
-              className="text-xs font-medium text-red-700 underline underline-offset-4 hover:text-red-800"
-            >
-              Remove
-            </button>
-          )}
-        </div>
-
-        {slide.image ? (
-          <div className="mt-2">
-            <WikimediaImageDisplay
-              image={slide.image}
-              onChange={() => setShowImagePicker(true)}
-            />
-          </div>
-        ) : (
-          <button
-            type="button"
-            onClick={() => setShowImagePicker(true)}
-            className="mt-2 flex w-full items-center justify-center gap-2 rounded-md border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
-          >
-            <svg
-              className="h-4 w-4"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-              aria-hidden="true"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"
-              />
-            </svg>
-            Search, paste, or add a photo
-          </button>
-        )}
-      </div>
+      <SlideImagePanel
+        slide={slide}
+        controller={imageController}
+        onChange={onChange}
+        onOpenPicker={() => setShowImagePicker(true)}
+      />
 
       {hasImageAndDiagram(slide) ? (
         <div
@@ -464,7 +429,20 @@ export function SlideEditorForm({
                 suggestedVisual: slide.suggestedVisual,
                 subject: projectSubject,
               })}
-              onSelect={(image) => {
+              onSelect={async (image) => {
+                if (image?.source === "external" && imageController) {
+                  // Import into our own storage so the image stays stable and
+                  // reaches the exported deck.
+                  return imageController.importExternal({
+                    url: image.url,
+                    attribution: image.attribution,
+                    alt: image.description ?? image.title,
+                  });
+                }
+                if (image && slide.storedImage && imageController) {
+                  // The server owns stored images; remove it before switching.
+                  if (!(await imageController.remove())) return false;
+                }
                 onChange({ image: image ?? undefined });
                 return true;
               }}

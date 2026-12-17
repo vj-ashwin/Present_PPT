@@ -27,6 +27,7 @@ import { extractPptxTheme } from "@/lib/design/pptx-theme";
 import { SOURCE_MAX_FILE_BYTES } from "@/lib/sources/upload-limits";
 import { SlidePreview } from "./slide-preview";
 import { SlideEditorForm } from "./slide-editor-form";
+import { useSlideImage } from "./use-slide-image";
 import { SlidePassages } from "./slide-passages";
 import { SlideList } from "./slide-list";
 import { SlideGenerationProgressView } from "./slide-generation-progress";
@@ -86,6 +87,10 @@ function slideEditSignature(slide: Slide): unknown {
     mermaidCode: slide.mermaidCode ?? null,
     mermaidType: slide.mermaidType ?? null,
     image: slide.image ?? null,
+    storedImage: slide.storedImage
+      ? { ...slide.storedImage, displayUrl: undefined }
+      : null,
+    visualPreference: slide.visualPreference ?? null,
     speakerNotes: slide.speakerNotes ?? null,
     citations: slide.citations,
     estimatedMinutes: slide.estimatedMinutes,
@@ -197,6 +202,13 @@ export function SlidesTab({
       onDeckChange(next);
     },
     [onDeckChange],
+  );
+
+  const slideImage = useSlideImage(
+    projectId,
+    selectedSlide?.id ?? null,
+    updateSlide,
+    () => router.replace("/signin"),
   );
 
   const performSave = useCallback(async (): Promise<boolean> => {
@@ -767,7 +779,11 @@ export function SlidesTab({
 
             {selectedSlide ? (
               <>
-                <SlidePreview slide={selectedSlide} theme={activeTheme} />
+                <SlidePreview
+                  slide={selectedSlide}
+                  theme={activeTheme}
+                  pendingImage={slideImage.pending}
+                />
 
                 <SlideEditorForm
                   key={`${deck.deckId}:${selectedSlide.id}`}
@@ -775,6 +791,7 @@ export function SlidesTab({
                   projectSubject={projectSubject}
                   slide={selectedSlide}
                   onChange={handleSlideChange}
+                  imageController={slideImage}
                 />
 
                 <section className="rounded-lg border border-slate-200 bg-white p-4">
