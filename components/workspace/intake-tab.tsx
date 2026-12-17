@@ -6,6 +6,13 @@ import { Spinner } from "@/components/ui/spinner";
 import { useRequireAuth } from "@/components/ui/use-auth";
 import { apiFetch, ApiClientError } from "@/lib/api/client";
 import { GenerationErrorAlert, messageError, toWorkspaceError, type WorkspaceError } from "./generation-error";
+import { QuotaGateNotice } from "./quota-gate-notice";
+import { FREE_LIMIT_ZERO_CODE } from "@/config/limit-copy";
+import {
+  quotaActionButtonLabel,
+  quotaActionGate,
+  type QuotaSnapshot,
+} from "@/lib/limits/quota-display";
 import {
   TeacherIntakeSchema,
   GapDetectionSchema,
@@ -64,9 +71,17 @@ interface IntakeTabProps {
   projectId: string;
   onSave?: () => void;
   onGapsChange?: (gaps: LoadedGaps | null) => void;
+  quota?: QuotaSnapshot | null;
+  onQuotaRefresh?: () => void;
 }
 
-export function IntakeTab({ projectId, onSave, onGapsChange }: IntakeTabProps) {
+export function IntakeTab({
+  projectId,
+  onSave,
+  onGapsChange,
+  quota,
+  onQuotaRefresh,
+}: IntakeTabProps) {
   const router = useRouter();
   const { user, loading: authLoading } = useRequireAuth();
 
@@ -83,6 +98,7 @@ export function IntakeTab({ projectId, onSave, onGapsChange }: IntakeTabProps) {
   const [gapAnswers, setGapAnswers] = useState<Record<string, string>>({});
   const [topic, setTopic] = useState("");
   const [topicTouched, setTopicTouched] = useState(false);
+  const gapGate = quotaActionGate(quota, "aiCall");
 
   useEffect(() => {
     if (authLoading || !user || !projectId) return;
@@ -246,6 +262,15 @@ export function IntakeTab({ projectId, onSave, onGapsChange }: IntakeTabProps) {
 
     if (detecting || saving) return;
 
+    if (gapGate.blocked) {
+      setGapError({
+        message: gapGate.message ?? "Gap detection is unavailable.",
+        code: gapGate.zero ? FREE_LIMIT_ZERO_CODE : "QUOTA_EXCEEDED",
+      });
+      setGapErrorRetry(null);
+      return;
+    }
+
     setGapError(null);
     setGapErrorRetry(null);
     setError(null);
@@ -267,6 +292,7 @@ export function IntakeTab({ projectId, onSave, onGapsChange }: IntakeTabProps) {
 
       setGaps(parsed.data);
       onGapsChange?.(parsed.data);
+      onQuotaRefresh?.();
       setSaveSucceeded(false);
 
       const allowedKeys = new Set(
@@ -284,8 +310,17 @@ export function IntakeTab({ projectId, onSave, onGapsChange }: IntakeTabProps) {
         router.replace("/signin");
         return;
       }
-      setGapError(toWorkspaceError(err, "Failed to detect gaps."));
-      setGapErrorRetry("detect");
+      const workspaceError = toWorkspaceError(err, "Failed to detect gaps.");
+      setGapError(workspaceError);
+      if (
+        workspaceError.code === FREE_LIMIT_ZERO_CODE ||
+        workspaceError.code === "QUOTA_EXCEEDED"
+      ) {
+        onQuotaRefresh?.();
+      }
+      setGapErrorRetry(
+        workspaceError.code === FREE_LIMIT_ZERO_CODE ? null : "detect",
+      );
     } finally {
       setDetecting(false);
     }
@@ -728,7 +763,7 @@ export function IntakeTab({ projectId, onSave, onGapsChange }: IntakeTabProps) {
           <button
             type="button"
             onClick={handleDetectGaps}
-            disabled={detecting || saving || !topic.trim()}
+            disabled={detecting || saving || !topic.trim() || gapGate.blocked}
             className="inline-flex items-center justify-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
           >
             {detecting ? (
@@ -737,10 +772,14 @@ export function IntakeTab({ projectId, onSave, onGapsChange }: IntakeTabProps) {
                 Detecting gaps…
               </>
             ) : (
-              "Detect Gaps"
+              quotaActionButtonLabel(quota, "aiCall", "Detect Gaps")
             )}
           </button>
         </div>
+
+        {gapGate.blocked ? (
+          <QuotaGateNotice gate={gapGate} className="mt-4" />
+        ) : null}
 
         {gapError ? (
           <GenerationErrorAlert

@@ -12,6 +12,7 @@ import {
   LIMIT_RESET_ZONE,
   QUOTA_LABELS,
 } from "@/config/limits";
+import { FREE_LIMIT_ZERO_MESSAGE } from "@/config/limit-copy";
 import { isAdminEmail } from "@/config/admins";
 import { getAdminDb } from "@/lib/firebase/admin";
 import { hasByokKey } from "@/lib/auth/byok";
@@ -34,6 +35,7 @@ export interface QuotaStatus {
   hasOwnKey: boolean;
   usage: UsageCounts;
   remaining: UsageCounts;
+  limits: UsageCounts;
   resetZone: typeof LIMIT_RESET_ZONE;
 }
 
@@ -47,6 +49,15 @@ export class QuotaExceededError extends Error {
   ) {
     super(messageText);
     this.name = "QuotaExceededError";
+  }
+}
+
+export class FreeLimitZeroError extends Error {
+  readonly code = "FREE_LIMIT_ZERO";
+
+  constructor(readonly action: QuotaAction) {
+    super(FREE_LIMIT_ZERO_MESSAGE);
+    this.name = "FreeLimitZeroError";
   }
 }
 
@@ -153,6 +164,14 @@ export async function getQuotaStatus(
       : Math.max(0, DAILY_AI_CALLS_PER_USER - usage.aiCalls),
   };
 
+  const limits: UsageCounts = {
+    pptCount: DAILY_PPT_LIMIT,
+    outlineCount: DAILY_OUTLINE_LIMIT,
+    sourceCount: DAILY_SOURCE_LIMIT,
+    regenCount: DAILY_SLIDE_REGENERATIONS,
+    aiCalls: DAILY_AI_CALLS_PER_USER,
+  };
+
   return {
     uid,
     date,
@@ -161,8 +180,26 @@ export async function getQuotaStatus(
     hasOwnKey: isByok,
     usage,
     remaining,
+    limits,
     resetZone: LIMIT_RESET_ZONE,
   };
+}
+
+/**
+ * Checks only whether an action is enabled for this user without consuming or
+ * touching quota. Split file uploads reserve once at init, so later parts use
+ * this to honour a zero-limit shutdown before any adapter or embedding call.
+ */
+export async function assertFreeActionEnabled(
+  uid: string,
+  token: DecodedIdToken,
+  action: QuotaAction,
+): Promise<void> {
+  if (verifiedAdminFromToken(token)) return;
+  if (await hasByokKey(uid)) return;
+  if (limitForAction(action) <= 0) {
+    throw new FreeLimitZeroError(action);
+  }
 }
 
 /**
@@ -177,6 +214,17 @@ export async function reserveQuota(
 ): Promise<{ usage: UsageCounts; status: "reserved" | "bypassed" }> {
   const isAdmin = verifiedAdminFromToken(token);
   const isByok = !isAdmin && await hasByokKey(uid);
+
+  if (isAdmin || isByok) {
+    return { usage: usageFromData(undefined), status: "bypassed" };
+  }
+
+  // A configured limit of 0 disables the action for free users entirely. Throw
+  // before touching Firestore or letting any route reach a provider call.
+  if (limitForAction(action) <= 0) {
+    throw new FreeLimitZeroError(action);
+  }
+
   const date = istDateKey(now);
   const db = getAdminDb();
   const nestedRef = db.collection("users").doc(uid).collection("usage").doc(date);
@@ -184,10 +232,6 @@ export async function reserveQuota(
   const legacyRef = db.collection("usage").doc(`${uid}_${date}`);
   const globalRef = db.collection("usage_global").doc(date);
   const resetAt = nextIstMidnight(now).toISOString();
-
-  if (isAdmin || isByok) {
-    return { usage: usageFromData(undefined), status: "bypassed" };
-  }
 
   const usage = await db.runTransaction(async (transaction) => {
     const [nestedSnapshot, legacySnapshot, globalSnapshot] = await Promise.all([

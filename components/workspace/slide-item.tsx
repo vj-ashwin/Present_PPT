@@ -5,6 +5,13 @@ import { useRouter } from "next/navigation";
 import { Spinner } from "@/components/ui/spinner";
 import { apiFetch, ApiClientError } from "@/lib/api/client";
 import { GenerationErrorAlert, toWorkspaceError, type WorkspaceError } from "./generation-error";
+import { QuotaGateNotice } from "./quota-gate-notice";
+import { FREE_LIMIT_ZERO_CODE } from "@/config/limit-copy";
+import {
+  quotaActionButtonLabel,
+  quotaActionGate,
+  type QuotaSnapshot,
+} from "@/lib/limits/quota-display";
 import { type SlideOutline, type LayoutType, type WikimediaImage } from "@/lib/validation/outline-schema";
 import { buildImageSearchQuery } from "@/lib/visuals/wikimedia";
 import { MermaidRenderer } from "./mermaid-renderer";
@@ -37,6 +44,8 @@ interface SlideItemProps {
   projectId: string;
   projectSubject?: string;
   onSlideUpdate: (slide: SlideOutline) => void;
+  quota?: QuotaSnapshot | null;
+  onQuotaRefresh?: () => void;
 }
 
 interface VisualState {
@@ -77,8 +86,11 @@ export function SlideItem({
   projectId,
   projectSubject,
   onSlideUpdate,
+  quota,
+  onQuotaRefresh,
 }: SlideItemProps) {
   const router = useRouter();
+  const diagramGate = quotaActionGate(quota, "aiCall");
   const [visualState, setVisualState] = useState<VisualState>({
     showMermaidModal: false,
     mermaidGenerating: false,
@@ -95,6 +107,18 @@ export function SlideItem({
   const canHaveDiagram = diagramLayouts.includes(slide.layoutType);
 
   const handleGenerateMermaid = async () => {
+    if (diagramGate.blocked) {
+      setVisualState((prev) => ({
+        ...prev,
+        mermaidError: {
+          message: diagramGate.message ?? "Diagram generation is unavailable.",
+          code: diagramGate.zero ? FREE_LIMIT_ZERO_CODE : "QUOTA_EXCEEDED",
+        },
+        mermaidErrorRetry: null,
+      }));
+      return;
+    }
+
     setVisualState((prev) => ({
       ...prev,
       mermaidGenerating: true,
@@ -119,15 +143,24 @@ export function SlideItem({
         }));
         onSlideUpdate(updatedSlide);
       }
+      onQuotaRefresh?.();
     } catch (err) {
       if (err instanceof ApiClientError && err.status === 401) {
         router.replace("/signin");
         return;
       }
+      const workspaceError = toWorkspaceError(err, "Failed to generate diagram");
+      if (
+        workspaceError.code === FREE_LIMIT_ZERO_CODE ||
+        workspaceError.code === "QUOTA_EXCEEDED"
+      ) {
+        onQuotaRefresh?.();
+      }
       setVisualState((prev) => ({
         ...prev,
-        mermaidError: toWorkspaceError(err, "Failed to generate diagram"),
-        mermaidErrorRetry: "generate",
+        mermaidError: workspaceError,
+        mermaidErrorRetry:
+          workspaceError.code === FREE_LIMIT_ZERO_CODE ? null : "generate",
       }));
     } finally {
       setVisualState((prev) => ({ ...prev, mermaidGenerating: false }));
@@ -328,8 +361,8 @@ export function SlideItem({
             ) : (
               <button
                 onClick={handleGenerateMermaid}
-                disabled={visualState.mermaidGenerating}
-                className="w-full flex items-center justify-center gap-2 rounded-md border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed"
+                disabled={visualState.mermaidGenerating || diagramGate.blocked}
+                className="w-full flex items-center justify-center gap-2 rounded-md border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400"
               >
                 {visualState.mermaidGenerating ? (
                   <>
@@ -337,16 +370,21 @@ export function SlideItem({
                     Generating diagram…
                   </>
                 ) : (
-                  "Generate Diagram"
+                  quotaActionButtonLabel(quota, "aiCall", "Generate Diagram")
                 )}
               </button>
             )}
+
+            {diagramGate.blocked ? (
+              <QuotaGateNotice gate={diagramGate} compact />
+            ) : null}
 
             {visualState.mermaidError && (
               <GenerationErrorAlert
                 error={visualState.mermaidError}
                 onRetry={
-                  visualState.mermaidErrorRetry === "generate"
+                  visualState.mermaidErrorRetry === "generate" &&
+                  visualState.mermaidError.code !== FREE_LIMIT_ZERO_CODE
                     ? () => void handleGenerateMermaid()
                     : undefined
                 }

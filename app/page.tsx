@@ -1,4 +1,13 @@
-export default function Home() {
+import { connection } from "next/server";
+import { formatPublicFreeTierCopy } from "@/config/limit-copy";
+import { getDailyLimitValues } from "@/config/limits";
+
+export default async function Home() {
+  // Render per request so env overrides to the daily limits are reflected
+  // without rebuilding the app.
+  await connection();
+  const freeTierCopy = formatPublicFreeTierCopy(getDailyLimitValues());
+
   return (
     <main className="mx-auto flex min-h-screen max-w-3xl flex-col justify-center px-6 py-24">
       <p className="text-sm font-medium uppercase tracking-[0.2em] text-neutral-500">Present_PPT</p>
@@ -13,6 +22,9 @@ export default function Home() {
         Bring PDFs, DOCX, PPTX, YouTube lectures, or articles. Approve the
         outline before a single slide is written, then edit and export a cited
         PowerPoint deck.
+      </p>
+      <p className="mt-4 text-sm leading-6 text-neutral-500">
+        {freeTierCopy}
       </p>
     </main>
   );

@@ -21,6 +21,12 @@ import {
 } from "@/lib/sources/upload-limits";
 import { splitFileForUpload } from "@/lib/sources/client-file-splitter";
 import { PaneCollapseButton } from "./layout";
+import { QuotaGateNotice } from "./quota-gate-notice";
+import {
+  quotaActionButtonLabel,
+  quotaActionGate,
+  type QuotaSnapshot,
+} from "@/lib/limits/quota-display";
 import type {
   ProjectSummary,
   SourceSummary,
@@ -177,9 +183,18 @@ interface SourcesPaneProps {
   project: ProjectSummary | null;
   onSourcesChange?: (sources: SourceSummary[]) => void;
   onCollapse?: () => void;
+  quota?: QuotaSnapshot | null;
+  onQuotaRefresh?: () => void;
 }
 
-export function SourcesPane({ projectId, project, onSourcesChange, onCollapse }: SourcesPaneProps) {
+export function SourcesPane({
+  projectId,
+  project,
+  onSourcesChange,
+  onCollapse,
+  quota,
+  onQuotaRefresh,
+}: SourcesPaneProps) {
   const router = useRouter();
   const { user, loading: authLoading } = useRequireAuth();
 
@@ -204,6 +219,15 @@ export function SourcesPane({ projectId, project, onSourcesChange, onCollapse }:
   // Keep the add form out of the way once a project has sources; it is a
   // secondary action, not the main content of the pane.
   const [addSourceOpen, setAddSourceOpen] = useState(false);
+
+  const sourceGate = quotaActionGate(quota, "source");
+  const addSourceIdleLabel =
+    sources.length === 0 ? "Add your first source" : "Add another source";
+  const addSourceButtonLabel = quotaActionButtonLabel(
+    quota,
+    "source",
+    addSourceIdleLabel,
+  );
 
   const hasProcessing = sources.some((source) => source.status === "processing");
   const hasActiveUpload = uploadQueue.some((item) =>
@@ -337,6 +361,12 @@ export function SourcesPane({ projectId, project, onSourcesChange, onCollapse }:
       if (error.status === 401) {
         router.replace("/signin");
       }
+      if (
+        error.code === "FREE_LIMIT_ZERO" ||
+        error.code === "QUOTA_EXCEEDED"
+      ) {
+        onQuotaRefresh?.();
+      }
     }
 
     setActionError(
@@ -381,6 +411,7 @@ export function SourcesPane({ projectId, project, onSourcesChange, onCollapse }:
     try {
       const source = await sendSourceForm(formData);
       upsertSource(source);
+      onQuotaRefresh?.();
       return source;
     } catch (error) {
       failAction(error);
@@ -438,6 +469,7 @@ export function SourcesPane({ projectId, project, onSourcesChange, onCollapse }:
 
       const source = await sendSourceForm(formData);
       upsertSource(source);
+      onQuotaRefresh?.();
       updateUploadItem(item.id, {
         type,
         stage: "done",
@@ -504,6 +536,7 @@ export function SourcesPane({ projectId, project, onSourcesChange, onCollapse }:
         status: "ready",
       });
       upsertSource(completed);
+      onQuotaRefresh?.();
       updateUploadItem(item.id, {
         stage: "done",
         partsCompleted: totalParts,
@@ -534,6 +567,11 @@ export function SourcesPane({ projectId, project, onSourcesChange, onCollapse }:
   const handleFileSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setActionError(null);
+
+    if (sourceGate.blocked) {
+      setActionError(sourceGate.message ?? "Adding sources is unavailable.");
+      return;
+    }
 
     if (selectedFiles.length === 0) {
       setActionError("Choose at least one PDF, DOCX, or PPTX file.");
@@ -587,6 +625,11 @@ export function SourcesPane({ projectId, project, onSourcesChange, onCollapse }:
     event.preventDefault();
     setActionError(null);
 
+    if (sourceGate.blocked) {
+      setActionError(sourceGate.message ?? "Adding sources is unavailable.");
+      return;
+    }
+
     if (!youTubeUrl.trim()) {
       setActionError("Enter a YouTube lecture URL first.");
       return;
@@ -605,6 +648,11 @@ export function SourcesPane({ projectId, project, onSourcesChange, onCollapse }:
   const handleArticleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setActionError(null);
+
+    if (sourceGate.blocked) {
+      setActionError(sourceGate.message ?? "Adding sources is unavailable.");
+      return;
+    }
 
     if (!articleUrl.trim()) {
       setActionError("Enter an article URL first.");
@@ -652,6 +700,10 @@ export function SourcesPane({ projectId, project, onSourcesChange, onCollapse }:
   };
 
   const handleReprocess = async (source: SourceSummary) => {
+    if (sourceGate.blocked) {
+      setActionError(sourceGate.message ?? "Reprocessing sources is unavailable.");
+      return;
+    }
     if (!source.url || (source.type !== "youtube" && source.type !== "article")) {
       setActionError(
         "Upload this file again to reprocess it. Uploaded file contents are not stored on the server.",
@@ -737,7 +789,18 @@ export function SourcesPane({ projectId, project, onSourcesChange, onCollapse }:
 
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
         <section aria-label="Add sources">
-          {addSourceOpen ? (
+          {sourceGate.blocked ? (
+            <div className="space-y-2">
+              <button
+                type="button"
+                disabled
+                className="flex w-full cursor-not-allowed items-center justify-center gap-2 rounded-lg border border-slate-200 bg-slate-100 px-3 py-3 text-sm font-medium text-slate-400"
+              >
+                {addSourceButtonLabel}
+              </button>
+              <QuotaGateNotice gate={sourceGate} />
+            </div>
+          ) : addSourceOpen ? (
             <>
               <div className="mb-2 flex items-center justify-between gap-2">
                 <h4 className="text-sm font-semibold text-slate-900">
@@ -950,7 +1013,7 @@ export function SourcesPane({ projectId, project, onSourcesChange, onCollapse }:
                   d="M12 4v16m8-8H4"
                 />
               </svg>
-              {sources.length === 0 ? "Add your first source" : "Add another source"}
+              {addSourceIdleLabel}
             </button>
           )}
 
@@ -1086,7 +1149,9 @@ export function SourcesPane({ projectId, project, onSourcesChange, onCollapse }:
                           <SourceStatusBadge
                             status={source.status}
                             onReprocess={
-                              canRetry && (source.status === "failed" || source.status === "queued")
+                              canRetry &&
+                              !sourceGate.blocked &&
+                              (source.status === "failed" || source.status === "queued")
                                 ? () => void handleReprocess(source)
                                 : undefined
                             }

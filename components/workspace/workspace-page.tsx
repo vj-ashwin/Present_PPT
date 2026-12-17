@@ -20,6 +20,8 @@ import { SlidesTab } from "./slides-tab";
 import { StudioPane, type ActiveGeneration } from "./studio-pane";
 import { toWorkspaceError, type WorkspaceError } from "./generation-error";
 import { WorkspaceQuotaBanner } from "./quota-banner";
+import { FREE_LIMIT_ZERO_CODE } from "@/config/limit-copy";
+import type { QuotaSnapshot } from "@/lib/limits/quota-display";
 import type { SlideGenerationProgress } from "@/lib/projects/progress";
 import { usePaneState, PaneResizeHandle, CollapsedPaneStrip } from "./layout";
 import { readDeckSlideCount } from "@/lib/projects/deck-summary";
@@ -142,6 +144,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
   >(null);
   const [mobilePane, setMobilePane] = useState<MobilePane>("center");
   const [sourceCount, setSourceCount] = useState(0);
+  const [quota, setQuota] = useState<QuotaSnapshot | null>(null);
 
   const {
     leftCollapsed,
@@ -157,6 +160,18 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
 
   const leftWidthStart = useRef(leftWidth);
   const rightWidthStart = useRef(rightWidth);
+
+  const refreshQuota = useCallback(() => {
+    void apiFetch("/api/settings")
+      .then(async (response) => {
+        const body = (await response.json()) as { quota?: QuotaSnapshot };
+        if (body.quota) setQuota(body.quota);
+      })
+      .catch(() => {
+        // Quota display refresh must not interrupt the workspace; the server
+        // quota gate still blocks unavailable actions.
+      });
+  }, []);
 
   const handleSourcesChange = useCallback((sources: SourceSummary[]) => {
     setSourceCount(sources.length);
@@ -237,6 +252,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
     const loadData = async () => {
       setLoading(true);
       setError(null);
+      refreshQuota();
 
       try {
         const [projectResponse, outlineResponse, deckResponse] = await Promise.all([
@@ -324,7 +340,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
     return () => {
       cancelled = true;
     };
-  }, [authLoading, projectId, router, user]);
+  }, [authLoading, projectId, refreshQuota, router, user]);
 
   const handleTabChange = (tab: CenterTab) => {
     setActiveTab(tab);
@@ -355,6 +371,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
         setHistory(data.history as HistoryEntry[]);
       }
 
+      refreshQuota();
       handleTabChange("outline");
     } catch (err) {
       if (err instanceof ApiClientError && err.status === 401) {
@@ -362,8 +379,17 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
         return;
       }
       console.error("Generate outline failed:", err);
-      setStudioError(toWorkspaceError(err, "Failed to generate outline."));
-      setStudioErrorRetry("generate-outline");
+      const workspaceError = toWorkspaceError(err, "Failed to generate outline.");
+      setStudioError(workspaceError);
+      if (
+        workspaceError.code === FREE_LIMIT_ZERO_CODE ||
+        workspaceError.code === "QUOTA_EXCEEDED"
+      ) {
+        refreshQuota();
+      }
+      setStudioErrorRetry(
+        workspaceError.code === FREE_LIMIT_ZERO_CODE ? null : "generate-outline",
+      );
     } finally {
       setActiveGeneration(null);
     }
@@ -391,6 +417,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
         setHistory(data.history as HistoryEntry[]);
       }
 
+      refreshQuota();
       handleTabChange("outline");
     } catch (err) {
       if (err instanceof ApiClientError && err.status === 401) {
@@ -398,8 +425,17 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
         return;
       }
       console.error("Regenerate outline failed:", err);
-      setStudioError(toWorkspaceError(err, "Failed to regenerate outline."));
-      setStudioErrorRetry("regenerate-outline");
+      const workspaceError = toWorkspaceError(err, "Failed to regenerate outline.");
+      setStudioError(workspaceError);
+      if (
+        workspaceError.code === FREE_LIMIT_ZERO_CODE ||
+        workspaceError.code === "QUOTA_EXCEEDED"
+      ) {
+        refreshQuota();
+      }
+      setStudioErrorRetry(
+        workspaceError.code === FREE_LIMIT_ZERO_CODE ? null : "regenerate-outline",
+      );
     } finally {
       setActiveGeneration(null);
     }
@@ -495,6 +531,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
         console.warn("Slide generation used outline fallback:", data.warnings);
       }
 
+      refreshQuota();
       handleTabChange("slides");
     } catch (err) {
       if (err instanceof ApiClientError && err.status === 401) {
@@ -502,8 +539,17 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
         return;
       }
       console.error("Generate slides failed:", err);
-      setStudioError(toWorkspaceError(err, "Failed to generate slides."));
-      setStudioErrorRetry("generate-slides");
+      const workspaceError = toWorkspaceError(err, "Failed to generate slides.");
+      setStudioError(workspaceError);
+      if (
+        workspaceError.code === FREE_LIMIT_ZERO_CODE ||
+        workspaceError.code === "QUOTA_EXCEEDED"
+      ) {
+        refreshQuota();
+      }
+      setStudioErrorRetry(
+        workspaceError.code === FREE_LIMIT_ZERO_CODE ? null : "generate-slides",
+      );
     } finally {
       setActiveGeneration(null);
     }
@@ -604,7 +650,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
   return (
     <main className="h-[calc(100vh-4rem)] flex flex-col overflow-hidden">
       <div className="px-3 pt-3 lg:px-4">
-        <WorkspaceQuotaBanner />
+        <WorkspaceQuotaBanner quota={quota} />
       </div>
       {/* Mobile header: one pane at a time, never three squeezed columns */}
       <div className="border-b border-slate-200 bg-white lg:hidden">
@@ -685,6 +731,8 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
               project={project}
               onCollapse={() => setLeft(true)}
               onSourcesChange={handleSourcesChange}
+              quota={quota}
+              onQuotaRefresh={refreshQuota}
             />
           </div>
           {!leftCollapsed && (
@@ -779,6 +827,8 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
                 projectId={projectId}
                 onSave={handleIntakeSaved}
                 onGapsChange={handleGapsChange}
+                quota={quota}
+                onQuotaRefresh={refreshQuota}
               />
             )}
             {activeTab === "outline" && (
@@ -791,6 +841,8 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
                 onApprove={handleApprove}
                 onOutlineChange={setOutline}
                 onHistoryChange={setHistory}
+                quota={quota}
+                onQuotaRefresh={refreshQuota}
               />
             )}
             <div
@@ -824,6 +876,8 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
                   activeGeneration === "generate-slides" ? slideProgress : null
                 }
                 progressNow={now}
+                quota={quota}
+                onQuotaRefresh={refreshQuota}
               />
             </div>
           </div>
@@ -872,6 +926,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
                 setStudioErrorRetry(null);
               }}
               onCollapse={() => setRight(true)}
+              quota={quota}
               history={history}
             />
           </div>

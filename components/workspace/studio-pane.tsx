@@ -11,6 +11,13 @@ import { SlideGenerationProgressView } from "./slide-generation-progress";
 import { rasterizeAllDeckDiagrams } from "@/lib/visuals/mermaid-rasterize";
 import { PaneCollapseButton } from "./layout";
 import { GenerationErrorAlert, type WorkspaceError } from "./generation-error";
+import { QuotaGateNotice } from "./quota-gate-notice";
+import {
+  quotaActionButtonDescription,
+  quotaActionButtonLabel,
+  quotaActionGate,
+  type QuotaSnapshot,
+} from "@/lib/limits/quota-display";
 
 export type ActiveGeneration =
   | "generate-outline"
@@ -44,6 +51,7 @@ interface StudioPaneProps {
   onRetry?: () => void;
   onDismissError?: () => void;
   onCollapse?: () => void;
+  quota?: QuotaSnapshot | null;
   history: Array<{
     id: string;
     title: string;
@@ -74,6 +82,7 @@ export function StudioPane({
   onRetry,
   onDismissError,
   onCollapse,
+  quota,
   history,
 }: StudioPaneProps) {
   const router = useRouter();
@@ -84,6 +93,9 @@ export function StudioPane({
   const generatingOutline = activeGeneration === "generate-outline";
   const regeneratingOutline = activeGeneration === "regenerate-outline";
   const generatingSlides = activeGeneration === "generate-slides";
+  const outlineGate = quotaActionGate(quota, "outline");
+  const slidesGate = quotaActionGate(quota, "ppt");
+  const studioGate = outlineGate.blocked ? outlineGate : slidesGate;
 
   const handleExportPPTX = async () => {
     if (!deck || exporting) return;
@@ -195,14 +207,18 @@ export function StudioPane({
             Generation
           </h4>
 
+          {outlineGate.blocked || slidesGate.blocked ? (
+            <QuotaGateNotice gate={studioGate} />
+          ) : null}
+
           {!outline ? (
             <button
               onClick={onGenerateOutline}
-              disabled={busy}
+              disabled={busy || outlineGate.blocked}
               className={`w-full rounded-md px-3 py-2.5 text-sm font-medium transition-colors text-left ${
                 generatingOutline
                   ? "bg-blue-700 text-white cursor-wait"
-                  : busy
+                  : busy || outlineGate.blocked
                     ? "bg-slate-100 text-slate-500 cursor-not-allowed"
                     : "bg-blue-700 text-white hover:bg-blue-800"
               }`}
@@ -215,7 +231,7 @@ export function StudioPane({
                       Generating outline…
                     </>
                   ) : (
-                    "Generate Outline"
+                    quotaActionButtonLabel(quota, "outline", "Generate Outline")
                   )}
                 </span>
                 <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
@@ -225,17 +241,21 @@ export function StudioPane({
               <p className="mt-1 text-xs opacity-70">
                 {generatingOutline
                   ? "Creating outline from sources and intake…"
-                  : "Creates a new outline from your sources and structured intake."}
+                  : quotaActionButtonDescription(
+                      quota,
+                      "outline",
+                      "Creates a new outline from your sources and structured intake.",
+                    )}
               </p>
             </button>
           ) : (
             <button
               onClick={onRegenerateOutline}
-              disabled={busy}
+              disabled={busy || outlineGate.blocked}
               className={`w-full rounded-md px-3 py-2.5 text-sm font-medium transition-colors text-left ${
                 regeneratingOutline
                   ? "border border-blue-300 bg-blue-50 text-blue-800 cursor-wait"
-                  : busy
+                  : busy || outlineGate.blocked
                     ? "bg-slate-100 text-slate-500 cursor-not-allowed"
                     : "border border-slate-300 text-slate-700 hover:bg-slate-50"
               }`}
@@ -248,7 +268,7 @@ export function StudioPane({
                       Regenerating…
                     </>
                   ) : (
-                    "Regenerate Outline"
+                    quotaActionButtonLabel(quota, "outline", "Regenerate Outline")
                   )}
                 </span>
                 <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
@@ -256,18 +276,22 @@ export function StudioPane({
                 </svg>
               </div>
               <p className="mt-1 text-xs opacity-70">
-                Creates a fresh outline version from the same sources and intake.
+                {quotaActionButtonDescription(
+                  quota,
+                  "outline",
+                  "Creates a fresh outline version from the same sources and intake.",
+                )}
               </p>
             </button>
           )}
 
           <button
             onClick={onGenerateSlides}
-            disabled={!outline?.approved || busy}
+            disabled={!outline?.approved || busy || slidesGate.blocked}
             className={`w-full rounded-md px-3 py-2.5 text-sm font-medium transition-colors text-left ${
               generatingSlides
                 ? "bg-blue-700 text-white cursor-wait"
-                : !outline?.approved || busy
+                : !outline?.approved || busy || slidesGate.blocked
                   ? "bg-slate-100 text-slate-500 cursor-not-allowed"
                   : deck
                     ? "border border-slate-300 text-slate-700 hover:bg-slate-50"
@@ -281,10 +305,12 @@ export function StudioPane({
                     <Spinner className="inline h-4 w-4 mr-2" />
                     Generating slides…
                   </>
-                ) : deck ? (
-                  "Regenerate Slides"
                 ) : (
-                  "Generate Slides"
+                  quotaActionButtonLabel(
+                    quota,
+                    "ppt",
+                    deck ? "Regenerate Slides" : "Generate Slides",
+                  )
                 )}
               </span>
               <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
@@ -295,11 +321,15 @@ export function StudioPane({
             <p className="mt-1 text-xs opacity-70">
               {generatingSlides
                 ? "Writing the deck in batches from your approved outline…"
-                : deck
-                  ? "Rebuilds the deck from the approved outline and keeps the old version in history."
-                  : outline?.approved
-                    ? "Creates a full slide deck from your approved outline and sources."
-                    : "Approve the outline first to unlock slide generation."}
+                : quotaActionButtonDescription(
+                    quota,
+                    "ppt",
+                    deck
+                      ? "Rebuilds the deck from the approved outline and keeps the old version in history."
+                      : outline?.approved
+                        ? "Creates a full slide deck from your approved outline and sources."
+                        : "Approve the outline first to unlock slide generation.",
+                  )}
             </p>
             {generatingSlides && slideProgress ? (
               <SlideGenerationProgressView

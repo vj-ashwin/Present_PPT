@@ -120,6 +120,14 @@ import {
   PROVIDERS_BUSY_MESSAGE,
   ProvidersUnavailableError,
 } from "@/lib/generation/errors";
+import { FREE_LIMIT_ZERO_MESSAGE } from "@/config/limit-copy";
+
+function freeLimitZero(action: string) {
+  return Object.assign(new Error(FREE_LIMIT_ZERO_MESSAGE), {
+    code: "FREE_LIMIT_ZERO",
+    action,
+  });
+}
 
 type DocData = Record<string, unknown>;
 
@@ -599,5 +607,158 @@ describe("generation route credit refunds", () => {
     expect(hoisted.reserveQuota).not.toHaveBeenCalled();
     expect(hoisted.refundQuota).not.toHaveBeenCalled();
     expect(hoisted.generateMermaidDiagram).not.toHaveBeenCalled();
+  });
+
+  it("blocks outline generation at zero limit before any provider call", async () => {
+    const { db } = createFakeDb({
+      [PROJECT_PATH]: {},
+      [`${PROJECT_PATH}/intake/answers`]: INTAKE,
+    });
+    hoisted.getAdminDb.mockReturnValue(db);
+    hoisted.reserveQuota.mockRejectedValue(freeLimitZero("outline"));
+
+    const response = await outlinePost(
+      jsonRequest("http://localhost/api/projects/proj-1/outline", "POST", {}),
+      context,
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({
+      code: "FREE_LIMIT_ZERO",
+      error: FREE_LIMIT_ZERO_MESSAGE,
+      action: "outline",
+    });
+    expect(hoisted.generateOutline).not.toHaveBeenCalled();
+    expect(hoisted.embedQueryForProviders).not.toHaveBeenCalled();
+    expect(hoisted.refundQuota).not.toHaveBeenCalled();
+  });
+
+  it("blocks outline regeneration at zero limit before any provider call", async () => {
+    const { db } = createFakeDb({
+      [PROJECT_PATH]: {},
+      [`${PROJECT_PATH}/intake/answers`]: INTAKE,
+    });
+    hoisted.getAdminDb.mockReturnValue(db);
+    hoisted.reserveQuota.mockRejectedValue(freeLimitZero("outline"));
+
+    const response = await outlinePut(
+      jsonRequest("http://localhost/api/projects/proj-1/outline", "PUT", {
+        action: "regenerate",
+      }),
+      context,
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({
+      code: "FREE_LIMIT_ZERO",
+      error: FREE_LIMIT_ZERO_MESSAGE,
+    });
+    expect(hoisted.generateOutline).not.toHaveBeenCalled();
+    expect(hoisted.refundQuota).not.toHaveBeenCalled();
+  });
+
+  it("blocks slide generation at zero limit before any provider or embedding call", async () => {
+    const { db } = createFakeDb({ [PROJECT_PATH]: {} });
+    hoisted.getAdminDb.mockReturnValue(db);
+    hoisted.reserveQuota.mockRejectedValue(freeLimitZero("ppt"));
+
+    const response = await slidesPost(
+      jsonRequest("http://localhost/api/projects/proj-1/slides", "POST", {}),
+      context,
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({
+      code: "FREE_LIMIT_ZERO",
+      error: FREE_LIMIT_ZERO_MESSAGE,
+      action: "ppt",
+    });
+    expect(hoisted.generateSlideDeck).not.toHaveBeenCalled();
+    expect(hoisted.embedQueryForProviders).not.toHaveBeenCalled();
+    expect(hoisted.refundQuota).not.toHaveBeenCalled();
+  });
+
+  it("blocks slide regeneration at zero limit before any provider or embedding call", async () => {
+    const { db } = createFakeDb({
+      [PROJECT_PATH]: {},
+      [`${PROJECT_PATH}/decks/active`]: DECK,
+    });
+    hoisted.getAdminDb.mockReturnValue(db);
+    hoisted.reserveQuota.mockRejectedValue(freeLimitZero("regen"));
+
+    const response = await slidesPut(
+      jsonRequest("http://localhost/api/projects/proj-1/slides", "PUT", {
+        action: "regenerate-slide",
+        slideId: "slide-1",
+        instruction: "Simplify the wording",
+      }),
+      context,
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({
+      code: "FREE_LIMIT_ZERO",
+      error: FREE_LIMIT_ZERO_MESSAGE,
+    });
+    expect(hoisted.regenerateSlide).not.toHaveBeenCalled();
+    expect(hoisted.embedQueryForProviders).not.toHaveBeenCalled();
+    expect(hoisted.refundQuota).not.toHaveBeenCalled();
+  });
+
+  it("blocks detect-gaps at zero limit before embedding, retrieval, or provider calls", async () => {
+    const { db } = createFakeDb({ [PROJECT_PATH]: {} });
+    hoisted.getAdminDb.mockReturnValue(db);
+    hoisted.reserveQuota.mockRejectedValue(freeLimitZero("aiCall"));
+
+    const response = await intakePut(
+      jsonRequest("http://localhost/api/projects/proj-1/intake", "PUT", {
+        action: "detect-gaps",
+        topic: "Kinematics",
+      }),
+      context,
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({
+      code: "FREE_LIMIT_ZERO",
+      error: FREE_LIMIT_ZERO_MESSAGE,
+      action: "aiCall",
+    });
+    expect(hoisted.reserveQuota).toHaveBeenCalledWith(
+      "user-1",
+      expect.anything(),
+      "aiCall",
+    );
+    expect(hoisted.getProjectEmbeddingProviders).not.toHaveBeenCalled();
+    expect(hoisted.embedQueryForProviders).not.toHaveBeenCalled();
+    expect(hoisted.searchChunks).not.toHaveBeenCalled();
+    expect(hoisted.detectGaps).not.toHaveBeenCalled();
+    expect(hoisted.refundQuota).not.toHaveBeenCalled();
+  });
+
+  it("blocks AI diagram generation at zero limit before any provider call", async () => {
+    const { db } = createFakeDb({
+      [PROJECT_PATH]: {},
+      [`${PROJECT_PATH}/outlines/active`]: OUTLINE,
+    });
+    hoisted.getAdminDb.mockReturnValue(db);
+    hoisted.reserveQuota.mockRejectedValue(freeLimitZero("aiCall"));
+
+    const response = await visualsPost(
+      jsonRequest("http://localhost/api/projects/proj-1/visuals", "POST", {
+        action: "generate-mermaid",
+        slideId: "slide-1",
+      }),
+      context,
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({
+      code: "FREE_LIMIT_ZERO",
+      error: FREE_LIMIT_ZERO_MESSAGE,
+      action: "aiCall",
+    });
+    expect(hoisted.generateMermaidDiagram).not.toHaveBeenCalled();
+    expect(hoisted.refundQuota).not.toHaveBeenCalled();
   });
 });

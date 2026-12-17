@@ -7,6 +7,17 @@ import { useTheme } from "@/lib/theme/theme-provider";
 import type { ThemePreference } from "@/lib/theme/theme";
 import { LoadingState } from "@/components/ui/loading-state";
 import { useRequireAuth } from "@/components/ui/use-auth";
+import {
+  ADD_API_KEY_CTA_LABEL,
+  FREE_LIMIT_ZERO_MESSAGE,
+  isFreeTierFullyDisabled,
+  type LimitCounters,
+  type QuotaAction,
+} from "@/config/limit-copy";
+import {
+  describeQuotaMeter,
+  type QuotaSnapshot,
+} from "@/lib/limits/quota-display";
 
 interface SettingsResponse {
   role?: "admin" | "byok" | "free";
@@ -20,17 +31,10 @@ interface SettingsResponse {
     email: string | null;
     emailVerified: boolean;
   };
-  quota: {
-    role: "Admin" | "Free Tier";
+  quota: QuotaSnapshot & {
     date: string;
     resetZone: "Asia/Kolkata";
-    remaining: {
-      pptCount: number;
-      outlineCount: number;
-      sourceCount: number;
-      regenCount: number;
-      aiCalls: number;
-    };
+    limits: LimitCounters;
   };
 }
 
@@ -60,15 +64,31 @@ const APPEARANCE_OPTIONS: Array<{
   },
 ];
 
-function RemainingMeter({ label, remaining }: { label: string; remaining: number }) {
-  const unlimited = remaining < 0;
+function RemainingMeter({
+  quota,
+  action,
+}: {
+  quota: QuotaSnapshot;
+  action: QuotaAction;
+}) {
+  const display = describeQuotaMeter(quota, action);
   return (
-    <div className="rounded-lg border border-slate-200 p-4">
-      <p className="text-sm text-slate-600">{label}</p>
-      <p className="mt-1 text-2xl font-semibold text-slate-900">
-        {unlimited ? "Unlimited" : remaining}
+    <div
+      className={`rounded-lg border p-4 ${
+        display.zero ? "border-amber-300 bg-amber-50" : "border-slate-200"
+      }`}
+    >
+      <p className="text-sm text-slate-600">{display.label}</p>
+      <p
+        className={`mt-1 text-2xl font-semibold ${
+          display.zero ? "text-amber-950" : "text-slate-900"
+        }`}
+      >
+        {display.primary}
       </p>
-      {!unlimited && <p className="mt-1 text-xs text-slate-500">remaining today</p>}
+      {display.caption ? (
+        <p className="mt-1 text-xs text-slate-500">{display.caption}</p>
+      ) : null}
     </div>
   );
 }
@@ -164,7 +184,14 @@ export default function SettingsPage() {
       await apiFetch("/api/settings", { method: "DELETE" });
       setGeminiKey("");
       setNvidiaKey("");
-      setKeyMessage("Saved API keys removed. Daily limits are active again.");
+      const limitsDisabled =
+        settings?.quota.limits &&
+        isFreeTierFullyDisabled(settings.quota.limits);
+      setKeyMessage(
+        limitsDisabled
+          ? `Saved API keys removed. ${FREE_LIMIT_ZERO_MESSAGE}`
+          : "Saved API keys removed. Free daily limits are active again.",
+      );
       await reloadSettings();
     } catch (caught) {
       setKeyMessage(caught instanceof ApiClientError ? caught.message : "Could not remove API keys.");
@@ -282,16 +309,32 @@ export default function SettingsPage() {
               <h2 className="text-lg font-semibold text-slate-900">Daily limits &amp; usage</h2>
               <p className="text-xs text-slate-500">Resets midnight IST</p>
             </div>
+            {settings.quota.role === "Free Tier" &&
+            settings.quota.limits &&
+            isFreeTierFullyDisabled(settings.quota.limits) ? (
+              <div
+                role="status"
+                className="mt-3 rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950"
+              >
+                <p className="font-semibold">{FREE_LIMIT_ZERO_MESSAGE}</p>
+                <a
+                  href="#api-keys"
+                  className="mt-2 inline-block font-semibold underline underline-offset-4 hover:text-amber-800"
+                >
+                  {ADD_API_KEY_CTA_LABEL}
+                </a>
+              </div>
+            ) : null}
             <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3">
-              <RemainingMeter label="PPT decks" remaining={settings.quota.remaining.pptCount} />
-              <RemainingMeter label="Outlines" remaining={settings.quota.remaining.outlineCount} />
-              <RemainingMeter label="Sources" remaining={settings.quota.remaining.sourceCount} />
-              <RemainingMeter label="Slide regenerations" remaining={settings.quota.remaining.regenCount} />
-              <RemainingMeter label="AI calls" remaining={settings.quota.remaining.aiCalls} />
+              <RemainingMeter quota={settings.quota} action="ppt" />
+              <RemainingMeter quota={settings.quota} action="outline" />
+              <RemainingMeter quota={settings.quota} action="source" />
+              <RemainingMeter quota={settings.quota} action="regen" />
+              <RemainingMeter quota={settings.quota} action="aiCall" />
             </div>
           </section>
 
-          <section>
+          <section id="api-keys">
             <h2 className="text-lg font-semibold text-slate-900">API keys</h2>
             <div className="mt-3 space-y-4 rounded-lg border border-slate-200 p-4">
               {keyMessage && (

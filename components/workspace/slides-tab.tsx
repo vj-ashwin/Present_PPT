@@ -5,6 +5,13 @@ import { useRouter } from "next/navigation";
 import { Spinner } from "@/components/ui/spinner";
 import { apiFetch, ApiClientError } from "@/lib/api/client";
 import { GenerationErrorAlert, messageError, toWorkspaceError, type WorkspaceError } from "./generation-error";
+import { QuotaGateNotice } from "./quota-gate-notice";
+import { FREE_LIMIT_ZERO_CODE } from "@/config/limit-copy";
+import {
+  quotaActionButtonLabel,
+  quotaActionGate,
+  type QuotaSnapshot,
+} from "@/lib/limits/quota-display";
 import type { Slide, Citation, DeckWithMeta } from "@/lib/validation/slide-schema";
 import { SlideDeckSchema } from "@/lib/validation/slide-schema";
 import type { SlideGenerationProgress } from "@/lib/projects/progress";
@@ -36,6 +43,8 @@ interface SlidesTabProps {
   onThemeChange: (themeId: string, customTheme: SlideTheme | null) => void;
   slideGeneration: SlideGenerationProgress | null;
   progressNow: number;
+  quota?: QuotaSnapshot | null;
+  onQuotaRefresh?: () => void;
 }
 
 interface SavedSnapshot {
@@ -105,8 +114,11 @@ export function SlidesTab({
   onThemeChange,
   slideGeneration,
   progressNow,
+  quota,
+  onQuotaRefresh,
 }: SlidesTabProps) {
   const router = useRouter();
+  const regenGate = quotaActionGate(quota, "regen");
 
   const [selectedSlideId, setSelectedSlideId] = useState<string | null>(null);
 
@@ -330,6 +342,13 @@ export function SlidesTab({
 
   const handleRegenerate = async () => {
     if (!selectedSlide || !instruction.trim() || regenerating) return;
+    if (regenGate.blocked) {
+      setRegenError({
+        message: regenGate.message ?? "Slide regeneration is unavailable.",
+        code: regenGate.zero ? FREE_LIMIT_ZERO_CODE : "QUOTA_EXCEEDED",
+      });
+      return;
+    }
 
     const targetId = selectedSlide.id;
     setRegenerating(true);
@@ -402,14 +421,20 @@ export function SlidesTab({
       setRegenNotice(
         `Slide regenerated${providerLabel} from ${data.passagesUsed ?? 0} source passages.`,
       );
+      onQuotaRefresh?.();
     } catch (error) {
       if (error instanceof ApiClientError && error.status === 401) {
         router.replace("/signin");
         return;
       }
-      setRegenError(
-        toWorkspaceError(error, "Failed to regenerate slide."),
-      );
+      const workspaceError = toWorkspaceError(error, "Failed to regenerate slide.");
+      setRegenError(workspaceError);
+      if (
+        workspaceError.code === FREE_LIMIT_ZERO_CODE ||
+        workspaceError.code === "QUOTA_EXCEEDED"
+      ) {
+        onQuotaRefresh?.();
+      }
     } finally {
       setRegenerating(false);
     }
@@ -760,6 +785,9 @@ export function SlidesTab({
                     Describe the change. The slide keeps its position and
                     visuals; citations are checked against the stored sources.
                   </p>
+                  {regenGate.blocked ? (
+                    <QuotaGateNotice gate={regenGate} className="mt-2" />
+                  ) : null}
                   <textarea
                     value={instruction}
                     onChange={(event) => setInstruction(event.target.value)}
@@ -776,7 +804,7 @@ export function SlidesTab({
                     <button
                       type="button"
                       onClick={() => void handleRegenerate()}
-                      disabled={!instruction.trim() || regenerating}
+                      disabled={!instruction.trim() || regenerating || regenGate.blocked}
                       className="inline-flex items-center gap-2 rounded-md bg-blue-700 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
                     >
                       {regenerating ? (
@@ -785,7 +813,11 @@ export function SlidesTab({
                           Regenerating…
                         </>
                       ) : (
-                        "Regenerate with instruction"
+                        quotaActionButtonLabel(
+                          quota,
+                          "regen",
+                          "Regenerate with instruction",
+                        )
                       )}
                     </button>
                   </div>
@@ -793,7 +825,11 @@ export function SlidesTab({
                   {regenError && (
                     <GenerationErrorAlert
                       error={regenError}
-                      onRetry={() => void handleRegenerate()}
+                      onRetry={
+                        regenError.code === FREE_LIMIT_ZERO_CODE
+                          ? undefined
+                          : () => void handleRegenerate()
+                      }
                       retryDisabled={regenerating || !instruction.trim()}
                       compact
                       className="mt-2"

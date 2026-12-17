@@ -11,7 +11,11 @@ import {
   requireUserId,
   requireVerifiedToken,
 } from "@/lib/firebase/api-auth";
-import { refundQuota, reserveQuota } from "@/lib/auth/quota";
+import {
+  assertFreeActionEnabled,
+  refundQuota,
+  reserveQuota,
+} from "@/lib/auth/quota";
 import { getAdminDb, getAdminStorage } from "@/lib/firebase/admin";
 import {
   BulkDeleteError,
@@ -620,8 +624,9 @@ async function ingestFilePart(
   projectRef: DocumentReference,
   formData: FormData,
   parentSourceId: string,
-  uid: string,
+  token: import("firebase-admin/auth").DecodedIdToken,
 ): Promise<NextResponse> {
+  const uid = token.uid;
   const rawPartIndex = formData.get("partIndex");
   const rawPageOffset = formData.get("pageOffset");
 
@@ -737,6 +742,10 @@ async function ingestFilePart(
       409,
     );
   }
+
+  // A source initialized before a zero-limit shutdown must not keep reaching
+  // adapters or shared embeddings through later part uploads.
+  await assertFreeActionEnabled(uid, token, "source");
 
   try {
     await sourceRef.update({
@@ -1245,7 +1254,12 @@ async function handleDirectSourceUpload(
       return errorResponse(error);
     }
 
-    if (error && typeof error === "object" && "code" in error && error.code === "QUOTA_EXCEEDED") {
+    if (
+      error &&
+      typeof error === "object" &&
+      "code" in error &&
+      (error.code === "QUOTA_EXCEEDED" || error.code === "FREE_LIMIT_ZERO")
+    ) {
       return errorResponse(error);
     }
 
@@ -1367,7 +1381,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
     const parentSourceId = formData.get("parentSourceId");
 
     if (typeof parentSourceId === "string" && parentSourceId.trim().length > 0) {
-      return await ingestFilePart(projectRef, formData, parentSourceId.trim(), uid);
+      return await ingestFilePart(projectRef, formData, parentSourceId.trim(), token);
     }
 
     return await handleDirectSourceUpload(projectRef, formData, token);

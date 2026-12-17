@@ -37,7 +37,7 @@ describe("Phase 9A admin registry", () => {
 });
 
 describe("Phase 9A quota limits", () => {
-  it("defines the requested 1 PPT / 3 outline / 3 source limits", async () => {
+  it("reads positive daily-limit overrides from env", async () => {
     vi.resetModules();
     vi.stubEnv("DAILY_PPT_LIMIT", "1");
     vi.stubEnv("DAILY_OUTLINE_LIMIT", "3");

@@ -7,6 +7,10 @@ import {
   isInvalidProviderKeyError,
   isProvidersUnavailableError,
 } from "@/lib/generation/errors";
+import {
+  FREE_LIMIT_ZERO_CODE,
+  FREE_LIMIT_ZERO_MESSAGE,
+} from "@/config/limit-copy";
 
 export class ApiError extends Error {
   constructor(
@@ -81,6 +85,33 @@ export function errorResponse(error: unknown, fallbackStatus = 500): NextRespons
     return NextResponse.json(
       { code: error.code, error: error.message },
       { status: 400 },
+    );
+  }
+
+  if (
+    error &&
+    typeof error === "object" &&
+    "code" in error &&
+    error.code === FREE_LIMIT_ZERO_CODE
+  ) {
+    const zeroLimitError = error as {
+      code: "FREE_LIMIT_ZERO";
+      action?: string;
+      message?: string;
+    };
+    return NextResponse.json(
+      {
+        code: FREE_LIMIT_ZERO_CODE,
+        error:
+          typeof zeroLimitError.message === "string" &&
+          zeroLimitError.message.trim()
+            ? zeroLimitError.message
+            : FREE_LIMIT_ZERO_MESSAGE,
+        ...(typeof zeroLimitError.action === "string"
+          ? { action: zeroLimitError.action }
+          : {}),
+      },
+      { status: 403 },
     );
   }
 
