@@ -350,7 +350,7 @@ branch in `git.deploymentEnabled`.
 Run these against a Preview deployment before merging provider-resilience changes:
 
 1. Generate an outline, then slides, and confirm both complete.
-2. In the **Preview** scope only, set `GENERATION_MODELS` to a bad model name. Click **Generate outline** and confirm the busy message with **Try again** appears and the usage chip does not drop (the reserved credit was refunded).
+2. In the **Preview** scope only, set `GENERATION_MODELS` to `[{"provider":"gemini","model":"not-a-real-model"}]` (valid JSON, nonexistent model). Click **Generate outline** and confirm the busy message with **Try again** appears and the usage chip does not drop (the reserved credit was refunded).
 3. Remove the bad Preview setting and confirm a normal run succeeds again.
 4. With a test account that has saved its own API key, generate an outline and confirm the server logs show only the user's provider (never a fallback to server keys).
 5. Open Vercel Logs and confirm each provider failure is one short structured JSON line, not a long stack dump.

@@ -263,6 +263,23 @@ describe("generation provider resilience", () => {
     expect(mocks.generateContent).toHaveBeenCalledTimes(2);
   });
 
+  it("throws ProvidersUnavailableError when every configured model name is missing", async () => {
+    vi.stubEnv(
+      "GENERATION_MODELS",
+      JSON.stringify([{ provider: "gemini", model: "not-a-real-model" }]),
+    );
+    mocks.generateContent.mockRejectedValue(statusError(404, "Model not found"));
+
+    const error = await generateWithFallback(
+      { prompt: "hello" },
+      { retryBaseDelayMs: 0, requestId: "req-bad-model" },
+    ).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(ProvidersUnavailableError);
+    expect(error).toMatchObject({ status: 503, retryAfterSeconds: 60 });
+    expect(mocks.generateContent).toHaveBeenCalledTimes(1);
+  });
+
   it("treats an NVIDIA 400 DEGRADED error as retryable and falls through to the next model", async () => {
     vi.stubEnv(
       "GENERATION_MODELS",

@@ -865,7 +865,7 @@ export async function generateWithFallback(
     }
   }
 
-  if (anyRetryableFailure) {
+  if (anyRetryableFailure || failures.length > 0) {
     throw new ProvidersUnavailableError(
       maxRetryAfterSeconds > 0
         ? Math.min(300, maxRetryAfterSeconds)
