@@ -14,33 +14,30 @@ import { apiFetch, ApiClientError } from "@/lib/api/client";
 import { OutlineSchema, type Outline } from "@/lib/validation/outline-schema";
 import { SlideDeckSchema, type DeckWithMeta } from "@/lib/validation/slide-schema";
 import { SourcesPane } from "./sources-pane";
+import {
+  MobileWorkspaceHeader,
+  type MobilePane,
+} from "./workspace-mobile-header";
 import { IntakeTab } from "./intake-tab";
 import { OutlineTab } from "./outline-tab";
 import { SlidesTab } from "./slides-tab";
 import { StudioPane, type ActiveGeneration } from "./studio-pane";
 import { toWorkspaceError, type WorkspaceError } from "./generation-error";
-import { WorkspaceQuotaBanner } from "./quota-banner";
+import { Button } from "@/components/ui/button";
+import { QUOTA_EVENT } from "@/components/ui/quota-chip";
 import { FREE_LIMIT_ZERO_CODE } from "@/config/limit-copy";
 import type { QuotaSnapshot } from "@/lib/limits/quota-display";
 import type { SlideGenerationProgress } from "@/lib/projects/progress";
-import { usePaneState, PaneResizeHandle, CollapsedPaneStrip } from "./layout";
+import { usePaneState, PaneResizeHandle, CollapsedPaneStrip, useNarrowDesktop } from "./layout";
 import { readDeckSlideCount } from "@/lib/projects/deck-summary";
 import type { ProjectSummary, SourceSummary } from "@/lib/projects/types";
 
-type CenterTab = "intake" | "outline" | "slides" | "editor";
-type MobilePane = "sources" | "center" | "studio";
+type CenterTab = "intake" | "outline" | "slides";
 
 const CENTER_TABS: Array<{ id: CenterTab; label: string; step: number }> = [
   { id: "intake", label: "Intake", step: 1 },
   { id: "outline", label: "Outline", step: 2 },
-  { id: "slides", label: "PPT Draft", step: 3 },
-  { id: "editor", label: "PPT Editor", step: 4 },
-];
-
-const MOBILE_PANES: Array<{ id: MobilePane; label: string }> = [
-  { id: "sources", label: "Sources" },
-  { id: "center", label: "Workspace" },
-  { id: "studio", label: "Studio" },
+  { id: "slides", label: "Slides", step: 3 },
 ];
 
 interface OutlineWithMeta extends Outline {
@@ -159,6 +156,25 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
     setRightWidth,
   } = usePaneState();
 
+  // Below 1280px the Studio pane starts collapsed so the editor keeps its width;
+  // opening it by hand overrides that until the pane is collapsed again.
+  const narrowDesktop = useNarrowDesktop();
+  const [rightForcedOpen, setRightForcedOpen] = useState(false);
+  const rightClosed = rightCollapsed || (narrowDesktop && !rightForcedOpen);
+  const expandRight = () => {
+    setRightForcedOpen(true);
+    setRight(false);
+  };
+  const collapseRight = () => {
+    setRightForcedOpen(false);
+    setRight(true);
+  };
+
+  const [exportApi, setExportApi] = useState<{
+    run: () => void;
+    exporting: boolean;
+  } | null>(null);
+
   const leftWidthStart = useRef(leftWidth);
   const rightWidthStart = useRef(rightWidth);
 
@@ -166,7 +182,10 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
     void apiFetch("/api/settings")
       .then(async (response) => {
         const body = (await response.json()) as { quota?: QuotaSnapshot };
-        if (body.quota) setQuota(body.quota);
+        if (body.quota) {
+          setQuota(body.quota);
+          window.dispatchEvent(new CustomEvent(QUOTA_EVENT, { detail: body.quota }));
+        }
       })
       .catch(() => {
         // Quota display refresh must not interrupt the workspace; the server
@@ -189,8 +208,10 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
 
   // Parse tab from URL on mount
   useEffect(() => {
-    const tab = searchParams.get("tab") as CenterTab | null;
-    if (tab && ["intake", "outline", "slides", "editor"].includes(tab)) {
+    const raw = searchParams.get("tab");
+    // "editor" was the old separate editor tab; it is now part of Slides.
+    const tab = (raw === "editor" ? "slides" : raw) as CenterTab | null;
+    if (tab && ["intake", "outline", "slides"].includes(tab)) {
       // Defer to next tick to avoid synchronous setState in effect
       setTimeout(() => setActiveTab(tab), 0);
     }
@@ -648,61 +669,33 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
     );
   }
 
-  return (
-    <main className="h-[calc(100vh-4rem)] flex flex-col overflow-hidden">
-      <div className="px-3 pt-3 lg:px-4">
-        <WorkspaceQuotaBanner quota={quota} />
-      </div>
-      {/* Mobile header: one pane at a time, never three squeezed columns */}
-      <div className="border-b border-slate-200 bg-white lg:hidden">
-        <div className="flex items-center justify-between gap-3 px-4 py-3">
-          <div className="min-w-0">
-            <h1 className="truncate text-sm font-semibold text-slate-900">
-              {project?.title ?? "Project"}
-            </h1>
-            <p className="mt-0.5 truncate text-xs text-slate-500">
-              {project?.subject?.trim() || "Lecture workspace"}
-            </p>
-          </div>
-          <span
-            className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium ${
-              outlineApproved
-                ? "bg-emerald-50 text-emerald-700"
-                : "bg-slate-100 text-slate-600"
-            }`}
-          >
-            {outlineApproved ? "Approved" : "Draft"}
-          </span>
-        </div>
+  // The single Export action for the whole project. Feedback shows in the
+  // Slides step, so switch there first when exporting from another tab.
+  const exportButton = (
+    <Button
+      size="sm"
+      variant="primary"
+      loading={exportApi?.exporting ?? false}
+      disabled={!deck || deck.slides.length === 0 || !exportApi}
+      onClick={() => {
+        if (activeTab !== "slides") handleTabChange("slides");
+        exportApi?.run();
+      }}
+    >
+      Export PPTX
+    </Button>
+  );
 
-        <div
-          className="grid grid-cols-3 gap-1 border-t border-slate-200 bg-slate-50 p-1.5"
-          role="tablist"
-          aria-label="Workspace pane"
-        >
-          {MOBILE_PANES.map((pane) => {
-            const selected = mobilePane === pane.id;
-            return (
-              <button
-                key={pane.id}
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                onClick={() => setMobilePane(pane.id)}
-                className={`rounded-md px-2 py-1.5 text-sm font-medium transition-colors ${
-                  selected
-                    ? "border border-slate-200 bg-white text-slate-900 shadow-sm"
-                    : "border border-transparent text-slate-600 hover:bg-white/60"
-                }`}
-              >
-                {pane.id === "sources" && sourceCount > 0
-                  ? `Sources (${sourceCount})`
-                  : pane.label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
+  return (
+    <main className="flex h-[calc(100dvh-3.5rem)] flex-col overflow-hidden">
+      <MobileWorkspaceHeader
+        project={project}
+        outlineApproved={outlineApproved}
+        exportButton={exportButton}
+        mobilePane={mobilePane}
+        onPaneChange={setMobilePane}
+        sourceCount={sourceCount}
+      />
 
       {/* Desktop keeps three panes; compact screens show one pane at a time. */}
       <div className="flex flex-1 overflow-hidden">
@@ -739,6 +732,8 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
           {!leftCollapsed && (
             <PaneResizeHandle
               side="right"
+              label="Resize Sources pane"
+              value={leftWidth}
               onDragStart={() => {
                 leftWidthStart.current = leftWidth;
               }}
@@ -749,7 +744,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
 
         {/* Center Pane - Workspace Tabs */}
         <section
-          className={`min-w-0 flex-1 flex-col overflow-hidden lg:flex ${
+          className={`min-w-0 flex-1 flex-col overflow-hidden lg:flex lg:min-w-[28rem] ${
             mobilePane === "center" ? "flex" : "hidden"
           }`}
         >
@@ -769,15 +764,18 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
                     .join(" · ")}
                 </p>
               </div>
-              <span
-                className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium ${
-                  outlineApproved
-                    ? "bg-emerald-50 text-emerald-700"
-                    : "bg-slate-100 text-slate-600"
-                }`}
-              >
-                {outlineApproved ? "Outline approved" : "Outline draft"}
-              </span>
+              <div className="flex shrink-0 items-center gap-3">
+                <span
+                  className={`rounded-full px-3 py-1 text-xs font-medium ${
+                    outlineApproved
+                      ? "bg-emerald-50 text-emerald-800"
+                      : "bg-slate-100 text-slate-700"
+                  }`}
+                >
+                  {outlineApproved ? "Outline approved" : "Outline draft"}
+                </span>
+                {exportButton}
+              </div>
             </div>
 
             <div
@@ -788,7 +786,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
               {CENTER_TABS.map((tab) => {
                 const active = activeTab === tab.id;
                 const disabled =
-                  (tab.id === "slides" || tab.id === "editor") && !outlineApproved;
+                  tab.id === "slides" && !outlineApproved;
                 return (
                   <button
                     key={tab.id}
@@ -806,7 +804,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
                     }`}
                   >
                     <span
-                      className={`flex h-5 w-5 items-center justify-center rounded-full text-[11px] ${
+                      className={`flex h-5 w-5 items-center justify-center rounded-full text-xs ${
                         active
                           ? "bg-blue-700 text-white"
                           : disabled
@@ -849,12 +847,13 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
             )}
             <div
               className={`h-full min-h-0 ${
-                activeTab === "slides" || activeTab === "editor" ? "" : "hidden"
+                activeTab === "slides" ? "" : "hidden"
               }`}
             >
               <SlidesTab
-                mode={activeTab === "editor" ? "editor" : "draft"}
-                onOpenEditor={() => handleTabChange("editor")}
+                onGoToOutline={() => handleTabChange("outline")}
+                onGenerateSlides={() => void handleGenerateSlides()}
+                onExportApi={setExportApi}
                 projectId={projectId}
                 projectSubject={
                   project?.subject?.trim() || project?.title?.trim() || ""
@@ -863,7 +862,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
                 projectCustomTheme={project?.customSlideTheme ?? null}
                 deck={deck}
                 locked={!outlineApproved}
-                active={activeTab === "slides" || activeTab === "editor"}
+                active={activeTab === "slides"}
                 onDeckChange={setDeck}
                 onThemeChange={(themeId, customTheme) => {
                   setProject((prev) =>
@@ -892,20 +891,20 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
           style={{ "--pane-width": `${rightWidth}px` } as CSSProperties}
           className={`relative h-full w-full flex-col overflow-hidden bg-white transition-[width] duration-200 ease-out lg:flex lg:shrink-0 lg:border-l lg:border-slate-200 ${
             mobilePane === "studio" ? "flex" : "hidden"
-          } ${rightCollapsed ? "lg:w-11" : "lg:w-[var(--pane-width)]"}`}
+          } ${rightClosed ? "lg:w-11" : "lg:w-[var(--pane-width)]"}`}
         >
-          {rightCollapsed && (
+          {rightClosed && (
             <div className="hidden h-full w-11 lg:flex">
               <CollapsedPaneStrip
                 side="right"
                 title="Studio"
-                onExpand={() => setRight(false)}
+                onExpand={expandRight}
               />
             </div>
           )}
           <div
             className={`min-h-0 flex-1 flex-col ${
-              rightCollapsed ? "lg:hidden" : "flex"
+              rightClosed ? "lg:hidden" : "flex"
             }`}
           >
             <StudioPane
@@ -929,14 +928,16 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
                 setStudioError(null);
                 setStudioErrorRetry(null);
               }}
-              onCollapse={() => setRight(true)}
+              onCollapse={collapseRight}
               quota={quota}
               history={history}
             />
           </div>
-          {!rightCollapsed && (
+          {!rightClosed && (
             <PaneResizeHandle
               side="left"
+              label="Resize Studio pane"
+              value={rightWidth}
               onDragStart={() => {
                 rightWidthStart.current = rightWidth;
               }}

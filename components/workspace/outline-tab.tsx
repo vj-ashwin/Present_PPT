@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Spinner } from "@/components/ui/spinner";
 import { apiFetch, ApiClientError } from "@/lib/api/client";
 import { OutlineSchema, type Outline, type SlideOutline, type LayoutType } from "@/lib/validation/outline-schema";
@@ -90,6 +91,7 @@ export const OutlineTab = ({ projectId, projectSubject, outline, onApprove, onOu
   const router = useRouter();
   const outlineGate = quotaActionGate(quota, "outline");
 
+  const [pendingSlideDelete, setPendingSlideDelete] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [approving, setApproving] = useState(false);
@@ -349,7 +351,12 @@ export const OutlineTab = ({ projectId, projectSubject, outline, onApprove, onOu
 
   const deleteSlide = (slideId: string) => {
     if (!outline || outline.slides.length <= 1) return;
-    if (!window.confirm("Delete this slide?")) return;
+    setPendingSlideDelete(slideId);
+  };
+
+  const performDeleteSlide = (slideId: string) => {
+    if (!outline) return;
+    setPendingSlideDelete(null);
     updateOutline({
       ...outline,
       slides: outline.slides
@@ -380,7 +387,7 @@ export const OutlineTab = ({ projectId, projectSubject, outline, onApprove, onOu
         <svg className="w-16 h-16 text-slate-300" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
         </svg>
-        <h3 className="mt-4 text-lg font-medium text-slate-900">No outline yet</h3>
+        <h3 className="mt-4 text-base font-semibold text-slate-900">No outline yet</h3>
         <p className="mt-2 text-sm text-slate-600 max-w-md">
           Generate an outline from your sources and intake, or load a previous version from History.
         </p>
@@ -414,6 +421,14 @@ export const OutlineTab = ({ projectId, projectSubject, outline, onApprove, onOu
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
+      <ConfirmDialog
+        open={pendingSlideDelete !== null}
+        title="Delete slide"
+        description="Delete this slide from the outline? You can restore an earlier outline from History."
+        confirmLabel="Delete slide"
+        onCancel={() => setPendingSlideDelete(null)}
+        onConfirm={() => pendingSlideDelete && performDeleteSlide(pendingSlideDelete)}
+      />
       {error ? (
         <GenerationErrorAlert
           error={error}
@@ -463,7 +478,7 @@ export const OutlineTab = ({ projectId, projectSubject, outline, onApprove, onOu
             <ul className="mt-2 space-y-1">
               {outline.learningObjectives.map((obj, i) => (
                 <li key={i} className="text-sm text-slate-700 flex items-start gap-2">
-                  <span className="shrink-0 text-slate-400">•</span>
+                  <span className="shrink-0 text-slate-600">•</span>
                   {obj}
                 </li>
               ))}
@@ -530,7 +545,7 @@ export const OutlineTab = ({ projectId, projectSubject, outline, onApprove, onOu
           {showSaved && (
             <span
               role="status"
-              className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-2.5 py-1.5 text-sm font-medium text-emerald-800"
+              className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-3 py-1.5 text-sm font-medium text-emerald-800"
             >
               <svg className="h-3.5 w-3.5" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true">
                 <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />

@@ -1,8 +1,10 @@
 import "server-only";
 
+import { FieldValue, type DocumentReference } from "firebase-admin/firestore";
 import { getAdminDb } from "@/lib/firebase/admin";
 import type { EmbeddingProvider } from "@/lib/projects/types";
-import { cosineSimilarity } from "./math";
+import { packVectors, unpackVectors, vectorsPerPack } from "./pack";
+import { rankByProvider, type VectorEntry } from "./ranking";
 
 export interface RetrievedChunk {
   chunkId: string;
@@ -16,39 +18,146 @@ export interface RetrievedChunk {
   score: number;
 }
 
-interface CachedChunk {
-  chunkId: string;
-  text: string;
-  sourceId: string;
-  location: RetrievedChunk["location"];
-  headingPath: string[];
-  embedding: number[];
-  provider: EmbeddingProvider;
+type ChunkText = Omit<RetrievedChunk, "score">;
+
+interface ProjectIndex {
+  entries: VectorEntry[];
+  providers: EmbeddingProvider[];
 }
 
-// Reading every chunk costs one Firestore read each, and slide generation
-// searches once per slide. Spark allows 50k reads a day, so chunks are kept
-// in memory briefly and dropped whenever sources change.
-const CHUNK_CACHE_TTL_MS = 2 * 60 * 1000;
-const chunkCache = new Map<string, { at: number; chunks: CachedChunk[] }>();
+// A search needs every vector but only the top few chunk texts. Vectors live in
+// a few packed documents (see pack.ts), so a cold search costs about one read
+// per pack plus one per returned passage; both are cached briefly in memory and
+// dropped whenever sources change.
+const INDEX_CACHE_TTL_MS = 2 * 60 * 1000;
+const indexCache = new Map<string, { at: number; index: ProjectIndex }>();
+const TEXT_CACHE_MAX = 600;
+const textCache = new Map<string, ChunkText>();
+const LEGACY_STRIP_BATCH = 400;
 
 export function invalidateChunkCache(uid: string, projectId: string): void {
-  chunkCache.delete(`${uid}/${projectId}`);
+  indexCache.delete(`${uid}/${projectId}`);
 }
 
 export function invalidateAllChunkCaches(projectId: string): void {
-  for (const key of chunkCache.keys()) {
-    if (key.endsWith(`/${projectId}`)) chunkCache.delete(key);
+  for (const key of indexCache.keys()) {
+    if (key.endsWith(`/${projectId}`)) indexCache.delete(key);
   }
 }
 
-async function loadProjectChunks(
+function providerOf(value: unknown): EmbeddingProvider {
+  return value === "nvidia" ? "nvidia" : "gemini";
+}
+
+function entriesFromPack(
+  chunkIds: string[],
+  sourceId: string,
+  provider: EmbeddingProvider,
+  vectors: Float32Array[],
+): VectorEntry[] {
+  return chunkIds.map((chunkId, index) => ({
+    chunkId,
+    sourceId,
+    provider,
+    vector: vectors[index],
+  }));
+}
+
+/**
+ * Chunks written before packed storage keep their vector inline. Pack them once,
+ * then drop the inline array, so later searches never read them again.
+ * Pack documents are created (not overwritten) so concurrent migrations agree.
+ */
+async function migrateLegacySource(
+  projectRef: DocumentReference,
+  sourceId: string,
+): Promise<VectorEntry[]> {
+  const snapshot = await projectRef
+    .collection("chunks")
+    .where("sourceId", "==", sourceId)
+    .get();
+
+  const groups = new Map<
+    string,
+    Array<{ id: string; vector: number[]; model: string; provider: EmbeddingProvider }>
+  >();
+  const inlineDocs: DocumentReference[] = [];
+
+  for (const doc of snapshot.docs) {
+    const data = doc.data();
+    if (!Array.isArray(data.embedding) || data.embedding.length === 0) continue;
+    inlineDocs.push(doc.ref);
+    const provider = providerOf(data.embeddingProvider);
+    const model = typeof data.embeddingModel === "string" ? data.embeddingModel : "";
+    const key = `${provider}|${model}|${data.embedding.length}`;
+    const list = groups.get(key) ?? [];
+    list.push({ id: doc.id, vector: data.embedding as number[], model, provider });
+    groups.set(key, list);
+  }
+
+  const entries: VectorEntry[] = [];
+  let groupNumber = 0;
+  for (const list of groups.values()) {
+    const dimensions = list[0].vector.length;
+    const per = vectorsPerPack(dimensions);
+    for (let start = 0; start < list.length; start += per) {
+      const slice = list.slice(start, start + per);
+      const data = packVectors(slice.map((item) => item.vector));
+      const packRef = projectRef
+        .collection("embeddings")
+        .doc(`${sourceId}-legacy-${groupNumber}-${start / per}`);
+      try {
+        await packRef.create({
+          sourceId,
+          partIndex: 0,
+          provider: slice[0].provider,
+          model: slice[0].model,
+          dimensions,
+          count: slice.length,
+          chunkIds: slice.map((item) => item.id),
+          data,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+      } catch (error) {
+        const code = (error as { code?: unknown }).code;
+        if (code !== 6 && code !== "already-exists") throw error;
+      }
+      entries.push(
+        ...entriesFromPack(
+          slice.map((item) => item.id),
+          sourceId,
+          slice[0].provider,
+          unpackVectors(data, dimensions, slice.length),
+        ),
+      );
+    }
+    groupNumber += 1;
+  }
+
+  // Dropping the inline vectors also drops their index entries. A failure here
+  // is harmless: the next search simply finds the pack already present.
+  try {
+    for (let start = 0; start < inlineDocs.length; start += LEGACY_STRIP_BATCH) {
+      const batch = getAdminDb().batch();
+      for (const ref of inlineDocs.slice(start, start + LEGACY_STRIP_BATCH)) {
+        batch.update(ref, { embedding: FieldValue.delete(), packed: true });
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    console.error("Could not strip migrated inline embeddings:", error);
+  }
+
+  return entries;
+}
+
+async function loadProjectIndex(
   uid: string,
   projectId: string,
-): Promise<CachedChunk[]> {
+): Promise<ProjectIndex> {
   const key = `${uid}/${projectId}`;
-  const hit = chunkCache.get(key);
-  if (hit && Date.now() - hit.at < CHUNK_CACHE_TTL_MS) return hit.chunks;
+  const hit = indexCache.get(key);
+  if (hit && Date.now() - hit.at < INDEX_CACHE_TTL_MS) return hit.index;
 
   const projectRef = getAdminDb()
     .collection("users")
@@ -56,28 +165,51 @@ async function loadProjectChunks(
     .collection("projects")
     .doc(projectId);
 
-  const projectSnap = await projectRef.get();
+  const [projectSnap, sourcesSnap, packsSnap] = await Promise.all([
+    projectRef.get(),
+    projectRef.collection("sources").select("chunkCount").get(),
+    projectRef.collection("embeddings").get(),
+  ]);
   if (!projectSnap.exists) {
     throw new Error("Project not found.");
   }
 
-  const chunksSnap = await projectRef.collection("chunks").get();
-  const chunks: CachedChunk[] = [];
-  for (const doc of chunksSnap.docs) {
+  const entries: VectorEntry[] = [];
+  const packedSources = new Set<string>();
+
+  for (const doc of packsSnap.docs) {
     const data = doc.data();
-    if (!Array.isArray(data.embedding) || data.embedding.length === 0) continue;
-    chunks.push({
-      chunkId: doc.id,
-      text: data.text,
-      sourceId: data.sourceId,
-      location: data.location,
-      headingPath: Array.isArray(data.headingPath) ? data.headingPath : [],
-      embedding: data.embedding,
-      provider: data.embeddingProvider === "nvidia" ? "nvidia" : "gemini",
-    });
+    const sourceId = String(data.sourceId ?? "");
+    const dimensions = Number(data.dimensions);
+    const count = Number(data.count);
+    const chunkIds = Array.isArray(data.chunkIds) ? (data.chunkIds as string[]) : [];
+    if (!sourceId || !data.data || chunkIds.length !== count) continue;
+
+    packedSources.add(sourceId);
+    entries.push(
+      ...entriesFromPack(
+        chunkIds,
+        sourceId,
+        providerOf(data.provider),
+        unpackVectors(data.data as Uint8Array, dimensions, count),
+      ),
+    );
   }
-  chunkCache.set(key, { at: Date.now(), chunks });
-  return chunks;
+
+  for (const source of sourcesSnap.docs) {
+    const chunkCount = Number(source.data().chunkCount ?? 0);
+    if (chunkCount > 0 && !packedSources.has(source.id)) {
+      entries.push(...(await migrateLegacySource(projectRef, source.id)));
+    }
+  }
+
+  const providers = [...new Set(entries.map((entry) => entry.provider))] as EmbeddingProvider[];
+  const index: ProjectIndex = {
+    entries,
+    providers: providers.length > 0 ? providers : ["gemini"],
+  };
+  indexCache.set(key, { at: Date.now(), index });
+  return index;
 }
 
 export interface SearchOptions {
@@ -94,43 +226,57 @@ export interface SearchOptions {
 }
 
 /**
- * Providers used by the project's stored chunks. Sources without a recorded
+ * Providers used by the project's stored chunks. Chunks without a recorded
  * provider predate the NVIDIA fallback and were embedded with Gemini.
  */
 export async function getProjectEmbeddingProviders(
   uid: string,
   projectId: string,
 ): Promise<EmbeddingProvider[]> {
-  const db = getAdminDb();
-  const projectRef = db
-    .collection("users")
-    .doc(uid)
-    .collection("projects")
-    .doc(projectId);
+  return (await loadProjectIndex(uid, projectId)).providers;
+}
 
-  const sourcesSnap = await projectRef.collection("sources").get();
-  const providers = new Set<EmbeddingProvider>();
-
-  for (const doc of sourcesSnap.docs) {
-    const data = doc.data();
-    // Only ready sources have chunks in retrieval; failed sources are cleaned
-    // up and an in-flight source has not written any chunks yet.
-    if (data.status !== "ready") continue;
-
-    const provider = data.embeddingProvider;
-    if (provider === "nvidia" || provider === "mixed") {
-      providers.add("nvidia");
-    }
-    if (provider !== "nvidia") {
-      providers.add("gemini");
-    }
+async function loadChunkTexts(
+  uid: string,
+  projectId: string,
+  chunkIds: string[],
+): Promise<Map<string, ChunkText>> {
+  const result = new Map<string, ChunkText>();
+  const missing: string[] = [];
+  for (const id of chunkIds) {
+    const cached = textCache.get(`${projectId}/${id}`);
+    if (cached) result.set(id, cached);
+    else missing.push(id);
   }
 
-  if (providers.size === 0) {
-    providers.add("gemini");
+  if (missing.length > 0) {
+    const db = getAdminDb();
+    const chunks = db
+      .collection("users")
+      .doc(uid)
+      .collection("projects")
+      .doc(projectId)
+      .collection("chunks");
+    const snaps = await db.getAll(...missing.map((id) => chunks.doc(id)));
+    for (const snap of snaps) {
+      if (!snap.exists) continue;
+      const data = snap.data() ?? {};
+      const value: ChunkText = {
+        chunkId: snap.id,
+        text: data.text,
+        sourceId: data.sourceId,
+        location: data.location,
+        headingPath: Array.isArray(data.headingPath) ? data.headingPath : [],
+      };
+      if (textCache.size >= TEXT_CACHE_MAX) {
+        const oldest = textCache.keys().next().value;
+        if (oldest !== undefined) textCache.delete(oldest);
+      }
+      textCache.set(`${projectId}/${snap.id}`, value);
+      result.set(snap.id, value);
+    }
   }
-
-  return [...providers];
+  return result;
 }
 
 export async function searchChunks(
@@ -145,40 +291,28 @@ export async function searchChunks(
     minScore = 0.25,
   } = options;
 
-  const cached = await loadProjectChunks(uid, projectId);
-  if (cached.length === 0) {
-    return [];
+  const index = await loadProjectIndex(uid, projectId);
+  if (index.entries.length === 0) return [];
+
+  const queries: Record<string, ArrayLike<number> | undefined> = queryEmbeddings
+    ? { ...queryEmbeddings }
+    : { gemini: queryEmbedding, nvidia: queryEmbedding };
+
+  const ranked = rankByProvider(index.entries, queries, { topK, minScore });
+  if (ranked.length === 0) return [];
+
+  const texts = await loadChunkTexts(
+    uid,
+    projectId,
+    ranked.map((item) => item.chunkId),
+  );
+
+  const results: RetrievedChunk[] = [];
+  for (const item of ranked) {
+    const chunk = texts.get(item.chunkId);
+    if (chunk) results.push({ ...chunk, score: item.cosine });
   }
-
-  const scored: RetrievedChunk[] = [];
-
-  for (const chunk of cached) {
-    const queryVector = queryEmbeddings
-      ? queryEmbeddings[chunk.provider]
-      : queryEmbedding;
-
-    if (!queryVector) {
-      continue;
-    }
-
-    const score = cosineSimilarity(queryVector, chunk.embedding);
-
-    if (score < minScore) {
-      continue;
-    }
-
-    scored.push({
-      chunkId: chunk.chunkId,
-      text: chunk.text,
-      sourceId: chunk.sourceId,
-      location: chunk.location,
-      headingPath: chunk.headingPath,
-      score,
-    });
-  }
-
-  scored.sort((a, b) => b.score - a.score);
-  return scored.slice(0, topK);
+  return results;
 }
 
 export async function getChunksBySourceIds(

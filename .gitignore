@@ -81,3 +81,4 @@ tmp/
 # Local PDF test files (never commit)
 *.pdf
 *.pptx
+.auth/

@@ -115,6 +115,7 @@ export function toSourceSummary(
     totalParts: typeof data.totalParts === "number" ? data.totalParts : 0,
     partsCompleted:
       typeof data.partsCompleted === "number" ? data.partsCompleted : 0,
+    fileHash: typeof data.fileHash === "string" ? data.fileHash : null,
     createdAt: toIsoString(data.createdAt),
     updatedAt: toIsoString(data.updatedAt ?? data.createdAt),
   };

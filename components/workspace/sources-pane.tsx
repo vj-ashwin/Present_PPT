@@ -1,26 +1,21 @@
 "use client";
 
-import { useState, useEffect, type FormEvent } from "react";
+import { useCallback, useState, useEffect, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { LoadingState } from "@/components/ui/loading-state";
 import { Spinner } from "@/components/ui/spinner";
-import SourceStatusBadge from "@/components/ui/source-status-badge";
 import { useRequireAuth } from "@/components/ui/use-auth";
 import { ApiClientError, apiFetch } from "@/lib/api/client";
-import {
-  embeddingPercent,
-  embeddingProviderLabel,
-  estimateRemainingSeconds,
-  formatRemainingSeconds,
-  processingStageLabel,
-  sourcePartsLabel,
-} from "@/lib/projects/progress";
 import {
   DIRECT_FILE_MAX_BYTES,
   SOURCE_MAX_FILE_BYTES,
 } from "@/lib/sources/upload-limits";
 import { splitFileForUpload } from "@/lib/sources/client-file-splitter";
+import { hashFile } from "@/lib/sources/file-hash";
 import { PaneCollapseButton } from "./layout";
+import { SourceCard } from "./source-card";
+import { useSourceStatus } from "./use-source-status";
 import { QuotaGateNotice } from "./quota-gate-notice";
 import {
   quotaActionButtonLabel,
@@ -30,153 +25,18 @@ import {
 import type {
   ProjectSummary,
   SourceSummary,
-  SourceType,
 } from "@/lib/projects/types";
+import {
+  FILE_MIME_TYPES,
+  bytesToArrayBuffer,
+  fileSourceType,
+  formatFileSize,
+  isActiveUploadStage,
+  isSourceBody,
+  uploadStatusText,
+  type UploadQueueItem,
+} from "./source-upload";
 
-const FILE_TYPES: Record<string, Extract<SourceType, "pdf" | "docx" | "pptx">> = {
-  pdf: "pdf",
-  docx: "docx",
-  pptx: "pptx",
-};
-
-const SOURCE_TYPE_LABELS: Record<SourceType, string> = {
-  pdf: "PDF",
-  docx: "DOCX",
-  pptx: "PPTX",
-  youtube: "YouTube",
-  article: "Article",
-};
-
-const FILE_MIME_TYPES: Record<FileSourceType, string> = {
-  pdf: "application/pdf",
-  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-};
-
-type FileSourceType = Extract<SourceType, "pdf" | "docx" | "pptx">;
-type UploadStage =
-  | "waiting"
-  | "splitting"
-  | "uploading"
-  | "finalizing"
-  | "done"
-  | "failed";
-
-interface UploadQueueItem {
-  id: string;
-  fileName: string;
-  fileSize: number;
-  type: FileSourceType | null;
-  fileIndex: number;
-  fileCount: number;
-  stage: UploadStage;
-  totalParts: number | null;
-  partsCompleted: number;
-  startedAt: number | null;
-  error: string | null;
-}
-
-function fileSourceType(file: File): FileSourceType | null {
-  const extension = file.name.toLowerCase().split(".").pop() ?? "";
-  return FILE_TYPES[extension] ?? null;
-}
-
-function formatFileSize(bytes: number): string {
-  if (bytes >= 1024 * 1024) {
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  }
-  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-}
-
-/** Blob accepts only ArrayBuffer-backed views; splitter bytes are generic. */
-function bytesToArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  return copy.buffer;
-}
-
-function isActiveUploadStage(stage: UploadStage): boolean {
-  return (
-    stage === "waiting" ||
-    stage === "splitting" ||
-    stage === "uploading" ||
-    stage === "finalizing"
-  );
-}
-
-function uploadRemainingSeconds(
-  item: UploadQueueItem,
-  nowMs: number,
-): number | null {
-  if (!item.startedAt || !item.totalParts || item.totalParts <= 1) return null;
-  if (item.partsCompleted <= 0 || item.partsCompleted >= item.totalParts) {
-    return null;
-  }
-
-  const elapsedMs = nowMs - item.startedAt;
-  if (elapsedMs <= 0) return null;
-
-  const millisecondsPerPart = elapsedMs / item.partsCompleted;
-  const remainingParts = item.totalParts - item.partsCompleted;
-
-  return Math.max(
-    1,
-    Math.ceil((millisecondsPerPart * remainingParts) / 1000),
-  );
-}
-
-function uploadStatusText(item: UploadQueueItem, nowMs: number): string {
-  const fileLabel = `File ${item.fileIndex} of ${item.fileCount}`;
-
-  if (item.stage === "waiting") {
-    return `${fileLabel} • Waiting in queue`;
-  }
-
-  if (item.stage === "splitting") {
-    const typeLabel = item.type ? SOURCE_TYPE_LABELS[item.type] : "File";
-    return `${fileLabel} • Splitting ${typeLabel} in the browser…`;
-  }
-
-  if (item.stage === "uploading") {
-    const partLabel =
-      item.totalParts && item.totalParts > 1
-        ? `Part ${Math.min(item.partsCompleted + 1, item.totalParts)} of ${item.totalParts}`
-        : "Uploading document…";
-    const remainingSeconds = uploadRemainingSeconds(item, nowMs);
-    return [
-      fileLabel,
-      partLabel,
-      remainingSeconds !== null
-        ? formatRemainingSeconds(remainingSeconds)
-        : null,
-    ]
-      .filter(Boolean)
-      .join(" • ");
-  }
-
-  if (item.stage === "finalizing") {
-    return `${fileLabel} • Finalizing source…`;
-  }
-
-  if (item.stage === "done") {
-    return `${fileLabel} • Added to project`;
-  }
-
-  return `${fileLabel} • Upload failed`;
-}
-
-function isSourceBody(value: unknown): value is { source: SourceSummary } {
-  if (!value || typeof value !== "object" || !("source" in value)) {
-    return false;
-  }
-  const source = (value as { source?: unknown }).source;
-  return (
-    !!source &&
-    typeof source === "object" &&
-    "id" in source &&
-    typeof source.id === "string"
-  );
-}
 
 interface SourcesPaneProps {
   projectId: string;
@@ -205,7 +65,6 @@ export function SourcesPane({
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [now, setNow] = useState(() => Date.now());
-  const [progressWarning, setProgressWarning] = useState<string | null>(null);
 
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [fileInputKey, setFileInputKey] = useState(0);
@@ -235,47 +94,25 @@ export function SourcesPane({
   );
   const shouldPoll = hasProcessing || pendingAction !== null;
 
-  useEffect(() => {
-    if (authLoading || !user || !projectId || !shouldPoll) return;
-
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-
-    const poll = async () => {
-      try {
-        const response = await apiFetch(`/api/projects/${projectId}/sources`);
-        const body = (await response.json()) as { sources?: SourceSummary[] };
-
-        if (cancelled) return;
-        if (body.sources) {
-          setSources(body.sources);
-          onSourcesChange?.(body.sources);
-          setProgressWarning(null);
-        }
-      } catch (error) {
-        if (cancelled) return;
-
-        if (error instanceof ApiClientError && error.status === 401) {
-          cancelled = true;
-          router.replace("/signin");
-          return;
-        }
-
-        setProgressWarning("Live progress is temporarily unavailable. Retrying…");
-      } finally {
-        if (!cancelled) {
-          timer = setTimeout(() => void poll(), 1500);
-        }
-      }
-    };
-
-    timer = setTimeout(() => void poll(), 800);
-
-    return () => {
-      cancelled = true;
-      if (timer) clearTimeout(timer);
-    };
-  }, [authLoading, projectId, router, shouldPoll, user, onSourcesChange]);
+  const applyLiveSources = useCallback(
+    (next: SourceSummary[]) => {
+      setSources(next);
+      onSourcesChange?.(next);
+    },
+    [onSourcesChange],
+  );
+  const redirectToSignIn = useCallback(
+    () => router.replace("/signin"),
+    [router],
+  );
+  const { warning: liveWarning } = useSourceStatus({
+    enabled: !authLoading && !!user && !!projectId,
+    uid: user?.uid ?? null,
+    projectId,
+    fallbackNeeded: shouldPoll,
+    onSources: applyLiveSources,
+    onAuthLost: redirectToSignIn,
+  });
 
   useEffect(() => {
     if (!hasProcessing && !hasActiveUpload) return;
@@ -453,6 +290,7 @@ export function SourcesPane({
       error: null,
     });
 
+    const fileHash = await hashFile(file);
     const split = await splitFileForUpload(file);
 
     if (!split.split && file.size <= DIRECT_FILE_MAX_BYTES) {
@@ -466,6 +304,7 @@ export function SourcesPane({
       const formData = new FormData();
       formData.append("type", type);
       formData.append("file", file);
+      if (fileHash) formData.append("fileHash", fileHash);
 
       const source = await sendSourceForm(formData);
       upsertSource(source);
@@ -494,11 +333,14 @@ export function SourcesPane({
       fileSize: file.size,
       totalParts,
       ...(split.totalPages > 0 ? { totalPages: split.totalPages } : {}),
+      ...(fileHash ? { fileHash } : {}),
     });
     upsertSource(parent);
+    // An unfinished upload of this same file comes back with its saved parts.
+    const firstPart = Math.min(parent.partsCompleted, totalParts);
 
     try {
-      for (let index = 0; index < split.parts.length; index += 1) {
+      for (let index = firstPart; index < split.parts.length; index += 1) {
         const part = split.parts[index];
         if (!part) {
           throw new Error("The file split produced an empty part.");
@@ -579,6 +421,33 @@ export function SourcesPane({
     }
 
     const files = [...selectedFiles];
+    setSelectedFiles([]);
+    setFileInputKey((key) => key + 1);
+    await runUploadQueue(files);
+  };
+
+  const handleResumeFile = async (
+    event: React.ChangeEvent<HTMLInputElement>,
+    source: SourceSummary,
+  ) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setActionError(null);
+    const hash = await hashFile(file);
+    const sameFile = source.fileHash
+      ? hash === source.fileHash
+      : file.name === (source.fileName ?? source.name);
+    if (!sameFile) {
+      setActionError(
+        `Choose the same file to resume: ${source.fileName ?? source.name}.`,
+      );
+      return;
+    }
+    await runUploadQueue([file]);
+  };
+
+  const runUploadQueue = async (files: File[]) => {
     const queue: UploadQueueItem[] = files.map((file, index) => ({
       id: `${Date.now()}-${index}-${Math.random().toString(36).slice(2)}`,
       fileName: file.name,
@@ -594,8 +463,6 @@ export function SourcesPane({
     }));
 
     setUploadQueue(queue);
-    setSelectedFiles([]);
-    setFileInputKey((key) => key + 1);
     setQueueRunning(true);
 
     try {
@@ -669,19 +536,21 @@ export function SourcesPane({
     }
   };
 
-  const handleRemoveSource = async (source: SourceSummary) => {
+  const [pendingRemove, setPendingRemove] = useState<{
+    source: SourceSummary;
+    chunkLabel: string;
+  } | null>(null);
+
+  const handleRemoveSource = (source: SourceSummary) => {
     const chunkLabel = `${source.chunkCount} embedded ${
       source.chunkCount === 1 ? "chunk" : "chunks"
     }`;
 
-    if (
-      !window.confirm(
-        `Remove "${source.name}" and its ${chunkLabel}? This cannot be undone.`,
-      )
-    ) {
-      return;
-    }
+    setPendingRemove({ source, chunkLabel });
+  };
 
+  const performRemoveSource = async (source: SourceSummary) => {
+    setPendingRemove(null);
     const pendingName = `delete-${source.id}`;
     setPendingAction(pendingName);
     setActionError(null);
@@ -731,7 +600,7 @@ export function SourcesPane({
     return (
       <div className="flex flex-col h-full">
         <div className="px-4 py-3 border-b border-slate-200">
-          <h3 className="font-semibold text-slate-900 text-lg">Sources</h3>
+          <h3 className="text-sm font-semibold text-slate-900">Sources</h3>
         </div>
         <div className="flex-1 flex items-center justify-center">
           <LoadingState label="Loading project…" />
@@ -742,8 +611,20 @@ export function SourcesPane({
 
   return (
     <div className="flex flex-col h-full bg-white">
+      <ConfirmDialog
+        open={pendingRemove !== null}
+        title="Remove source"
+        description={
+          pendingRemove
+            ? `Remove "${pendingRemove.source.name}" and its ${pendingRemove.chunkLabel}? This cannot be undone.`
+            : ""
+        }
+        confirmLabel="Remove source"
+        onCancel={() => setPendingRemove(null)}
+        onConfirm={() => pendingRemove && void performRemoveSource(pendingRemove.source)}
+      />
       <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-200">
-        <h3 className="font-semibold text-slate-900 text-lg flex items-center gap-2">
+        <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
           <svg className="w-5 h-5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 19.5A2.5 2.5 0 016.5 17H20" />
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6.5 2H20v20H6.5A2.5 2.5 0 014 19.5v-15A2.5 2.5 0 016.5 2z" />
@@ -794,7 +675,7 @@ export function SourcesPane({
               <button
                 type="button"
                 disabled
-                className="flex w-full cursor-not-allowed items-center justify-center gap-2 rounded-lg border border-slate-200 bg-slate-100 px-3 py-3 text-sm font-medium text-slate-400"
+                className="flex w-full cursor-not-allowed items-center justify-center gap-2 rounded-lg border border-slate-200 bg-slate-100 px-3 py-3 text-sm font-medium text-slate-600"
               >
                 {addSourceButtonLabel}
               </button>
@@ -929,7 +810,7 @@ export function SourcesPane({
                       }}
                       placeholder="https://www.youtube.com/watch?v=..."
                       disabled={busy}
-                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200 disabled:bg-slate-50"
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200 disabled:bg-slate-50"
                     />
                     <p className="text-xs text-slate-500">
                       Captions are required. Videos without a transcript fail with a
@@ -969,7 +850,7 @@ export function SourcesPane({
                       }}
                       placeholder="https://example.com/article"
                       disabled={busy}
-                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200 disabled:bg-slate-50"
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200 disabled:bg-slate-50"
                     />
                     <p className="text-xs text-slate-500">
                       The readable body is extracted and kept with its title and URL
@@ -1116,8 +997,8 @@ export function SourcesPane({
         <section>
           <div className="mb-2 flex items-baseline justify-between gap-4">
             <h4 className="text-sm font-semibold text-slate-900">Your sources</h4>
-            {progressWarning ? (
-              <span className="text-xs font-medium text-amber-700">{progressWarning}</span>
+            {liveWarning ? (
+              <span className="text-xs font-medium text-amber-700">{liveWarning}</span>
             ) : null}
           </div>
 
@@ -1127,135 +1008,20 @@ export function SourcesPane({
             </div>
           ) : (
             <ul className="divide-y divide-slate-200 rounded-lg border border-slate-300">
-              {sources.map((source) => {
-                const deleting = pendingAction === `delete-${source.id}`;
-                const retrying = pendingAction === `retry-${source.id}`;
-                const canRetry =
-                  !!source.url &&
-                  (source.type === "youtube" || source.type === "article");
-                const embeddingProgress = embeddingPercent(source);
-                const remainingSeconds =
-                  source.status === "processing"
-                    ? estimateRemainingSeconds(source, now)
-                    : null;
-                const providerLabel = embeddingProviderLabel(source.embeddingProvider);
-                const partsLabel = sourcePartsLabel(source);
-
-                return (
-                  <li key={source.id} className="px-4 py-3">
-                    <div className="flex items-start justify-between gap-4">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <SourceStatusBadge
-                            status={source.status}
-                            onReprocess={
-                              canRetry &&
-                              !sourceGate.blocked &&
-                              (source.status === "failed" || source.status === "queued")
-                                ? () => void handleReprocess(source)
-                                : undefined
-                            }
-                          />
-                          <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
-                            {SOURCE_TYPE_LABELS[source.type]}
-                          </span>
-                        </div>
-
-                        <p
-                          className="mt-1 line-clamp-2 font-medium text-slate-900"
-                          title={source.name}
-                        >
-                          {source.name}
-                        </p>
-
-                        <p className="mt-0.5 text-xs text-slate-500">
-                          {source.status === "ready"
-                            ? `${source.chunkCount} ${source.chunkCount === 1 ? "chunk" : "chunks"} embedded${
-                                providerLabel ? ` · via ${providerLabel}` : ""
-                              }${partsLabel ? ` · ${partsLabel}` : ""}`
-                            : source.status === "processing"
-                            ? processingStageLabel(source)
-                            : source.status === "queued"
-                            ? "Waiting to be processed"
-                            : `Processing failed${partsLabel ? ` · ${partsLabel}` : ""}`}
-                        </p>
-
-                        {source.status === "processing" &&
-                        (source.stage === "embedding" ||
-                          source.stage === "saving") &&
-                        source.totalChunks > 0 ? (
-                          <div className="mt-2 max-w-sm space-y-1">
-                            <div
-                              role="progressbar"
-                              aria-label={
-                                source.stage === "saving"
-                                  ? "Chunks stored"
-                                  : "Chunks embedded"
-                              }
-                              aria-valuemin={0}
-                              aria-valuemax={source.totalChunks}
-                              aria-valuenow={Math.min(
-                                source.chunksCompleted,
-                                source.totalChunks,
-                              )}
-                              className="h-1.5 overflow-hidden rounded-full bg-slate-200"
-                            >
-                              <div
-                                className="h-full bg-blue-700"
-                                style={{ width: `${embeddingProgress ?? 0}%` }}
-                              />
-                            </div>
-                            <p className="text-xs text-slate-500">
-                              {source.stage === "embedding"
-                                ? remainingSeconds !== null
-                                  ? formatRemainingSeconds(remainingSeconds)
-                                  : "Estimating remaining time…"
-                                : "Writing chunks to Firestore…"}
-                              {embeddingProgress !== null
-                                ? ` · ${embeddingProgress}% of chunks ${
-                                    source.stage === "saving"
-                                      ? "stored"
-                                      : "embedded"
-                                  }`
-                                : ""}
-                            </p>
-                          </div>
-                        ) : null}
-
-                        {source.error ? (
-                          <p className="mt-2 rounded-md bg-red-50 px-3 py-2 text-sm text-red-800">
-                            {source.error}
-                          </p>
-                        ) : null}
-
-                        {retrying ? (
-                          <p className="mt-2 inline-flex items-center gap-2 text-sm text-slate-600" aria-live="polite">
-                            <Spinner className="h-3.5 w-3.5" />
-                            Reprocessing this source…
-                          </p>
-                        ) : null}
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => void handleRemoveSource(source)}
-                        disabled={busy}
-                        title={`Remove ${source.name}`}
-                        className="shrink-0 text-xs font-medium text-slate-500 transition-colors hover:text-red-700 disabled:cursor-not-allowed disabled:text-slate-300"
-                      >
-                        {deleting ? (
-                          <>
-                            <Spinner className="mr-1 inline h-3 w-3" />
-                            Removing…
-                          </>
-                        ) : (
-                          "Remove"
-                        )}
-                      </button>
-                    </div>
-                  </li>
-                );
-              })}
+              {sources.map((source) => (
+                <SourceCard
+                  key={source.id}
+                  source={source}
+                  now={now}
+                  pendingAction={pendingAction}
+                  gateBlocked={sourceGate.blocked}
+                  queueRunning={queueRunning}
+                  busy={busy}
+                  onResumeFile={(event, item) => void handleResumeFile(event, item)}
+                  onReprocess={() => void handleReprocess(source)}
+                  onRemove={(item) => void handleRemoveSource(item)}
+                />
+              ))}
             </ul>
           )}
         </section>

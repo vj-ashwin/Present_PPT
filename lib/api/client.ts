@@ -5,6 +5,7 @@ const MAX_ERROR_MESSAGE_LENGTH = 500;
 export class ApiClientError extends Error {
   readonly code?: string;
   readonly retryAfterSeconds?: number;
+  readonly retryable?: boolean;
 
   constructor(
     message: string,
@@ -18,6 +19,9 @@ export class ApiClientError extends Error {
       const record = body as Record<string, unknown>;
       if (typeof record.code === "string" && record.code.trim()) {
         this.code = record.code;
+      }
+      if (typeof record.retryable === "boolean") {
+        this.retryable = record.retryable;
       }
       if (
         typeof record.retryAfterSeconds === "number" &&

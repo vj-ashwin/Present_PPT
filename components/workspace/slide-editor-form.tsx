@@ -9,7 +9,7 @@ import type { MermaidDiagram } from "@/lib/validation/outline-schema";
 import { buildImageSearchQuery } from "@/lib/visuals/wikimedia";
 import { LAYOUT_LABELS, LAYOUT_TYPES } from "@/lib/validation/slide-schema";
 import { MermaidRenderer } from "./mermaid-renderer";
-import { WikimediaImagePicker } from "./wikimedia-image-picker";
+import { WikimediaImagePicker } from "./image-picker";
 import { SlideImagePanel } from "./slide-image-panel";
 import type { SlideImageController } from "./use-slide-image";
 import { resolveSlideVisual } from "@/lib/visuals/resolve-slide-visual";
@@ -199,7 +199,7 @@ export function SlideEditorForm({
               rows={6}
               spellCheck={false}
               aria-label="Mermaid code"
-              className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
+              className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
               placeholder="flowchart TD&#10;  A[Concept] --> B[Example]"
             />
             {slide.mermaidCode?.trim() ? (

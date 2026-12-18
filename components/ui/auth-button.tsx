@@ -49,7 +49,7 @@ export function AuthButton() {
       <button
         type="button"
         onClick={() => void signOut()}
-        className="whitespace-nowrap rounded-md border border-slate-300 px-2.5 py-1.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 sm:px-3"
+        className="whitespace-nowrap rounded-md border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 sm:px-3"
       >
         Sign out
       </button>

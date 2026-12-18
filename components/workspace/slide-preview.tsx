@@ -7,6 +7,7 @@ import type { Slide } from "@/lib/validation/slide-schema";
 import { LAYOUT_LABELS } from "@/lib/validation/slide-schema";
 import type { SlideTheme } from "@/lib/validation/theme-schema";
 import { MermaidRenderer } from "./mermaid-renderer";
+import { HEADER, inchesToCqw } from "@/lib/design/slide-geometry";
 import {
   resolveSlideVisual,
   type SlideVisual,
@@ -490,14 +491,14 @@ export function SlidePreview({
             <div
               aria-hidden="true"
               className="absolute inset-x-0 top-0 z-10"
-              style={{ height: "1.15cqw", backgroundColor: theme.primary }}
+              style={{ height: `${inchesToCqw(HEADER.barHeight)}cqw`, backgroundColor: theme.primary }}
             />
             <div
               aria-hidden="true"
               className="absolute inset-x-0 z-10"
               style={{
-                top: "1.15cqw",
-                height: "0.3cqw",
+                top: `${inchesToCqw(HEADER.barHeight)}cqw`,
+                height: `${inchesToCqw(HEADER.accentHeight)}cqw`,
                 backgroundColor: theme.accent,
               }}
             />
@@ -508,7 +509,7 @@ export function SlidePreview({
           <div
             aria-hidden="true"
             className="absolute inset-y-0 left-0 z-10"
-            style={{ width: "1.1cqw", backgroundColor: theme.primary }}
+            style={{ width: `${inchesToCqw(HEADER.sideWidth)}cqw`, backgroundColor: theme.primary }}
           />
         ) : null}
 
@@ -521,8 +522,7 @@ export function SlidePreview({
               style={{
                 fontSize: "1.05cqw",
                 letterSpacing: "0.14em",
-                textTransform: "uppercase",
-                color: theme.accent,
+                color: theme.muted,
                 fontWeight: 600,
               }}
             >
@@ -556,7 +556,7 @@ export function SlidePreview({
                 style={{
                   marginTop: "1.1cqw",
                   height: "0.25cqw",
-                  width: "16%",
+                  width: `${HEADER.ruleWidthShare * 100}%`,
                   backgroundColor: theme.accent,
                 }}
               />
@@ -584,7 +584,6 @@ export function SlidePreview({
             className="mt-[1cqw] flex shrink-0 items-center justify-between"
             style={{ fontSize: "1cqw", color: theme.muted }}
           >
-            <span>{theme.name}</span>
             <span>
               {slide.citations.length > 0
                 ? `${slide.citations.length} source ${
@@ -592,13 +591,14 @@ export function SlidePreview({
                   }`
                 : ""}
             </span>
+            <span>{slide.order + 1}</span>
           </footer>
         </div>
       </div>
 
       {slide.speakerNotes && (
         <div className="mt-3 rounded-md border border-slate-200 bg-white px-4 py-3">
-          <p className="text-[11px] font-medium uppercase tracking-wide text-slate-400">
+          <p className="text-xs font-medium text-slate-600">
             Speaker notes
           </p>
           <p className="mt-1 whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-700">

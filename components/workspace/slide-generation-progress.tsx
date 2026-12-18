@@ -33,7 +33,7 @@ export function SlideGenerationProgressView({
     <div aria-live="polite" className={onDark ? "mt-2 space-y-1.5" : "space-y-2"}>
       <p
         className={`flex items-center gap-2 text-xs ${
-          onDark ? "text-emerald-50" : "text-slate-600"
+          onDark ? "text-white" : "text-slate-600"
         }`}
       >
         <Spinner className="h-3.5 w-3.5" />
@@ -56,7 +56,7 @@ export function SlideGenerationProgressView({
         />
       </div>
 
-      <p className={`text-xs ${onDark ? "text-emerald-100" : "text-slate-500"}`}>
+      <p className={`text-xs ${onDark ? "text-white" : "text-slate-500"}`}>
         {progress.stage === "saving"
           ? "Saving the generated deck to Firestore…"
           : remaining !== null

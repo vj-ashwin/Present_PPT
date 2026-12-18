@@ -346,7 +346,7 @@ export function ProjectSources({ projectId }: { projectId: string }) {
 
   if (authLoading || (loading && !project)) {
     return (
-      <main className="mx-auto flex min-h-[calc(100vh-4rem)] max-w-4xl items-center justify-center px-6">
+      <main className="mx-auto flex min-h-[calc(100dvh-3.5rem)] max-w-4xl items-center justify-center px-6">
         <LoadingState label="Loading project…" />
       </main>
     );
@@ -356,7 +356,7 @@ export function ProjectSources({ projectId }: { projectId: string }) {
     <main className="mx-auto max-w-4xl px-6 py-12">
       <div className="flex items-start justify-between gap-6">
         <div>
-          <p className="text-sm font-medium uppercase tracking-[0.2em] text-slate-500">
+          <p className="text-sm font-medium text-slate-500">
             Project sources
           </p>
           <h1 className="mt-3 text-3xl font-semibold tracking-tight text-slate-900">
@@ -410,7 +410,7 @@ export function ProjectSources({ projectId }: { projectId: string }) {
       ) : null}
 
       <section className="mt-8">
-        <h2 className="text-xl font-semibold text-slate-900">Add source</h2>
+        <h2 className="text-base font-semibold text-slate-900">Add source</h2>
         <p className="mt-2 text-sm text-slate-600">
           Files are parsed on the server, split into citation-preserving chunks,
           embedded in batches, and stored under your project. Large documents show
@@ -482,7 +482,7 @@ export function ProjectSources({ projectId }: { projectId: string }) {
               }}
               placeholder="https://www.youtube.com/watch?v=..."
               disabled={busy}
-              className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200 disabled:bg-slate-50"
+              className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200 disabled:bg-slate-50"
             />
             <p className="mt-2 text-xs text-slate-500">
               Captions are required. If a video has no transcript, the source is
@@ -524,7 +524,7 @@ export function ProjectSources({ projectId }: { projectId: string }) {
               }}
               placeholder="https://example.com/article"
               disabled={busy}
-              className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200 disabled:bg-slate-50"
+              className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200 disabled:bg-slate-50"
             />
             <p className="mt-2 text-xs text-slate-500">
               The server extracts the readable article body with Readability and
@@ -550,7 +550,7 @@ export function ProjectSources({ projectId }: { projectId: string }) {
 
       <section className="mt-10">
         <div className="flex items-baseline justify-between gap-4">
-          <h2 className="text-xl font-semibold text-slate-900">Your sources</h2>
+          <h2 className="text-base font-semibold text-slate-900">Your sources</h2>
           <span className="text-sm text-slate-500">
             {sources.length} {sources.length === 1 ? "source" : "sources"}
           </span>
@@ -685,7 +685,7 @@ export function ProjectSources({ projectId }: { projectId: string }) {
                     type="button"
                     onClick={() => void handleRemoveSource(source)}
                     disabled={busy}
-                    className="inline-flex shrink-0 items-center gap-2 text-sm font-medium text-red-700 underline underline-offset-4 hover:text-red-800 disabled:cursor-not-allowed disabled:text-slate-400"
+                    className="inline-flex shrink-0 items-center gap-2 text-sm font-medium text-red-700 underline underline-offset-4 hover:text-red-800 disabled:cursor-not-allowed disabled:text-slate-600"
                   >
                     {deleting ? (
                       <>

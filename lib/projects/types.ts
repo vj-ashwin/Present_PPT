@@ -39,6 +39,7 @@ export type SourceSummary = {
   embeddingProvider: SourceEmbeddingProvider | null;
   totalParts: number;
   partsCompleted: number;
+  fileHash: string | null;
   createdAt: string;
   updatedAt: string;
 };

@@ -157,7 +157,9 @@ describe("pptx export with images", () => {
     const buffer = await buildPptxBuffer({ deck, theme: resolveTheme(), slideImages: images });
     const zip = await JSZip.loadAsync(buffer);
     const xml = await zip.file("ppt/slides/slide1.xml")!.async("string");
-    expect(xml).toContain("Image could not be loaded");
+    // The failure is reported through warnings, never printed on the slide.
+    expect(xml).not.toContain("Image could not be loaded");
+    expect(xml).toContain("One");
   });
 
   it("places the image beside the columns on a Two-column slide", async () => {

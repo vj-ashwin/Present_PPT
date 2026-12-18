@@ -292,6 +292,9 @@ function createAdminDb(state: FirestoreState) {
       if (name === "parts") {
         return createQueryCollection(`${PROJECT_PATH}/parts`, state.projectParts);
       }
+      if (name === "embeddings") {
+        return createQueryCollection(`${PROJECT_PATH}/embeddings`, []);
+      }
       throw new Error(`Unexpected project collection: ${name}`);
     },
   };
@@ -576,7 +579,7 @@ describe("DELETE /api/projects/[projectId]/sources", () => {
     const response = await DELETE(makeRequest(), makeContext());
 
     expect(response.status).toBe(500);
-    expect(await response.json()).toEqual({
+    expect(await response.json()).toMatchObject({
       code: "SOURCE_DELETE_INCOMPLETE",
       error:
         "The source could not be removed completely. Some items were already deleted. Click Remove again to finish.",

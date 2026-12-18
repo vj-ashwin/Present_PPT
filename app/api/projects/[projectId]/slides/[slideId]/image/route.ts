@@ -1,3 +1,4 @@
+import { errorBody } from "@/lib/api/error-body";
 import { NextResponse, type NextRequest } from "next/server";
 import {
   ApiError,
@@ -40,13 +41,13 @@ async function getProjectRef(uid: string, projectId: string) {
 
 function imageErrorResponse(error: unknown): NextResponse {
   if (error instanceof ImageValidationError) {
-    return NextResponse.json({ error: error.message }, { status: 415 });
+    return NextResponse.json(errorBody(415, error.message), { status: 415 });
   }
   if (error instanceof UnsafeUrlError) {
-    return NextResponse.json({ error: error.message }, { status: 400 });
+    return NextResponse.json(errorBody(400, error.message), { status: 400 });
   }
   if (error instanceof RemoteImageError) {
-    return NextResponse.json({ error: error.message }, { status: 502 });
+    return NextResponse.json(errorBody(502, error.message), { status: 502 });
   }
   return errorResponse(error);
 }

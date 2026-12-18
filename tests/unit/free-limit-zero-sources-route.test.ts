@@ -156,7 +156,7 @@ describe("source routes with zero free daily limits", () => {
     );
 
     expect(response.status).toBe(403);
-    await expect(response.json()).resolves.toEqual({
+    await expect(response.json()).resolves.toMatchObject({
       code: "FREE_LIMIT_ZERO",
       error: FREE_LIMIT_ZERO_MESSAGE,
       action: "source",
@@ -187,7 +187,7 @@ describe("source routes with zero free daily limits", () => {
     );
 
     expect(response.status).toBe(403);
-    await expect(response.json()).resolves.toEqual({
+    await expect(response.json()).resolves.toMatchObject({
       code: "FREE_LIMIT_ZERO",
       error: FREE_LIMIT_ZERO_MESSAGE,
       action: "source",
@@ -230,7 +230,7 @@ describe("source routes with zero free daily limits", () => {
     );
 
     expect(response.status).toBe(403);
-    await expect(response.json()).resolves.toEqual({
+    await expect(response.json()).resolves.toMatchObject({
       code: "FREE_LIMIT_ZERO",
       error: FREE_LIMIT_ZERO_MESSAGE,
       action: "source",

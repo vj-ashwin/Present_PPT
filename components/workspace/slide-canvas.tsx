@@ -13,6 +13,14 @@ import {
 import { MermaidRenderer } from "./mermaid-renderer";
 import { InlineText, PreviewImage, type PendingSlideImage } from "./slide-preview";
 import { getDisplayImageUrl } from "@/lib/visuals/image-url";
+import {
+  addTableColumn,
+  addTableRow,
+  removeTableColumn,
+  removeTableRow,
+  setTableCell,
+  setTableHeader,
+} from "@/lib/slides/table-edit";
 import { resolveSlideVisual } from "@/lib/visuals/resolve-slide-visual";
 import {
   boxesForSlide,
@@ -363,8 +371,9 @@ export function SlideCanvas({
           </p>
         );
       case "table": {
-        if (!slide.table) return null;
-        const { headers, rows = [] } = slide.table;
+        const tableData = slide.table;
+        if (!tableData) return null;
+        const { headers, rows = [] } = tableData;
         return (
           <table className="w-full border-collapse" style={{ fontSize: "1.4cqw", lineHeight: 1.3 }}>
             <thead>
@@ -375,7 +384,13 @@ export function SlideCanvas({
                     className="px-[1cqw] py-[0.7cqw] text-left font-semibold"
                     style={{ backgroundColor: theme.primary, color: theme.background }}
                   >
-                    {header}
+                    <InlineText
+                      value={header}
+                      label={`Column ${index + 1} heading`}
+                      onCommit={(value) =>
+                        onSlidePatch({ table: setTableHeader(tableData, index, value) })
+                      }
+                    />
                   </th>
                 ))}
               </tr>
@@ -389,7 +404,16 @@ export function SlideCanvas({
                       className="px-[1cqw] py-[0.6cqw] align-top"
                       style={{ borderBottom: `0.1cqw solid ${theme.surface}` }}
                     >
-                      {row[cellIndex] ?? ""}
+                      <InlineText
+                        value={row[cellIndex] ?? ""}
+                        label={`Row ${rowIndex + 1}, ${headers[cellIndex] ?? `column ${cellIndex + 1}`}`}
+                        allowEmpty
+                        onCommit={(value) =>
+                          onSlidePatch({
+                            table: setTableCell(tableData, rowIndex, cellIndex, value),
+                          })
+                        }
+                      />
                     </td>
                   ))}
                 </tr>
@@ -444,7 +468,8 @@ export function SlideCanvas({
     }
   };
 
-  const isVisualBox = (box: SlideBox) => box.kind === "visual" || box.kind === "table";
+  // Tables hold editable cells, so a click edits; they move by the Move grip.
+  const isVisualBox = (box: SlideBox) => box.kind === "visual";
 
   return (
     <div className="rounded-lg border border-slate-200 bg-slate-100 p-3">
@@ -533,6 +558,36 @@ export function SlideCanvas({
                     >
                       Delete
                     </button>
+                  ) : null}
+                  {box.kind === "table" && slide.table ? (
+                    (() => {
+                      const tableData = slide.table;
+                      return (
+                    <div
+                      onPointerDown={(event) => event.stopPropagation()}
+                      className="absolute left-0 flex gap-[0.5cqw]"
+                      style={{ top: "calc(100% + 0.6cqw)", fontSize: "1.1cqw" }}
+                    >
+                      {(
+                        [
+                          ["+ Row", addTableRow],
+                          ["- Row", removeTableRow],
+                          ["+ Column", addTableColumn],
+                          ["- Column", removeTableColumn],
+                        ] as const
+                      ).map(([label, apply]) => (
+                        <button
+                          key={label}
+                          type="button"
+                          onClick={() => onSlidePatch({ table: apply(tableData) })}
+                          className="rounded border border-slate-300 bg-white px-[0.8cqw] py-[0.3cqw] text-slate-700 hover:bg-slate-100"
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                      );
+                    })()
                   ) : null}
                   {HANDLES.map((handle) => (
                     <span

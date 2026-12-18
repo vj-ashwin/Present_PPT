@@ -313,7 +313,7 @@ export function IntakePage({ projectId }: { projectId: string }) {
 
   if (authLoading || loading) {
     return (
-      <main className="mx-auto flex min-h-[calc(100vh-4rem)] max-w-4xl items-center justify-center px-6">
+      <main className="mx-auto flex min-h-[calc(100dvh-3.5rem)] max-w-4xl items-center justify-center px-6">
         <LoadingState label="Loading intake…" />
       </main>
     );
@@ -330,7 +330,7 @@ export function IntakePage({ projectId }: { projectId: string }) {
     <main className="mx-auto max-w-4xl px-6 py-12">
       <div className="flex items-start justify-between gap-6 mb-8">
         <div>
-          <p className="text-sm font-medium uppercase tracking-[0.2em] text-slate-500">
+          <p className="text-sm font-medium text-slate-500">
             Structured intake
           </p>
           <h1 className="mt-3 text-3xl font-semibold tracking-tight text-slate-900">
@@ -361,7 +361,7 @@ export function IntakePage({ projectId }: { projectId: string }) {
 
       <form onSubmit={handleSave} className="space-y-8">
         <section className="rounded-lg border border-slate-300 p-6">
-          <h2 className="text-xl font-semibold text-slate-900">Context</h2>
+          <h2 className="text-base font-semibold text-slate-900">Context</h2>
           <p className="mt-2 text-sm text-slate-600">
             Required fields are marked with an asterisk.
           </p>
@@ -384,7 +384,7 @@ export function IntakePage({ projectId }: { projectId: string }) {
                 placeholder="e.g., Machine Learning, Linear Algebra"
                 maxLength={100}
                 required
-                className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
+                className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
               />
             </div>
 
@@ -404,7 +404,7 @@ export function IntakePage({ projectId }: { projectId: string }) {
                 }
                 placeholder="e.g., Chapter 3: Gradient Descent"
                 maxLength={100}
-                className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
+                className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
               />
             </div>
 
@@ -482,14 +482,14 @@ export function IntakePage({ projectId }: { projectId: string }) {
                 }
                 placeholder="e.g., AP Calculus BC, AQA A-Level Physics, University midterm"
                 maxLength={200}
-                className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
+                className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
               />
             </div>
           </div>
         </section>
 
         <section className="rounded-lg border border-slate-300 p-6">
-          <h2 className="text-xl font-semibold text-slate-900">Audience</h2>
+          <h2 className="text-base font-semibold text-slate-900">Audience</h2>
           <p className="mt-2 text-sm text-slate-600">
             Describe who this lecture is for. All fields optional.
           </p>
@@ -511,7 +511,7 @@ export function IntakePage({ projectId }: { projectId: string }) {
                 placeholder="What concepts, skills, or prerequisites do students already have?"
                 maxLength={500}
                 rows={3}
-                className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
+                className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
               />
             </div>
 
@@ -531,7 +531,7 @@ export function IntakePage({ projectId }: { projectId: string }) {
                 placeholder="Where do students typically struggle? What misconceptions should be addressed?"
                 maxLength={500}
                 rows={3}
-                className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
+                className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
               />
             </div>
 
@@ -551,14 +551,14 @@ export function IntakePage({ projectId }: { projectId: string }) {
                 }
                 placeholder="e.g., English (US), Hindi, Spanish"
                 maxLength={50}
-                className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
+                className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
               />
             </div>
           </div>
         </section>
 
         <section className="rounded-lg border border-slate-300 p-6">
-          <h2 className="text-xl font-semibold text-slate-900">Style Preferences</h2>
+          <h2 className="text-base font-semibold text-slate-900">Style Preferences</h2>
           <p className="mt-2 text-sm text-slate-600">
             How should the lecture be structured? All fields optional.
           </p>
@@ -633,7 +633,7 @@ export function IntakePage({ projectId }: { projectId: string }) {
         </section>
 
         <section className="rounded-lg border border-slate-300 p-6">
-          <h2 className="text-xl font-semibold text-slate-900">Exam Focus</h2>
+          <h2 className="text-base font-semibold text-slate-900">Exam Focus</h2>
           <p className="mt-2 text-sm text-slate-600">
             What should the deck emphasize for assessment? All fields optional.
           </p>
@@ -655,7 +655,7 @@ export function IntakePage({ projectId }: { projectId: string }) {
                 }
                 placeholder="e.g., This topic is 15% of the final exam; 2 long-answer questions typical"
                 maxLength={200}
-                className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
+                className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
               />
             </div>
 
@@ -679,7 +679,7 @@ export function IntakePage({ projectId }: { projectId: string }) {
                 placeholder="Paste or describe representative past exam questions for this topic."
                 maxLength={500}
                 rows={3}
-                className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
+                className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
               />
             </div>
 
@@ -703,7 +703,7 @@ export function IntakePage({ projectId }: { projectId: string }) {
                 placeholder="What sub-topics or question types appear repeatedly in exams?"
                 maxLength={500}
                 rows={3}
-                className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
+                className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
               />
             </div>
           </div>
@@ -712,7 +712,7 @@ export function IntakePage({ projectId }: { projectId: string }) {
         <section className="rounded-lg border border-amber-300 bg-amber-50 p-6">
           <div className="flex items-start justify-between gap-4">
             <div>
-              <h2 className="text-xl font-semibold text-slate-900 flex items-center gap-2">
+              <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
                 <svg className="w-5 h-5 text-amber-700" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                 </svg>
@@ -728,7 +728,7 @@ export function IntakePage({ projectId }: { projectId: string }) {
                 type="button"
                 onClick={handleClearGaps}
                 disabled={detecting || saving}
-                className="shrink-0 text-sm font-medium text-red-700 underline underline-offset-4 hover:text-red-800 disabled:cursor-not-allowed disabled:text-slate-400"
+                className="shrink-0 text-sm font-medium text-red-700 underline underline-offset-4 hover:text-red-800 disabled:cursor-not-allowed disabled:text-slate-600"
               >
                 Clear all gap questions
               </button>
@@ -754,7 +754,7 @@ export function IntakePage({ projectId }: { projectId: string }) {
                 }}
                 placeholder="e.g., Gradient Descent"
                 maxLength={300}
-                className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
+                className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
               />
             </div>
             <button
@@ -861,7 +861,7 @@ export function IntakePage({ projectId }: { projectId: string }) {
                           updateGapAnswer(answerKey, e.target.value)
                         }
                         placeholder="Choose an option above or type your own answer."
-                        className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
+                        className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
                       />
                     </div>
                   </div>

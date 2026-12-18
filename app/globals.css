@@ -25,12 +25,15 @@
   --theme-warning-bg: #fffbeb;
   --theme-warning-border: #fcd34d;
   --theme-warning-text: #92400e;
+  --theme-info-bg: #eff6ff;
+  --theme-info-border: #bfdbfe;
+  --theme-info-text: #1e40af;
   --theme-slate-50: #f8fafc;
   --theme-slate-100: #f1f5f9;
   --theme-slate-200: #e2e8f0;
   --theme-slate-300: #cbd5e1;
   --theme-slate-400: #94a3b8;
-  --theme-slate-500: #64748b;
+  --theme-slate-500: #566377;
   --theme-slate-600: #475569;
   --theme-slate-700: #334155;
   --theme-slate-800: #1e293b;
@@ -68,7 +71,24 @@
   --color-emerald-200: var(--theme-emerald-200);
   --color-emerald-700: var(--theme-emerald-700);
   --color-emerald-800: var(--theme-emerald-800);
-}
+  --color-blue-50: #eff6ff;
+  --color-blue-100: #dbeafe;
+  --color-blue-200: #bfdbfe;
+  --color-blue-300: #93c5fd;
+  --color-blue-400: #60a5fa;
+  --color-blue-500: #3b82f6;
+  --color-blue-600: #2563eb;
+  --color-blue-700: #1d4ed8;
+  --color-blue-800: #1e40af;
+  --color-amber-50: #fffbeb;
+  --color-amber-100: #fef3c7;
+  --color-amber-300: #fcd34d;
+  --color-amber-700: #b45309;
+  --color-amber-800: #92400e;
+  --color-amber-900: #78350f;
+  --color-amber-950: #451a03;
+  --color-red-300: #fca5a5;
+  --color-red-500: #ef4444;}
 
 :root[data-theme="dark"] {
   color-scheme: dark;
@@ -116,7 +136,27 @@
   --theme-emerald-200: #176044;
   --theme-emerald-700: #6ee7b7;
   --theme-emerald-800: #a7f3d0;
-}
+  --color-blue-50: #172554;
+  --color-blue-100: #1e3a8a;
+  --color-blue-200: #1e40af;
+  --color-blue-300: #1d4ed8;
+  --color-blue-400: #3b82f6;
+  --color-blue-500: #60a5fa;
+  --color-blue-600: #60a5fa;
+  --color-blue-700: #93c5fd;
+  --color-blue-800: #bfdbfe;
+  --color-amber-50: #33250b;
+  --color-amber-100: #422c0b;
+  --color-amber-300: #854d0e;
+  --color-amber-700: #fde68a;
+  --color-amber-800: #fde68a;
+  --color-amber-900: #fef3c7;
+  --color-amber-950: #fffbeb;
+  --color-red-300: #7f1d2d;
+  --color-red-500: #f87171;
+  --theme-info-bg: #172554;
+  --theme-info-border: #1e40af;
+  --theme-info-text: #bfdbfe;}
 
 html[data-theme="dark"] .bg-slate-900 {
   background-color: #1e293b;
@@ -145,9 +185,9 @@ body.theme-page {
     background-color: var(--theme-surface);
   }
 
-  .bg-blue-700 {
+  .bg-blue-700,
+  .bg-blue-600 {
     background-color: var(--theme-button-bg);
-    color: var(--theme-button-text);
   }
 
   .hover\:bg-blue-800:hover {
@@ -184,35 +224,10 @@ html[data-theme="dark"] ::selection {
   color: #ffffff;
 }
 
-html[data-theme="dark"] .bg-blue-50 {
-  background-color: #172554;
-}
 
 html[data-theme="dark"] .bg-white\/60,
 html[data-theme="dark"] .bg-white\/70 {
   background-color: rgb(17 24 39 / 70%);
-}
-
-html[data-theme="dark"] .bg-amber-50 {
-  background-color: #33250b;
-}
-
-html[data-theme="dark"] .text-amber-700,
-html[data-theme="dark"] .text-amber-800 {
-  color: #fde68a;
-}
-
-html[data-theme="dark"] .border-amber-300 {
-  border-color: #854d0e;
-}
-
-html[data-theme="dark"] .text-blue-700 {
-  color: #93c5fd;
-}
-
-html[data-theme="dark"] .border-blue-200,
-html[data-theme="dark"] .border-blue-300 {
-  border-color: #1e40af;
 }
 
 html[data-theme="dark"] .slide-theme-isolated {
@@ -273,27 +288,28 @@ html[data-theme="dark"] .slide-theme-isolated {
   --color-emerald-200: #a7f3d0;
   --color-emerald-700: #047857;
   --color-emerald-800: #065f46;
-}
-
-html[data-theme="dark"] .slide-theme-isolated .bg-blue-50 {
-  background-color: #eff6ff;
-}
-
-html[data-theme="dark"] .slide-theme-isolated .text-blue-700 {
-  color: #1d4ed8;
-}
+  --color-blue-50: #eff6ff;
+  --color-blue-100: #dbeafe;
+  --color-blue-200: #bfdbfe;
+  --color-blue-300: #93c5fd;
+  --color-blue-400: #60a5fa;
+  --color-blue-500: #3b82f6;
+  --color-blue-600: #2563eb;
+  --color-blue-700: #1d4ed8;
+  --color-blue-800: #1e40af;
+  --color-amber-50: #fffbeb;
+  --color-amber-100: #fef3c7;
+  --color-amber-300: #fcd34d;
+  --color-amber-700: #b45309;
+  --color-amber-800: #92400e;
+  --color-amber-900: #78350f;
+  --color-amber-950: #451a03;
+  --color-red-300: #fca5a5;
+  --color-red-500: #ef4444;}
 
 html[data-theme="dark"] .slide-theme-isolated .bg-white\/60,
 html[data-theme="dark"] .slide-theme-isolated .bg-white\/70 {
   background-color: rgb(255 255 255 / 70%);
-}
-
-html[data-theme="dark"] .slide-theme-isolated .border-blue-200 {
-  border-color: #bfdbfe;
-}
-
-html[data-theme="dark"] .slide-theme-isolated .border-blue-300 {
-  border-color: #93c5fd;
 }
 
 html[data-theme="dark"] .slide-theme-isolated .bg-slate-900 {
@@ -308,19 +324,6 @@ html[data-theme="dark"] .slide-theme-isolated .hover\:bg-emerald-800:hover {
   background-color: #065f46;
 }
 
-html[data-theme="dark"] .slide-theme-isolated .bg-amber-50 {
-  background-color: #fffbeb;
-}
-
-html[data-theme="dark"] .slide-theme-isolated .text-amber-700,
-html[data-theme="dark"] .slide-theme-isolated .text-amber-800 {
-  color: #92400e;
-}
-
-html[data-theme="dark"] .slide-theme-isolated .border-amber-300 {
-  border-color: #fcd34d;
-}
-
 /* Mermaid emits fixed width/height attributes; force a responsive block so
    diagrams are always visible inside the slide card. */
 .mermaid-output svg {
@@ -329,4 +332,20 @@ html[data-theme="dark"] .slide-theme-isolated .border-amber-300 {
   max-width: 100% !important;
   height: auto !important;
   min-height: 180px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  .animate-spin {
+    animation-duration: 1s !important;
+    animation-iteration-count: infinite !important;
+  }
 }

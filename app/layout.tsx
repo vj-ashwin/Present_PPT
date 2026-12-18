@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { AuthButton } from "@/components/ui/auth-button";
 import { BrandMark } from "@/components/ui/brand-mark";
+import { QuotaChip } from "@/components/ui/quota-chip";
 import { SettingsLink } from "@/components/ui/settings-link";
 import { ThemeProvider } from "@/lib/theme/theme-provider";
 import "./globals.css";
@@ -26,7 +27,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <body className="theme-page antialiased" suppressHydrationWarning>
         <ThemeProvider>
           <header className="sticky top-0 z-20 border-b border-slate-200 bg-white">
-            <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-2 px-3 sm:gap-3 sm:px-6">
+            <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-2 px-3 sm:gap-3 sm:px-6">
               <div className="flex min-w-0 items-center gap-2 sm:gap-6">
                 <Link
                   href="/"
@@ -49,6 +50,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                 </Link>
               </div>
               <div className="flex shrink-0 items-center gap-2">
+                <QuotaChip />
                 <SettingsLink />
                 <AuthButton />
               </div>

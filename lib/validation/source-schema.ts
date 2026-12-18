@@ -169,6 +169,7 @@ export const fileIngestionInitSchema = z.object({
     .max(SOURCE_MAX_FILE_BYTES),
   totalParts: z.number().int().min(1).max(SOURCE_MAX_PARTS),
   totalPages: z.number().int().min(1).max(100_000).optional(),
+  fileHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
 });
 
 export const fileIngestionFinalizeSchema = z.object({

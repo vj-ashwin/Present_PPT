@@ -1,3 +1,4 @@
+import { errorBody } from "@/lib/api/error-body";
 import { NextResponse, type NextRequest } from "next/server";
 import { invalidateAllChunkCaches } from "@/lib/retrieval/vector";
 import {
@@ -38,6 +39,7 @@ import {
   youtubeUrlSchema,
   type FileIngestionFinalize,
 } from "@/lib/validation/source-schema";
+import { packVectors, vectorsPerPack } from "@/lib/retrieval/pack";
 import {
   embedTexts,
   summarizeEmbeddingProviders,
@@ -54,13 +56,10 @@ import {
 // clamps this to the plan limit; local development has no such limit.
 export const maxDuration = 300;
 
-// Firestore rejects a commit that carries too many embedded values (observed:
-// 61k values accepted, 77k rejected, regardless of vector dimensions). Keep a
-// safe margin and cap the document count as well.
-const CHUNK_WRITE_MAX_VECTOR_VALUES = 50_000;
-const CHUNK_WRITE_MAX_DOCS = 50;
-// Large vector docs commit slowly; independent commits run in parallel so a
-// full textbook does not spend minutes in the saving stage.
+// Chunk documents carry text only (vectors are packed separately), so large
+// batches are safe. Independent commits run in parallel so a full textbook does
+// not spend minutes in the saving stage.
+const CHUNK_WRITE_MAX_DOCS = 200;
 const CHUNK_WRITE_CONCURRENCY = 4;
 const SOURCE_TYPES = new Set<SourceType>(["pdf", "docx", "pptx", "youtube", "article"]);
 const EMBEDDING_PROVIDERS = new Set<SourceEmbeddingProvider>([
@@ -157,9 +156,19 @@ async function collectChunkReferences(
     query = query.where("partIndex", "==", partIndex);
   }
 
-  // select() with no field list projects only __name__, so the 768-number
+  // select() with no field list projects only __name__, so legacy inline
   // embeddings are never transferred to the serverless function.
-  return collectQueryReferences(query.select());
+  const chunkRefs = await collectQueryReferences(query.select());
+
+  let packQuery: Query = projectRef
+    .collection("embeddings")
+    .where("sourceId", "==", sourceId);
+  if (partIndex !== undefined) {
+    packQuery = packQuery.where("partIndex", "==", partIndex);
+  }
+  const packRefs = await collectQueryReferences(packQuery.select());
+
+  return [...chunkRefs, ...packRefs];
 }
 
 /**
@@ -332,39 +341,25 @@ async function writeSourceChunks(
 ): Promise<void> {
   const db = getAdminDb();
   const chunksCollection = projectRef.collection("chunks");
+  const packsCollection = projectRef.collection("embeddings");
 
   if (chunks.length !== embedded.length) {
     throw new Error("Embedding count did not match the parsed chunk count.");
   }
 
-  const groups: Array<Array<{ chunk: NormalizedChunk; embedding: EmbeddedText }>> =
-    [];
-  let current: Array<{ chunk: NormalizedChunk; embedding: EmbeddedText }> = [];
-  let vectorValues = 0;
-
-  for (let index = 0; index < chunks.length; index += 1) {
-    const chunk = chunks[index];
+  // Vectors are stored apart from the text, packed into a few documents, so
+  // retrieval never reads one document per chunk (see lib/retrieval/pack.ts).
+  const rows = chunks.map((chunk, index) => {
     const embedding = embedded[index];
-    if (!chunk || !embedding) {
+    if (!embedding) {
       throw new Error("Embedding count did not match the parsed chunk count.");
     }
+    return { id: chunksCollection.doc().id, chunk, embedding };
+  });
 
-    if (
-      current.length > 0 &&
-      (current.length >= CHUNK_WRITE_MAX_DOCS ||
-        vectorValues + embedding.dimensions > CHUNK_WRITE_MAX_VECTOR_VALUES)
-    ) {
-      groups.push(current);
-      current = [];
-      vectorValues = 0;
-    }
-
-    current.push({ chunk, embedding });
-    vectorValues += embedding.dimensions;
-  }
-
-  if (current.length > 0) {
-    groups.push(current);
+  const groups: Array<typeof rows> = [];
+  for (let start = 0; start < rows.length; start += CHUNK_WRITE_MAX_DOCS) {
+    groups.push(rows.slice(start, start + CHUNK_WRITE_MAX_DOCS));
   }
 
   let written = 0;
@@ -380,14 +375,14 @@ async function writeSourceChunks(
       round.map(async (group) => {
         const batch = db.batch();
 
-        for (const { chunk, embedding } of group) {
-          batch.set(chunksCollection.doc(), {
+        for (const { id, chunk, embedding } of group) {
+          batch.set(chunksCollection.doc(id), {
             sourceId,
             sourceType,
             text: chunk.text,
             location: chunk.location,
             headingPath: chunk.headingPath,
-            embedding: embedding.embedding,
+            packed: true,
             embeddingProvider: embedding.provider,
             embeddingModel: embedding.model,
             embeddingDimensions: embedding.dimensions,
@@ -418,7 +413,64 @@ async function writeSourceChunks(
     written += round.reduce((total, group) => total + group.length, 0);
     await onProgress?.(written);
   }
+
+  const byModel = new Map<string, typeof rows>();
+  for (const row of rows) {
+    const key = `${row.embedding.provider}|${row.embedding.model}|${row.embedding.dimensions}`;
+    const list = byModel.get(key) ?? [];
+    list.push(row);
+    byModel.set(key, list);
+  }
+
+  const partKey = part?.partIndex ?? 0;
+  let packNumber = 0;
+  for (const list of byModel.values()) {
+    const first = list[0].embedding;
+    const per = vectorsPerPack(first.dimensions);
+    for (let start = 0; start < list.length; start += per) {
+      const slice = list.slice(start, start + per);
+      await packsCollection.doc(`${sourceId}-p${partKey}-${packNumber}`).set({
+        sourceId,
+        partIndex: partKey,
+        provider: first.provider,
+        model: first.model,
+        dimensions: first.dimensions,
+        count: slice.length,
+        chunkIds: slice.map((row) => row.id),
+        data: packVectors(slice.map((row) => row.embedding.embedding)),
+        createdAt: FieldValue.serverTimestamp(),
+      });
+      packNumber += 1;
+    }
+  }
 }
+// An upload with no progress for this long is treated as abandoned (tab closed
+// or connection lost), so the same file can resume it instead of being refused.
+const STALE_PROCESSING_MS = 3 * 60 * 1000;
+
+function isResumable(data: Record<string, unknown>): boolean {
+  if (data.status === "failed") return true;
+  if (data.status !== "processing") return false;
+  const updated = data.updatedAt as { toMillis?: () => number } | undefined;
+  const at = typeof updated?.toMillis === "function" ? updated.toMillis() : 0;
+  return Date.now() - at > STALE_PROCESSING_MS;
+}
+
+async function findSourceByHash(
+  projectRef: DocumentReference,
+  fileHash: string | undefined | null,
+) {
+  if (!fileHash || !/^[0-9a-f]{64}$/.test(fileHash)) return null;
+  const snap = await projectRef
+    .collection("sources")
+    .where("fileHash", "==", fileHash)
+    .limit(1)
+    .get();
+  const doc = snap.docs[0];
+  return doc ? { ref: doc.ref, id: doc.id, data: doc.data() } : null;
+}
+
+const DUPLICATE_MESSAGE = "This file is already a source in this project.";
 
 async function handleJsonSourceAction(
   request: NextRequest,
@@ -447,6 +499,33 @@ async function handleJsonSourceAction(
     }
 
     const data = parsed.data;
+
+    const duplicate = await findSourceByHash(projectRef, data.fileHash);
+    if (duplicate) {
+      const sameShape =
+        duplicate.data.type === data.type &&
+        numberOr(duplicate.data.totalParts, 0) === data.totalParts;
+      if (!isResumable(duplicate.data) || !sameShape) {
+        throw new ApiError(DUPLICATE_MESSAGE, 409);
+      }
+      // Resume: keep the parts already saved and continue after them.
+      await reserveQuota(token.uid, token, "source");
+      await duplicate.ref.update({
+        status: "processing",
+        stage: "parsing",
+        error: null,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      const resumed = await duplicate.ref.get();
+      return NextResponse.json(
+        {
+          source: toSourceSummary(duplicate.id, resumed.data() ?? {}),
+          resumed: true,
+        },
+        { status: 200 },
+      );
+    }
+
     await reserveQuota(token.uid, token, "source");
     const sourceRef = projectRef.collection("sources").doc();
 
@@ -468,6 +547,7 @@ async function handleJsonSourceAction(
       partsCompleted: 0,
       totalPages: data.totalPages ?? null,
       fileSize: data.fileSize,
+      fileHash: data.fileHash ?? null,
       startedAt: FieldValue.serverTimestamp(),
       embeddingStartedAt: null,
       createdAt: FieldValue.serverTimestamp(),
@@ -544,7 +624,7 @@ async function finalizeFileSource(
 
     const failedSnapshot = await sourceRef.get();
     return NextResponse.json({
-      error: message,
+      ...errorBody(422, message, { retryable: true }),
       source: toSourceSummary(sourceRef.id, failedSnapshot.data() ?? {}),
     }, { status: 422 });
   }
@@ -594,7 +674,7 @@ async function finalizeFileSource(
     const failedSnapshot = await sourceRef.get();
     return NextResponse.json(
       {
-        error: message,
+        ...errorBody(422, message, { retryable: true }),
         source: toSourceSummary(sourceRef.id, failedSnapshot.data() ?? {}),
       },
       { status: 422 },
@@ -890,10 +970,14 @@ async function ingestFilePart(
       throw error;
     }
 
-    const message =
+    const baseMessage =
       error instanceof Error
         ? error.message
         : `The ${label} part could not be processed.`;
+    const message =
+      partsCompleted > 0
+        ? `Part ${partIndex} of ${totalParts} failed: ${baseMessage} Parts 1-${partsCompleted} are saved; choose the same file to resume.`
+        : baseMessage;
 
     console.error(
       `${label} part ${partIndex} failed for source ${sourceRef.id}:`,
@@ -922,7 +1006,7 @@ async function ingestFilePart(
       const failedSnapshot = await sourceRef.get();
       return NextResponse.json(
         {
-          error: message,
+          ...errorBody(422, message, { retryable: true }),
           source: toSourceSummary(sourceRef.id, failedSnapshot.data() ?? {}),
         },
         { status: 422 },
@@ -1089,6 +1173,16 @@ async function handleDirectSourceUpload(
       throw new ApiError("File sources cannot include a URL.", 400);
     }
 
+    const rawHash = formData.get("fileHash");
+    const fileHash =
+      file && typeof rawHash === "string" && /^[0-9a-f]{64}$/.test(rawHash)
+        ? rawHash
+        : null;
+    if (fileHash && !existingData) {
+      const duplicate = await findSourceByHash(projectRef, fileHash);
+      if (duplicate) throw new ApiError(DUPLICATE_MESSAGE, 409);
+    }
+
     await reserveQuota(token.uid, token, "source");
 
     const name = file
@@ -1118,6 +1212,7 @@ async function handleDirectSourceUpload(
         embeddingProvider: null,
         totalParts: 1,
         partsCompleted: 0,
+        ...(fileHash ? { fileHash } : {}),
         startedAt: FieldValue.serverTimestamp(),
         embeddingStartedAt: null,
         updatedAt: FieldValue.serverTimestamp(),
@@ -1301,7 +1396,7 @@ async function handleDirectSourceUpload(
         const failedSnapshot = await sourceRef.get();
         return NextResponse.json(
           {
-            error: message,
+            ...errorBody(422, message, { retryable: true }),
             source: toSourceSummary(sourceRef.id, failedSnapshot.data() ?? {}),
           },
           { status: 422 },
@@ -1450,10 +1545,11 @@ async function deleteHandler(request: NextRequest, context: RouteContext) {
 
       return NextResponse.json(
         {
-          code: "SOURCE_DELETE_INCOMPLETE",
-          error:
+          ...errorBody(
+            500,
             "The source could not be removed completely. Some items were already deleted. Click Remove again to finish.",
-          retryable: true,
+            { code: "SOURCE_DELETE_INCOMPLETE", retryable: true },
+          ),
         },
         { status: 500 },
       );

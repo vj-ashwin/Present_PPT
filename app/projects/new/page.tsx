@@ -69,7 +69,7 @@ export default function NewProjectPage() {
 
   if (authLoading || !user) {
     return (
-      <main className="mx-auto flex min-h-[calc(100vh-4rem)] max-w-2xl items-center justify-center px-6">
+      <main className="mx-auto flex min-h-[calc(100dvh-3.5rem)] max-w-2xl items-center justify-center px-6">
         <LoadingState label="Loading…" />
       </main>
     );
@@ -116,7 +116,7 @@ export default function NewProjectPage() {
             maxLength={100}
             required
             disabled={submitting}
-            className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200 disabled:bg-slate-50"
+            className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200 disabled:bg-slate-50"
           />
         </div>
 
@@ -135,7 +135,7 @@ export default function NewProjectPage() {
             maxLength={100}
             required
             disabled={submitting}
-            className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200 disabled:bg-slate-50"
+            className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200 disabled:bg-slate-50"
           />
         </div>
 
@@ -156,7 +156,7 @@ export default function NewProjectPage() {
             onChange={(event) => setDurationMinutes(event.target.value)}
             required
             disabled={submitting}
-            className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200 disabled:bg-slate-50"
+            className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200 disabled:bg-slate-50"
           />
         </div>
 

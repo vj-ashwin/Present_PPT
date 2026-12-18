@@ -1,3 +1,4 @@
+import { errorBody } from "@/lib/api/error-body";
 import "server-only";
 
 import { NextResponse, type NextRequest } from "next/server";
@@ -68,22 +69,22 @@ export async function requireUserId(request: NextRequest): Promise<string> {
 export function errorResponse(error: unknown, fallbackStatus = 500): NextResponse {
   if (isProvidersUnavailableError(error)) {
     return NextResponse.json(
-      {
+      errorBody(503, error.message, {
         code: error.code,
-        message: error.message,
+        retryable: true,
         retryAfterSeconds:
           typeof error.retryAfterSeconds === "number" &&
           Number.isFinite(error.retryAfterSeconds)
             ? Math.max(1, Math.ceil(error.retryAfterSeconds))
             : 60,
-      },
+      }),
       { status: 503 },
     );
   }
 
   if (isInvalidProviderKeyError(error)) {
     return NextResponse.json(
-      { code: error.code, error: error.message },
+      errorBody(400, error.message, { code: error.code, retryable: false }),
       { status: 400 },
     );
   }
@@ -100,17 +101,20 @@ export function errorResponse(error: unknown, fallbackStatus = 500): NextRespons
       message?: string;
     };
     return NextResponse.json(
-      {
-        code: FREE_LIMIT_ZERO_CODE,
-        error:
-          typeof zeroLimitError.message === "string" &&
+      errorBody(
+        403,
+        typeof zeroLimitError.message === "string" &&
           zeroLimitError.message.trim()
-            ? zeroLimitError.message
-            : FREE_LIMIT_ZERO_MESSAGE,
-        ...(typeof zeroLimitError.action === "string"
-          ? { action: zeroLimitError.action }
-          : {}),
-      },
+          ? zeroLimitError.message
+          : FREE_LIMIT_ZERO_MESSAGE,
+        {
+          code: FREE_LIMIT_ZERO_CODE,
+          retryable: false,
+          ...(typeof zeroLimitError.action === "string"
+            ? { action: zeroLimitError.action }
+            : {}),
+        },
+      ),
       { status: 403 },
     );
   }
@@ -123,18 +127,20 @@ export function errorResponse(error: unknown, fallbackStatus = 500): NextRespons
       resetAt: string;
     };
     return NextResponse.json(
-      {
+      errorBody(429, quotaError.messageText, {
         code: quotaError.code,
-        error: quotaError.messageText,
+        retryable: false,
         action: quotaError.action,
         resetAt: quotaError.resetAt,
-      },
+      }),
       { status: 429 },
     );
   }
 
   if (error instanceof ApiError) {
-    return NextResponse.json({ error: error.message }, { status: error.status });
+    return NextResponse.json(errorBody(error.status, error.message), {
+      status: error.status,
+    });
   }
 
   // Provider failures already log one structured line per attempt. Unexpected
@@ -153,7 +159,7 @@ export function errorResponse(error: unknown, fallbackStatus = 500): NextRespons
     }),
   );
   return NextResponse.json(
-    { error: "The server could not complete this request." },
+    errorBody(fallbackStatus, "The server could not complete this request."),
     { status: fallbackStatus },
   );
 }

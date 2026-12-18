@@ -116,7 +116,7 @@ export function SlidePassages({
                       {passage.sourceName}
                     </span>
                     {typeLabel && (
-                      <span className="rounded bg-white px-1.5 py-0.5 text-[11px] font-medium uppercase tracking-wide text-slate-500 ring-1 ring-slate-200">
+                      <span className="rounded bg-white px-1.5 py-0.5 text-xs font-medium text-slate-500 ring-1 ring-slate-200">
                         {typeLabel}
                       </span>
                     )}

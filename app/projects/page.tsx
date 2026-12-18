@@ -3,6 +3,9 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
+import { Alert } from "@/components/ui/alert";
+import { buttonClassName } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { LoadingState } from "@/components/ui/loading-state";
 import { Spinner } from "@/components/ui/spinner";
 import { useRequireAuth } from "@/components/ui/use-auth";
@@ -71,11 +74,12 @@ export default function ProjectsPage() {
     };
   }, [authLoading, reloadKey, router, user]);
 
-  const handleDelete = async (project: ProjectSummary) => {
-    if (!window.confirm(`Delete "${project.title}" and all of its sources?`)) {
-      return;
-    }
+  const [pendingDelete, setPendingDelete] = useState<ProjectSummary | null>(null);
 
+  const handleDelete = (project: ProjectSummary) => setPendingDelete(project);
+
+  const performDelete = async (project: ProjectSummary) => {
+    setPendingDelete(null);
     setDeletingId(project.id);
     setError(null);
 
@@ -99,17 +103,25 @@ export default function ProjectsPage() {
 
   if (authLoading || loading) {
     return (
-      <main className="mx-auto flex min-h-[calc(100vh-4rem)] max-w-3xl items-center justify-center px-6">
+      <main className="mx-auto flex min-h-[calc(100dvh-3.5rem)] max-w-3xl items-center justify-center px-6">
         <LoadingState label="Loading projects…" />
       </main>
     );
   }
 
   return (
-    <main className="mx-auto max-w-3xl px-6 py-12">
+    <main className="mx-auto max-w-5xl px-6 py-12">
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        title="Delete project"
+        description={`Delete "${pendingDelete?.title ?? ""}" and all of its sources? This cannot be undone.`}
+        confirmLabel="Delete project"
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={() => pendingDelete && void performDelete(pendingDelete)}
+      />
       <div className="flex items-start justify-between gap-6">
         <div>
-          <p className="text-sm font-medium uppercase tracking-[0.2em] text-slate-500">
+          <p className="text-sm font-medium text-slate-500">
             Present_PPT
           </p>
           <h1 className="mt-3 text-3xl font-semibold tracking-tight text-slate-900">
@@ -121,26 +133,28 @@ export default function ProjectsPage() {
         </div>
         <Link
           href="/projects/new"
-          className="shrink-0 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800"
+          className={buttonClassName("primary", "md", "shrink-0")}
         >
           New project
         </Link>
       </div>
 
       {error ? (
-        <div
-          role="alert"
-          className="mt-6 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+        <Alert
+          tone="error"
+          className="mt-6"
+          action={
+            <button
+              type="button"
+              onClick={() => setReloadKey((key) => key + 1)}
+              className="font-medium underline underline-offset-4"
+            >
+              Try again
+            </button>
+          }
         >
-          <p>{error}</p>
-          <button
-            type="button"
-            onClick={() => setReloadKey((key) => key + 1)}
-            className="mt-3 font-medium underline underline-offset-4"
-          >
-            Try again
-          </button>
-        </div>
+          {error}
+        </Alert>
       ) : null}
 
       {projects.length === 0 ? (
@@ -148,10 +162,7 @@ export default function ProjectsPage() {
           <p className="text-slate-600">
             No projects yet. Create one to add sources and build a deck.
           </p>
-          <Link
-            href="/projects/new"
-            className="mt-4 inline-block text-sm font-medium text-blue-700 underline underline-offset-4"
-          >
+          <Link href="/projects/new" className={buttonClassName("primary", "md", "mt-4")}>
             Create your first project
           </Link>
         </div>
@@ -160,7 +171,7 @@ export default function ProjectsPage() {
           {projects.map((project) => (
             <li
               key={project.id}
-              className="flex items-start justify-between gap-4 px-4 py-4"
+              className="flex min-h-[5.5rem] items-center justify-between gap-4 px-4 py-4"
             >
               <div className="min-w-0">
                 <Link
@@ -185,7 +196,7 @@ export default function ProjectsPage() {
                   type="button"
                   onClick={() => void handleDelete(project)}
                   disabled={deletingId !== null}
-                  className="inline-flex items-center gap-2 text-sm font-medium text-red-700 underline underline-offset-4 hover:text-red-800 disabled:cursor-not-allowed disabled:text-slate-400"
+                  className="inline-flex items-center gap-2 text-sm font-medium text-red-700 underline underline-offset-4 hover:text-red-800 disabled:cursor-not-allowed disabled:text-slate-600"
                 >
                   {deletingId === project.id ? (
                     <>

@@ -6,6 +6,19 @@
  */
 import { prepareMermaidCode } from "@/lib/visuals/mermaid-svg";
 
+/**
+ * A diagram is placed about 6.5in wide on a slide, so it needs roughly 2x that
+ * in pixels to stay sharp when projected. Capped to keep canvases small.
+ */
+const TARGET_PIXEL_WIDTH = 1400;
+const MAX_CANVAS_SIDE = 4096;
+
+function rasterScale(width: number, height: number): number {
+  const wanted = Math.max(2, Math.ceil(TARGET_PIXEL_WIDTH / width));
+  const limit = Math.floor(MAX_CANVAS_SIDE / Math.max(width, height));
+  return Math.max(1, Math.min(wanted, 4, limit));
+}
+
 export async function rasterizeMermaidSvgs(): Promise<Record<string, string>> {
   const result: Record<string, string> = {};
 
@@ -24,7 +37,6 @@ export async function rasterizeMermaidSvgs(): Promise<Record<string, string>> {
     if (!svgMarkup) continue;
 
     // Create an offscreen canvas at 2x DPR for crisp rendering
-    const dpr = typeof window !== "undefined" ? window.devicePixelRatio ?? 2 : 2;
     const bbox = svg.getBoundingClientRect();
 
     // Use the SVG's viewBox if available, otherwise fall back to bbox
@@ -42,6 +54,7 @@ export async function rasterizeMermaidSvgs(): Promise<Record<string, string>> {
     // Minimum size guard
     if (width <= 0 || height <= 0) continue;
 
+    const dpr = rasterScale(width, height);
     const canvas = document.createElement("canvas");
     canvas.width = Math.round(width * dpr);
     canvas.height = Math.round(height * dpr);
@@ -124,7 +137,7 @@ export async function rasterizeAllDeckDiagrams(deck: {
       }
 
       // Create canvas at 2x DPR
-      const dpr = 2;
+      const dpr = rasterScale(width, height);
       const canvas = document.createElement("canvas");
       canvas.width = Math.round(width * dpr);
       canvas.height = Math.round(height * dpr);

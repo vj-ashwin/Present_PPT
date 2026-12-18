@@ -15,15 +15,38 @@ interface SlideListProps {
  * and the source-passage panel on the right.
  */
 export function SlideList({ slides, selectedId, onSelect, dropTargetId }: SlideListProps) {
+  // Up/Down (and Left/Right in the horizontal strip) move the selection and
+  // keep focus on the chosen slide so the list works without a mouse.
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLOListElement>) => {
+    const forward = event.key === "ArrowDown" || event.key === "ArrowRight";
+    const backward = event.key === "ArrowUp" || event.key === "ArrowLeft";
+    if (!forward && !backward) return;
+    const current = slides.findIndex((slide) => slide.id === selectedId);
+    const next = slides[Math.min(slides.length - 1, Math.max(0, current + (forward ? 1 : -1)))];
+    if (!next) return;
+    event.preventDefault();
+    onSelect(next.id);
+    const list = event.currentTarget;
+    requestAnimationFrame(() => {
+      list
+        .querySelector<HTMLButtonElement>(`[data-slide-drop="${CSS.escape(next.id)}"] button`)
+        ?.focus();
+    });
+  };
+
   return (
     <aside className="flex w-full shrink-0 flex-col border-b border-slate-200 bg-slate-50 xl:w-52 xl:border-b-0 xl:border-r">
       <div className="flex items-baseline justify-between gap-3 px-3 py-2 xl:block xl:py-3">
         <h2 className="text-sm font-semibold text-slate-900">Slides</h2>
-        <p className="mt-0 text-xs text-slate-500 xl:mt-0.5">
+        <p className="mt-0 text-xs text-slate-600 xl:mt-0.5">
           {slides.length} {slides.length === 1 ? "slide" : "slides"}
         </p>
       </div>
-      <ol className="flex gap-1 overflow-x-auto p-2 max-xl:[scrollbar-width:none] max-xl:[&::-webkit-scrollbar]:hidden xl:block xl:flex-1 xl:space-y-1 xl:overflow-y-auto">
+      <ol
+        aria-label="Slides"
+        onKeyDown={handleKeyDown}
+        className="flex gap-1 overflow-x-auto p-2 max-xl:[scrollbar-width:none] max-xl:[&::-webkit-scrollbar]:hidden xl:block xl:flex-1 xl:space-y-1 xl:overflow-y-auto"
+      >
         {slides.map((slide) => {
           const selected = slide.id === selectedId;
           const hasVisual = Boolean(slide.image || slide.mermaidCode);
@@ -34,17 +57,17 @@ export function SlideList({ slides, selectedId, onSelect, dropTargetId }: SlideL
                 type="button"
                 onClick={() => onSelect(slide.id)}
                 aria-current={selected ? "true" : undefined}
-                className={`w-40 shrink-0 rounded-md border px-2.5 py-2 text-left transition-colors xl:w-full ${
+                className={`w-40 shrink-0 rounded-md border px-3 py-2 text-left transition-colors xl:w-full ${
                   dropTargetId === slide.id
                     ? "border-blue-600 bg-blue-50 ring-2 ring-blue-300"
                     : selected
-                    ? "border-blue-300 bg-white shadow-sm"
+                    ? "border-blue-600 bg-white shadow-sm outline outline-2 -outline-offset-2 outline-blue-600"
                     : "border-transparent hover:border-slate-200 hover:bg-white"
                 }`}
               >
                 <span className="flex items-start gap-2">
                   <span
-                    className={`mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[11px] font-medium ${
+                    className={`mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-xs font-medium ${
                       selected
                         ? "bg-blue-700 text-white"
                         : "bg-slate-200 text-slate-600"

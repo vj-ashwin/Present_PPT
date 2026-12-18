@@ -19,6 +19,14 @@ service cloud.firestore {
       allow read, write: if isOwner(uid);
     }
 
+    // Source status documents hold metadata only (name, status, progress), so
+    // the owner may listen to them for live progress. Writes stay server-only,
+    // and chunks and embeddings below the project remain closed to clients.
+    match /users/{uid}/projects/{projectId}/sources/{sourceId} {
+      allow read: if isOwner(uid);
+      allow write: if false;
+    }
+
     // Daily usage is read-only for clients. Atomic server-side Admin SDK
     // transactions create and increment usage documents.
     match /users/{uid}/usage/{date} {

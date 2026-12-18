@@ -277,7 +277,7 @@ describe("generation route credit refunds", () => {
     );
 
     expect(response.status).toBe(503);
-    await expect(response.json()).resolves.toEqual({
+    await expect(response.json()).resolves.toMatchObject({
       code: PROVIDERS_BUSY_CODE,
       message: PROVIDERS_BUSY_MESSAGE,
       retryAfterSeconds: 60,
@@ -335,7 +335,7 @@ describe("generation route credit refunds", () => {
     );
 
     expect(response.status).toBe(400);
-    await expect(response.json()).resolves.toEqual({
+    await expect(response.json()).resolves.toMatchObject({
       code: "INVALID_API_KEY",
       error:
         "Your API key was rejected by Gemini. Update or remove it in Settings and try again.",
@@ -623,7 +623,7 @@ describe("generation route credit refunds", () => {
     );
 
     expect(response.status).toBe(403);
-    await expect(response.json()).resolves.toEqual({
+    await expect(response.json()).resolves.toMatchObject({
       code: "FREE_LIMIT_ZERO",
       error: FREE_LIMIT_ZERO_MESSAGE,
       action: "outline",
@@ -668,7 +668,7 @@ describe("generation route credit refunds", () => {
     );
 
     expect(response.status).toBe(403);
-    await expect(response.json()).resolves.toEqual({
+    await expect(response.json()).resolves.toMatchObject({
       code: "FREE_LIMIT_ZERO",
       error: FREE_LIMIT_ZERO_MESSAGE,
       action: "ppt",

@@ -15,7 +15,7 @@ import {
 import { type SlideOutline, type LayoutType, type WikimediaImage } from "@/lib/validation/outline-schema";
 import { buildImageSearchQuery } from "@/lib/visuals/wikimedia";
 import { MermaidRenderer } from "./mermaid-renderer";
-import { WikimediaImageDisplay, WikimediaImagePicker } from "./wikimedia-image-picker";
+import { WikimediaImageDisplay, WikimediaImagePicker } from "./image-picker";
 
 interface SlideItemProps {
   slide: SlideOutline;
@@ -279,7 +279,7 @@ export function SlideItem({
         {slide.mermaidDiagram && (
           <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
             <div className="flex items-center justify-between px-3 py-2 border-b border-slate-100 bg-slate-50">
-              <span className="text-xs font-medium text-slate-600 uppercase tracking-wide">
+              <span className="text-xs font-medium text-slate-600">
                 Diagram ({slide.mermaidDiagram.type})
               </span>
               <div className="flex shrink-0 gap-1">
@@ -325,7 +325,7 @@ export function SlideItem({
   const renderVisualControls = () => {
     return (
       <div className="mt-3 pt-3 border-t border-slate-100 space-y-3">
-        <div className="text-xs font-medium text-slate-500 uppercase tracking-wide">Visuals</div>
+        <div className="text-xs font-medium text-slate-500">Visuals</div>
 
         {/* Mermaid Diagram Controls */}
         {(canHaveDiagram || slide.mermaidDiagram) && (
@@ -362,7 +362,7 @@ export function SlideItem({
               <button
                 onClick={handleGenerateMermaid}
                 disabled={visualState.mermaidGenerating || diagramGate.blocked}
-                className="w-full flex items-center justify-center gap-2 rounded-md border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400"
+                className="w-full flex items-center justify-center gap-2 rounded-md border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-600"
               >
                 {visualState.mermaidGenerating ? (
                   <>
@@ -442,7 +442,7 @@ export function SlideItem({
     >
       <div className="p-4 border-b border-slate-100 flex items-start justify-between gap-4">
         <div className="flex items-start gap-3 flex-1 min-w-0">
-          <div className="flex items-center gap-2 shrink-0 text-slate-400">
+          <div className="flex items-center gap-2 shrink-0 text-slate-600">
             <button
               onClick={() => onMoveUp(index)}
               disabled={!canMoveUp}
@@ -556,7 +556,7 @@ export function SlideItem({
                       type="text"
                       value={kp}
                       onChange={(e: ChangeEvent<HTMLInputElement>) => onUpdateKeyPoint(i, e.target.value)}
-                      className="flex-1 rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
+                      className="flex-1 rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
                       placeholder={`Key point ${i + 1}`}
                       maxLength={200}
                     />
@@ -593,7 +593,7 @@ export function SlideItem({
             <div className="space-y-1">
               {slide.keyPoints.map((kp, i) => (
                 <p key={i} className="text-sm text-slate-700 flex items-start gap-2">
-                  <span className="shrink-0 text-slate-400">•</span>
+                  <span className="shrink-0 text-slate-600">•</span>
                   {kp}
                 </p>
               ))}
@@ -666,7 +666,7 @@ export function SlideItem({
                 <textarea
                   value={visualState.mermaidCode}
                   onChange={(e) => setVisualState((prev) => ({ ...prev, mermaidCode: e.target.value }))}
-                  className="w-full h-48 rounded-md border border-slate-300 px-3 py-2 text-sm font-mono text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
+                  className="w-full h-48 rounded-md border border-slate-300 px-3 py-2 text-sm font-mono text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
                   placeholder="Enter Mermaid diagram code..."
                   spellCheck={false}
                 />

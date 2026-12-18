@@ -2,6 +2,8 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   cacheComponents: true,
+  // The dev-only route badge overlaps the workspace panes.
+  devIndicators: false,
   partialPrefetching: true,
   // AGENTS.md is maintained by hand; do not append generated rules or upgrade notes.
   agentRules: false,

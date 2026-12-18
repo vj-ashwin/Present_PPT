@@ -28,154 +28,15 @@ type PickerTab = "wikimedia" | "url" | "stock" | "google";
 type SearchField = "wikimedia" | "stock" | "google";
 type ExternalStatus = "idle" | "loading" | "ok" | "error";
 
-const DISPLAY_LIMIT = 12;
-const RECENT_SEARCHES_KEY = "present-ppt:recent-image-searches";
-const MAX_RECENT_SEARCHES = 8;
-
-function readRecentSearches(): string[] {
-  if (typeof window === "undefined") return [];
-
-  try {
-    const raw = window.localStorage.getItem(RECENT_SEARCHES_KEY);
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-
-    const seen = new Set<string>();
-    const values: string[] = [];
-    for (const item of parsed) {
-      if (typeof item !== "string") continue;
-      const value = item.trim().replace(/\s+/g, " ").slice(0, 80);
-      if (!value) continue;
-      const key = value.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      values.push(value);
-      if (values.length >= MAX_RECENT_SEARCHES) break;
-    }
-    return values;
-  } catch {
-    return [];
-  }
-}
-
-function rememberRecentSearch(previous: string[], query: string): string[] {
-  const value = query.trim().replace(/\s+/g, " ").slice(0, 80);
-  if (!value) return previous;
-
-  return [
-    value,
-    ...previous.filter((item) => item.toLowerCase() !== value.toLowerCase()),
-  ].slice(0, MAX_RECENT_SEARCHES);
-}
-
-function persistRecentSearches(values: string[]): void {
-  try {
-    window.localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(values));
-  } catch {
-    // Private browsing or storage limits can disable localStorage.
-  }
-}
-
-function filterSearchValues(values: string[], query: string): string[] {
-  const term = query.trim().toLowerCase();
-  if (!term) return values;
-
-  return values.filter((value) => {
-    const lower = value.toLowerCase();
-    return lower.includes(term) && lower !== term;
-  });
-}
-
-function SearchSuggestionsDropdown({
-  recent,
-  suggestions,
-  onPick,
-}: {
-  recent: string[];
-  suggestions: string[];
-  onPick: (value: string) => void;
-}) {
-  if (recent.length === 0 && suggestions.length === 0) return null;
-
-  return (
-    <div
-      id="image-search-suggestions"
-      role="listbox"
-      aria-label="Image search suggestions"
-      className="absolute left-0 right-0 top-full z-20 mt-1 max-h-64 overflow-y-auto rounded-md border border-slate-200 bg-white py-1 shadow-lg"
-      onPointerDown={(event) => event.preventDefault()}
-    >
-      {recent.length > 0 && (
-        <div>
-          <p className="px-3 pt-2 pb-1 text-[11px] font-medium uppercase tracking-wide text-slate-400">
-            Recent searches
-          </p>
-          {recent.map((value) => (
-            <button
-              key={`recent-${value}`}
-              type="button"
-              role="option"
-              aria-selected={false}
-              onClick={() => onPick(value)}
-              className="block w-full px-3 py-1.5 text-left text-sm text-slate-700 hover:bg-slate-50"
-            >
-              {value}
-            </button>
-          ))}
-        </div>
-      )}
-      {suggestions.length > 0 && (
-        <div>
-          <p className="px-3 pt-2 pb-1 text-[11px] font-medium uppercase tracking-wide text-slate-400">
-            {recent.length > 0 ? "Suggestions" : "Suggested searches"}
-          </p>
-          {suggestions.map((value) => (
-            <button
-              key={`suggested-${value}`}
-              type="button"
-              role="option"
-              aria-selected={false}
-              onClick={() => onPick(value)}
-              className="block w-full px-3 py-1.5 text-left text-sm text-slate-700 hover:bg-slate-50"
-            >
-              {value}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function fileLabel(title: string): string {
-  const label = title.replace(/^File:/i, "").trim();
-  // Stock providers use a comma-separated tag dump as the title. Keep the
-  // first few tags so the image card stays readable.
-  const tags = label.split(",").map((tag) => tag.trim()).filter(Boolean);
-  if (tags.length >= 5) return `${tags.slice(0, 3).join(", ")}…`;
-  return label || "Image";
-}
-
-function hostFromUrl(url: string): string {
-  try {
-    return new URL(url).hostname.replace(/^www\./i, "");
-  } catch {
-    return "external source";
-  }
-}
-
-function titleFromUrl(url: string): string {
-  try {
-    const path = new URL(url).pathname;
-    const last = path.split("/").filter(Boolean).pop() ?? "Pasted image";
-    const decoded = decodeURIComponent(last).replace(/[?#].*$/, "");
-    return decoded || "Pasted image";
-  } catch {
-    return "Pasted image";
-  }
-}
-
+import {
+  DISPLAY_LIMIT,
+  readRecentSearches,
+  rememberRecentSearch,
+  persistRecentSearches,
+  filterSearchValues,
+  SearchSuggestionsDropdown,
+} from "./search-history";
+import { fileLabel, hostFromUrl, titleFromUrl } from "./image-labels";
 export function WikimediaImagePicker({
   projectId,
   initialQuery,
@@ -790,7 +651,7 @@ export function WikimediaImagePicker({
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
                 <label htmlFor="external-image-caption" className="block text-sm font-medium text-slate-700 mb-1">
-                  Caption <span className="font-normal text-slate-400">(optional)</span>
+                  Caption <span className="font-normal text-slate-600">(optional)</span>
                 </label>
                 <input
                   id="external-image-caption"
@@ -804,7 +665,7 @@ export function WikimediaImagePicker({
               </div>
               <div>
                 <label htmlFor="external-image-credit" className="block text-sm font-medium text-slate-700 mb-1">
-                  Source credit <span className="font-normal text-slate-400">(optional)</span>
+                  Source credit <span className="font-normal text-slate-600">(optional)</span>
                 </label>
                 <input
                   id="external-image-credit"
@@ -1076,100 +937,6 @@ export function WikimediaImagePicker({
           : activeTab === "stock"
           ? "Stock photos keep their provider license and photographer credit."
           : "Wikimedia images store license and attribution with the slide. External URLs store your credit."}
-      </div>
-    </div>
-  );
-}
-
-/**
- * Inline image display with attribution
- */
-export function WikimediaImageDisplay({
-  image,
-  onChange,
-  onRemove,
-}: {
-  image: WikimediaImage;
-  onChange?: () => void;
-  onRemove?: () => void;
-}) {
-  const [failedPrimary, setFailedPrimary] = useState(false);
-  const [failedFallback, setFailedFallback] = useState(false);
-  const primaryUrl = getDisplayImageUrl(image.url);
-  const fallbackUrl = getDisplayImageUrl(image.thumbnailUrl);
-  const hasFallback = fallbackUrl !== primaryUrl;
-  const displayUrl = failedPrimary && hasFallback ? fallbackUrl : primaryUrl;
-  const unavailable = failedPrimary && (!hasFallback || failedFallback);
-
-  return (
-    <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
-      <div className="aspect-video relative flex items-center justify-center bg-slate-50">
-        {unavailable ? (
-          <div className="px-6 text-center">
-            <p className="text-sm font-semibold text-slate-700">
-              Image unavailable
-            </p>
-            <p className="mt-1 text-xs text-slate-500">
-              The provider no longer serves this image. Choose another one.
-            </p>
-          </div>
-        ) : (
-          <img
-            src={displayUrl}
-            alt={fileLabel(image.title)}
-            className="w-full h-full object-contain p-2"
-            referrerPolicy="no-referrer"
-            onError={() =>
-              failedPrimary ? setFailedFallback(true) : setFailedPrimary(true)
-            }
-          />
-        )}
-      </div>
-      <div className="p-3 space-y-2">
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <p className="font-medium text-slate-900 truncate">
-              {fileLabel(image.title)}
-            </p>
-            <p className="text-xs text-slate-500 truncate">{image.attribution}</p>
-            {image.description && (
-              <p className="text-xs text-slate-500 truncate">{image.description}</p>
-            )}
-          </div>
-          <div className="flex shrink-0 gap-1">
-            {onChange && (
-              <button
-                type="button"
-                onClick={onChange}
-                className="rounded-md border border-slate-300 px-2 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50"
-              >
-                Change
-              </button>
-            )}
-            {onRemove && (
-              <button
-                type="button"
-                onClick={onRemove}
-                className="rounded-md border border-red-300 px-2 py-1 text-xs font-medium text-red-700 transition-colors hover:bg-red-50"
-              >
-                Remove
-              </button>
-            )}
-          </div>
-        </div>
-        {image.licenseUrl && (
-          <a
-            href={image.licenseUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-xs text-blue-600 hover:text-blue-800 underline"
-          >
-            View license: {image.license}
-          </a>
-        )}
-        {!image.licenseUrl && (
-          <p className="text-xs text-slate-500">{image.license}</p>
-        )}
       </div>
     </div>
   );

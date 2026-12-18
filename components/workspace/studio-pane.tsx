@@ -1,20 +1,15 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
-import { Spinner } from "@/components/ui/spinner";
-import { apiFetch, ApiClientError } from "@/lib/api/client";
+import { Button } from "@/components/ui/button";
 import type { Outline } from "@/lib/validation/outline-schema";
 import type { DeckWithMeta } from "@/lib/validation/slide-schema";
 import type { SlideGenerationProgress } from "@/lib/projects/progress";
 import { SlideGenerationProgressView } from "./slide-generation-progress";
-import { useDeckExport } from "./use-deck-export";
-import { ExportProgressBar } from "./export-progress-bar";
 import { PaneCollapseButton } from "./layout";
 import { GenerationErrorAlert, type WorkspaceError } from "./generation-error";
 import { QuotaGateNotice } from "./quota-gate-notice";
 import {
-  quotaActionButtonDescription,
   quotaActionButtonLabel,
   quotaActionGate,
   type QuotaSnapshot,
@@ -66,7 +61,6 @@ interface StudioPaneProps {
 }
 
 export function StudioPane({
-  projectId,
   outline,
   deck,
   deckHistory,
@@ -87,18 +81,6 @@ export function StudioPane({
   quota,
   history,
 }: StudioPaneProps) {
-  const router = useRouter();
-  const [notice, setNotice] = useState<string | null>(null);
-  const {
-    exporting,
-    progress: exportProgress,
-    run: handleExportPPTX,
-  } = useDeckExport({
-    projectId,
-    deck,
-    onNotice: setNotice,
-    onUnauthorized: () => router.push("/signin"),
-  });
   const busy = activeGeneration !== null;
   const generatingOutline = activeGeneration === "generate-outline";
   const regeneratingOutline = activeGeneration === "regenerate-outline";
@@ -107,27 +89,62 @@ export function StudioPane({
   const slidesGate = quotaActionGate(quota, "ppt");
   const studioGate = outlineGate.blocked ? outlineGate : slidesGate;
 
-  const dismissAlert = () => {
-    setNotice(null);
-    onDismissError?.();
-  };
 
-  const alertMessage = notice;
-  const alertIsSuccess = Boolean(notice?.startsWith("Exported"));
+  const [versionKind, setVersionKind] = useState<"decks" | "outlines">("decks");
+
+  const generateOutlineLabel = generatingOutline
+    ? "Generating outline…"
+    : quotaActionButtonLabel(
+        quota,
+        "outline",
+        outline ? "Regenerate outline" : "Generate outline",
+      );
+  const generateSlidesLabel = generatingSlides
+    ? "Generating slides…"
+    : quotaActionButtonLabel(
+        quota,
+        "ppt",
+        deck ? "Regenerate slides" : "Generate slides",
+      );
+  const slidesHint = generatingSlides
+    ? "Writing the deck in batches from your approved outline…"
+    : !outline?.approved
+      ? "Approve the outline first to unlock slide generation."
+      : deck
+        ? "Rebuilds the deck and keeps the old version in Versions."
+        : null;
+
+  const versions =
+    versionKind === "decks"
+      ? deckHistory.map((version) => ({
+          id: version.versionId,
+          title: version.title,
+          slideCount: version.slideCount,
+          createdAt: version.createdAt,
+          approved: false,
+          active: version.versionId === deck?.versionId,
+          loading: loadingDeckVersion === version.versionId,
+          onLoad: () => onLoadDeckVersion(version.versionId),
+        }))
+      : history.map((version) => ({
+          id: version.id,
+          title: version.title,
+          slideCount: version.slideCount,
+          createdAt: version.createdAt,
+          approved: version.approved,
+          active: version.id === outline?.id,
+          loading: loadingVersion === version.id,
+          onLoad: () => onLoadOutlineVersion(version.id),
+        }));
 
   return (
-    <div className="flex flex-col h-full bg-white">
-      <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-200">
-        <h3 className="font-semibold text-slate-900 text-lg flex items-center gap-2">
-          <svg className="w-5 h-5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" />
-          </svg>
-          Studio &amp; History
-        </h3>
+    <div className="flex h-full flex-col bg-white">
+      <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
+        <h3 className="text-sm font-semibold text-slate-900">Studio</h3>
         {onCollapse && (
           <PaneCollapseButton
             side="right"
-            label="Studio & History"
+            label="Studio"
             onCollapse={onCollapse}
           />
         )}
@@ -138,322 +155,119 @@ export function StudioPane({
           error={error}
           onRetry={onRetry}
           retryDisabled={busy}
-          onDismiss={dismissAlert}
+          onDismiss={onDismissError}
           className="m-4"
         />
-      ) : alertMessage ? (
-        <div
-          role="status"
-          className={`m-4 rounded-md border px-4 py-3 text-sm ${
-            alertIsSuccess
-              ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-              : "border-blue-200 bg-blue-50 text-blue-800"
-          }`}
-        >
-          {alertMessage}
-          <button
-            type="button"
-            onClick={dismissAlert}
-            className="mt-2 font-medium underline underline-offset-4 text-sm"
-          >
-            Dismiss
-          </button>
-        </div>
       ) : null}
 
-      <div className="flex-1 overflow-y-auto p-4 space-y-5">
-        {/* Generation Actions */}
+      <div className="flex-1 space-y-6 overflow-y-auto p-4">
         <section className="space-y-2">
-          <h4 className="text-sm font-semibold text-slate-900 uppercase tracking-[0.1em] text-slate-500">
-            Generation
-          </h4>
+          <h4 className="text-sm font-semibold text-slate-900">Generate</h4>
 
           {outlineGate.blocked || slidesGate.blocked ? (
             <QuotaGateNotice gate={studioGate} />
           ) : null}
 
-          {!outline ? (
-            <button
-              onClick={onGenerateOutline}
-              disabled={busy || outlineGate.blocked}
-              className={`w-full rounded-md px-3 py-2.5 text-sm font-medium transition-colors text-left ${
-                generatingOutline
-                  ? "bg-blue-700 text-white cursor-wait"
-                  : busy || outlineGate.blocked
-                    ? "bg-slate-100 text-slate-500 cursor-not-allowed"
-                    : "bg-blue-700 text-white hover:bg-blue-800"
-              }`}
-            >
-              <div className="flex items-center justify-between">
-                <span>
-                  {generatingOutline ? (
-                    <>
-                      <Spinner className="inline h-4 w-4 mr-2" />
-                      Generating outline…
-                    </>
-                  ) : (
-                    quotaActionButtonLabel(quota, "outline", "Generate Outline")
-                  )}
-                </span>
-                <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-                </svg>
-              </div>
-              <p className="mt-1 text-xs opacity-70">
-                {generatingOutline
-                  ? "Creating outline from sources and intake…"
-                  : quotaActionButtonDescription(
-                      quota,
-                      "outline",
-                      "Creates a new outline from your sources and structured intake.",
-                    )}
-              </p>
-            </button>
-          ) : (
-            <button
-              onClick={onRegenerateOutline}
-              disabled={busy || outlineGate.blocked}
-              className={`w-full rounded-md px-3 py-2.5 text-sm font-medium transition-colors text-left ${
-                regeneratingOutline
-                  ? "border border-blue-300 bg-blue-50 text-blue-800 cursor-wait"
-                  : busy || outlineGate.blocked
-                    ? "bg-slate-100 text-slate-500 cursor-not-allowed"
-                    : "border border-slate-300 text-slate-700 hover:bg-slate-50"
-              }`}
-            >
-              <div className="flex items-center justify-between">
-                <span>
-                  {regeneratingOutline ? (
-                    <>
-                      <Spinner className="inline h-4 w-4 mr-2" />
-                      Regenerating…
-                    </>
-                  ) : (
-                    quotaActionButtonLabel(quota, "outline", "Regenerate Outline")
-                  )}
-                </span>
-                <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                </svg>
-              </div>
-              <p className="mt-1 text-xs opacity-70">
-                {quotaActionButtonDescription(
-                  quota,
-                  "outline",
-                  "Creates a fresh outline version from the same sources and intake.",
-                )}
-              </p>
-            </button>
-          )}
+          <Button
+            variant={outline ? "secondary" : "primary"}
+            className="w-full"
+            onClick={outline ? onRegenerateOutline : onGenerateOutline}
+            disabled={busy || outlineGate.blocked}
+            loading={generatingOutline || regeneratingOutline}
+          >
+            {regeneratingOutline ? "Regenerating outline…" : generateOutlineLabel}
+          </Button>
 
-          <button
+          <Button
+            variant={deck ? "secondary" : "primary"}
+            className="w-full"
             onClick={onGenerateSlides}
             disabled={!outline?.approved || busy || slidesGate.blocked}
-            className={`w-full rounded-md px-3 py-2.5 text-sm font-medium transition-colors text-left ${
-              generatingSlides
-                ? "bg-blue-700 text-white cursor-wait"
-                : !outline?.approved || busy || slidesGate.blocked
-                  ? "bg-slate-100 text-slate-500 cursor-not-allowed"
-                  : deck
-                    ? "border border-slate-300 text-slate-700 hover:bg-slate-50"
-                    : "bg-blue-700 text-white hover:bg-blue-800"
-            }`}
+            loading={generatingSlides}
           >
-            <div className="flex items-center justify-between">
-              <span>
-                {generatingSlides ? (
-                  <>
-                    <Spinner className="inline h-4 w-4 mr-2" />
-                    Generating slides…
-                  </>
-                ) : (
-                  quotaActionButtonLabel(
-                    quota,
-                    "ppt",
-                    deck ? "Regenerate Slides" : "Generate Slides",
-                  )
-                )}
-              </span>
-              <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                <rect x="3" y="4" width="18" height="12" rx="1.5" strokeWidth={2} />
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 16v4M8 20h8" />
-              </svg>
-            </div>
-            <p className="mt-1 text-xs opacity-70">
-              {generatingSlides
-                ? "Writing the deck in batches from your approved outline…"
-                : quotaActionButtonDescription(
-                    quota,
-                    "ppt",
-                    deck
-                      ? "Rebuilds the deck from the approved outline and keeps the old version in history."
-                      : outline?.approved
-                        ? "Creates a full slide deck from your approved outline and sources."
-                        : "Approve the outline first to unlock slide generation.",
-                  )}
-            </p>
-            {generatingSlides && slideProgress ? (
-              <SlideGenerationProgressView
-                progress={slideProgress}
-                now={now}
-                variant="onDark"
-              />
-            ) : null}
-          </button>
+            {generateSlidesLabel}
+          </Button>
 
-          <button
-            onClick={handleExportPPTX}
-            disabled={!deck || deck.slides.length === 0 || exporting}
-            className={`w-full rounded-md px-3 py-2.5 text-sm font-medium transition-colors text-left ${
-              exporting
-                ? "border border-blue-300 bg-blue-50 text-blue-800 cursor-wait"
-                : !deck || deck.slides.length === 0
-                  ? "bg-slate-100 text-slate-500 cursor-not-allowed"
-                  : "border border-slate-300 text-slate-700 hover:bg-slate-50"
-            }`}
-          >
-            <div className="flex items-center justify-between">
-              <span>
-                {exporting ? (
-                  <>
-                    <Spinner className="inline h-4 w-4 mr-2" />
-                    Exporting .pptx…
-                  </>
-                ) : (
-                  "Export PPTX"
-                )}
-              </span>
-              <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-              </svg>
-            </div>
-            <p className="mt-1 text-xs opacity-70">
-              {exporting
-                ? "Generating PowerPoint file…"
-                : !deck || deck.slides.length === 0
-                  ? "Generate a slide deck first to enable export."
-                  : "Downloads the current deck as a .pptx file with theme, diagrams, and images."}
-            </p>
-          </button>
+          {slidesHint ? (
+            <p className="text-xs text-slate-600">{slidesHint}</p>
+          ) : null}
 
-          <ExportProgressBar progress={exportProgress} />
+          {generatingSlides && slideProgress ? (
+            <SlideGenerationProgressView progress={slideProgress} now={now} />
+          ) : null}
         </section>
 
-        {/* Outline History */}
-        <section className="pt-4 border-t border-slate-200 space-y-3">
-          <h4 className="text-sm font-semibold text-slate-900 uppercase tracking-[0.1em] text-slate-500">
-            Outline History ({history.length})
-          </h4>
+        <section className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <h4 className="text-sm font-semibold text-slate-900">Versions</h4>
+            <div
+              role="tablist"
+              aria-label="Version type"
+              className="inline-flex rounded-md border border-slate-300 p-0.5 text-xs"
+            >
+              {(["decks", "outlines"] as const).map((kind) => (
+                <button
+                  key={kind}
+                  type="button"
+                  role="tab"
+                  aria-selected={versionKind === kind}
+                  onClick={() => setVersionKind(kind)}
+                  className={`rounded px-2 py-1 font-medium capitalize ${
+                    versionKind === kind
+                      ? "bg-slate-900 text-white"
+                      : "text-slate-700 hover:bg-slate-100"
+                  }`}
+                >
+                  {kind} (
+                  {kind === "decks" ? deckHistory.length : history.length})
+                </button>
+              ))}
+            </div>
+          </div>
 
-          {history.length === 0 ? (
-            <p className="text-sm text-slate-500 text-center py-8">
-              No outline versions yet. Generate your first outline.
+          {versions.length === 0 ? (
+            <p className="py-4 text-sm text-slate-600">
+              {versionKind === "decks"
+                ? "No decks yet. Generate slides from an approved outline."
+                : "No outlines yet. Generate your first outline."}
             </p>
           ) : (
             <ul className="divide-y divide-slate-200 rounded-lg border border-slate-300">
-              {history.map((version) => (
+              {versions.map((version) => (
                 <li
                   key={version.id}
-                  className={`flex items-start justify-between gap-3 px-3 py-2.5 ${
-                    version.id === outline?.id ? "bg-blue-50" : ""
+                  className={`flex items-center justify-between gap-3 px-3 py-2 ${
+                    version.active ? "bg-blue-50" : ""
                   }`}
                 >
                   <div className="min-w-0 flex-1">
                     <p
-                      className="line-clamp-2 text-sm font-medium text-slate-900"
+                      className="truncate text-sm font-medium text-slate-900"
                       title={version.title}
                     >
                       {version.title}
                     </p>
-                    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500">
-                      {version.approved && (
-                        <span className="rounded bg-emerald-100 px-1.5 py-0.5 font-medium text-emerald-800">
-                          Approved
-                        </span>
-                      )}
-                      <span>{version.slideCount} slides</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{new Date(version.createdAt).toLocaleString()}</span>
-                    </div>
-                  </div>
-
-                  <button
-                    onClick={() => onLoadOutlineVersion(version.id)}
-                    disabled={loadingVersion === version.id || version.id === outline?.id}
-                    className={`shrink-0 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                      loadingVersion === version.id
-                        ? "bg-slate-100 text-slate-500 cursor-not-allowed"
-                        : version.id === outline?.id
-                        ? "bg-blue-100 text-blue-700 cursor-default"
-                        : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-                    }`}
-                  >
-                    {loadingVersion === version.id ? (
-                      <Spinner className="h-3.5 w-3.5" />
-                    ) : version.id === outline?.id ? (
-                      "Active"
-                    ) : (
-                      "Load"
-                    )}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-
-        {/* Deck History */}
-        <section className="pt-4 border-t border-slate-200 space-y-3">
-          <h4 className="text-sm font-semibold text-slate-900 uppercase tracking-[0.1em] text-slate-500">
-            Deck History ({deckHistory.length})
-          </h4>
-
-          {deckHistory.length === 0 ? (
-            <p className="text-sm text-slate-500 text-center py-8">
-              No slide decks yet. Generate slides from an approved outline.
-            </p>
-          ) : (
-            <ul className="divide-y divide-slate-200 rounded-lg border border-slate-300">
-              {deckHistory.map((version) => (
-                <li
-                  key={version.versionId}
-                  className={`flex items-start justify-between gap-3 px-3 py-2.5 ${
-                    version.versionId === deck?.versionId ? "bg-emerald-50" : ""
-                  }`}
-                >
-                  <div className="min-w-0 flex-1">
-                    <p
-                      className="line-clamp-2 text-sm font-medium text-slate-900"
-                      title={version.title}
-                    >
-                      {version.title}
+                    <p className="truncate text-xs text-slate-600">
+                      {version.approved ? "Approved · " : ""}
+                      {version.slideCount} slides ·{" "}
+                      {new Date(version.createdAt).toLocaleString()}
                     </p>
-                    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500">
-                      <span>{version.slideCount} slides</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{new Date(version.createdAt).toLocaleString()}</span>
-                    </div>
                   </div>
-
-                  <button
-                    onClick={() => onLoadDeckVersion(version.versionId)}
-                    disabled={loadingDeckVersion === version.versionId || version.versionId === deck?.versionId}
-                    className={`shrink-0 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                      loadingDeckVersion === version.versionId
-                        ? "bg-slate-100 text-slate-500 cursor-not-allowed"
-                        : version.versionId === deck?.versionId
-                        ? "bg-emerald-100 text-emerald-700 cursor-default"
-                        : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-                    }`}
-                  >
-                    {loadingDeckVersion === version.versionId ? (
-                      <Spinner className="h-3.5 w-3.5" />
-                    ) : version.versionId === deck?.versionId ? (
-                      "Active"
-                    ) : (
-                      "Load"
-                    )}
-                  </button>
+                  {version.active ? (
+                    <span className="shrink-0 text-xs font-medium text-blue-700">
+                      Active
+                    </span>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={version.onLoad}
+                      loading={version.loading}
+                      disabled={version.loading}
+                    >
+                      Load
+                    </Button>
+                  )}
                 </li>
               ))}
             </ul>

@@ -8,7 +8,7 @@ import {
   isEditableTarget,
 } from "@/lib/images/client-image";
 import type { Slide } from "@/lib/validation/slide-schema";
-import { WikimediaImageDisplay } from "./wikimedia-image-picker";
+import { WikimediaImageDisplay } from "./image-picker";
 import { layoutShowsVisual } from "@/lib/visuals/resolve-slide-visual";
 import type { SlideImageController } from "./use-slide-image";
 

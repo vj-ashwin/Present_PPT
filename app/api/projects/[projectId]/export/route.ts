@@ -135,12 +135,20 @@ export async function POST(request: NextRequest, context: RouteContext) {
       },
     );
 
+    const sourcesSnap = await projectRef.collection("sources").get();
+    const sourceTitles: Record<string, string> = {};
+    for (const doc of sourcesSnap.docs) {
+      const name = doc.data().name;
+      if (typeof name === "string" && name.trim()) sourceTitles[doc.id] = name.trim();
+    }
+
     // Build the PPTX buffer
     const nodeBuffer = await buildPptxBuffer({
       deck: deckWithVisuals as SlideDeck,
       theme,
       mermaidPngDataUrls,
       slideImages,
+      sourceTitles,
     });
 
     // Convert Node.js Buffer to ArrayBuffer for NextResponse

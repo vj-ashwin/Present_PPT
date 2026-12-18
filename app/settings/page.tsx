@@ -202,18 +202,18 @@ export default function SettingsPage() {
 
   if (loading || !user) {
     return (
-      <main className="mx-auto flex min-h-[calc(100vh-4rem)] max-w-3xl items-center justify-center px-6">
+      <main className="mx-auto flex min-h-[calc(100dvh-3.5rem)] max-w-3xl items-center justify-center px-6">
         <LoadingState label="Loading settings…" />
       </main>
     );
   }
 
   return (
-    <main className="mx-auto max-w-3xl px-6 py-12">
+    <main className="mx-auto max-w-5xl px-6 py-12">
       <h1 className="text-3xl font-semibold tracking-tight text-slate-900">Settings</h1>
 
       <section className="mt-8" aria-labelledby="appearance-heading">
-        <h2 id="appearance-heading" className="text-lg font-semibold text-slate-900">
+        <h2 id="appearance-heading" className="text-base font-semibold text-slate-900">
           Appearance
         </h2>
         <p className="mt-1 text-sm text-slate-600">
@@ -283,7 +283,7 @@ export default function SettingsPage() {
       {settings ? (
         <div className="mt-8 space-y-8">
           <section>
-            <h2 className="text-lg font-semibold text-slate-900">Profile</h2>
+            <h2 className="text-base font-semibold text-slate-900">Profile</h2>
             <div className="mt-3 rounded-lg border border-slate-200 p-4">
               <p className="text-sm font-medium text-slate-900">
                 {settings.profile.name ?? settings.profile.email ?? "Signed-in user"}
@@ -306,7 +306,7 @@ export default function SettingsPage() {
 
           <section>
             <div className="flex items-end justify-between gap-4">
-              <h2 className="text-lg font-semibold text-slate-900">Daily limits &amp; usage</h2>
+              <h2 className="text-base font-semibold text-slate-900">Daily limits &amp; usage</h2>
               <p className="text-xs text-slate-500">Resets midnight IST</p>
             </div>
             {settings.quota.role === "Free Tier" &&
@@ -335,7 +335,7 @@ export default function SettingsPage() {
           </section>
 
           <section id="api-keys">
-            <h2 className="text-lg font-semibold text-slate-900">API keys</h2>
+            <h2 className="text-base font-semibold text-slate-900">API keys</h2>
             <div className="mt-3 space-y-4 rounded-lg border border-slate-200 p-4">
               {keyMessage && (
                 <p className="rounded-md bg-slate-50 p-3 text-sm text-slate-700" role="status">

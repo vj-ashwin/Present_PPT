@@ -130,16 +130,36 @@ export function usePaneState() {
  * arrow keys nudge it for keyboard users. It is desktop-only because compact
  * layouts switch panes instead of showing several at once.
  */
+export const PANE_WIDTH_RANGE = { min: MIN_PANE_WIDTH, max: MAX_PANE_WIDTH } as const;
+
+const NARROW_DESKTOP_QUERY = "(max-width: 1279px)";
+const subscribeToNarrow = (notify: () => void) => {
+  const query = window.matchMedia(NARROW_DESKTOP_QUERY);
+  query.addEventListener("change", notify);
+  return () => query.removeEventListener("change", notify);
+};
+const getNarrow = () => window.matchMedia(NARROW_DESKTOP_QUERY).matches;
+
+/** True below 1280px, where three open panes leave the editor too narrow. */
+export function useNarrowDesktop(): boolean {
+  return useSyncExternalStore(subscribeToNarrow, getNarrow, () => false);
+}
+
 export function PaneResizeHandle({
   onDrag,
   onDragStart,
   side = "right",
   vertical = true,
+  label = "Resize pane",
+  value,
 }: {
   onDrag: (delta: number) => void;
   onDragStart?: () => void;
   side?: "left" | "right";
   vertical?: boolean;
+  label?: string;
+  /** Current pane width in px, exposed to assistive technology. */
+  value?: number;
 }) {
   // Listeners are attached directly on mousedown (not in an effect) so the
   // first mousemove after the press already resizes the pane.
@@ -170,13 +190,16 @@ export function PaneResizeHandle({
         onDragStart?.();
         onDrag(e.key === "ArrowRight" ? 16 : -16);
       }}
-      className={`absolute top-0 z-20 hidden h-full w-1.5 cursor-col-resize bg-transparent transition-colors hover:bg-blue-200/60 focus:outline-none focus-visible:bg-blue-300 lg:block ${
+      className={`absolute top-0 z-20 hidden h-full w-1.5 cursor-col-resize bg-transparent transition-colors hover:bg-blue-200/60 focus:outline-none focus-visible:bg-blue-400 lg:block ${
         side === "right" ? "right-0" : "left-0"
       }`}
       role="separator"
       aria-orientation={vertical ? "vertical" : "horizontal"}
-      aria-label="Resize pane"
-      title="Drag to resize"
+      aria-label={label}
+      aria-valuemin={MIN_PANE_WIDTH}
+      aria-valuemax={MAX_PANE_WIDTH}
+      aria-valuenow={value}
+      title="Drag or use the arrow keys to resize"
       tabIndex={0}
     >
       <div className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-slate-200" />
@@ -202,7 +225,7 @@ export function PaneCollapseButton({
       title={`Collapse ${label} pane`}
       aria-label={`Collapse ${label} pane`}
       aria-expanded
-      className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-300 lg:inline-flex"
+      className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-md text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-300 lg:inline-flex"
     >
       <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d={points} />
@@ -236,14 +259,14 @@ export function CollapsedPaneStrip({
         title={`Expand ${title} pane`}
         aria-label={`Expand ${title} pane`}
         aria-expanded={false}
-        className="flex w-full flex-col items-center gap-3 rounded-md text-slate-500 transition-colors hover:bg-slate-50 hover:text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-300"
+        className="flex w-full flex-col items-center gap-3 rounded-md text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-300"
       >
         <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-slate-200">
           <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d={points} />
           </svg>
         </span>
-        <span className="px-1 [writing-mode:vertical-rl] text-[11px] font-semibold uppercase tracking-[0.14em]">
+        <span className="px-1 [writing-mode:vertical-rl] text-xs font-semibold">
           {title}
         </span>
       </button>
@@ -266,7 +289,7 @@ export function PaneHeader({
     <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
       <div className="flex items-center gap-2">
         {icon && <span className="text-slate-500">{icon}</span>}
-        <h3 className="text-lg font-semibold text-slate-900">{title}</h3>
+        <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
         {badge && (
           <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
             {badge}

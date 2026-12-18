@@ -9,15 +9,15 @@ export default function DashboardPage() {
 
   if (loading || !user) {
     return (
-      <main className="mx-auto flex min-h-[calc(100vh-4rem)] max-w-3xl items-center justify-center px-6">
+      <main className="mx-auto flex min-h-[calc(100dvh-3.5rem)] max-w-3xl items-center justify-center px-6">
         <LoadingState label="Loading dashboard…" />
       </main>
     );
   }
 
   return (
-    <main className="mx-auto max-w-3xl px-6 py-12">
-      <p className="text-sm font-medium uppercase tracking-[0.2em] text-slate-500">
+    <main className="mx-auto max-w-5xl px-6 py-12">
+      <p className="text-sm font-medium text-slate-500">
         Present_PPT
       </p>
       <h1 className="mt-3 text-3xl font-semibold tracking-tight text-slate-900">

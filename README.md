@@ -200,7 +200,14 @@ users/{uid}/projects/{projectId}
 
 Every document is scoped to a single user. Source, chunk, outline, and deck collections are
 server-only: clients read them through authenticated API routes, and Firestore rules deny direct
-nested access.
+nested access. The one exception is `sources/{sid}` (name, status, progress only), which the owner may
+listen to for live ingestion progress; deploy `firestore.rules` for this. Without it the UI falls back to polling.
+
+Chunk text lives in `chunks/{cid}`; chunk vectors live apart from it, packed as Float32 bytes in
+`embeddings/{sourceId}-p{part}-{n}` documents, so a search reads a few documents instead of one per
+chunk. Retrieval ranks each embedding provider separately and merges with Reciprocal Rank Fusion. Every
+file source stores a SHA-256 `fileHash`; a duplicate upload is refused, and an unfinished one resumes.
+API errors share one shape: `{ code, message, retryable }` (`error` mirrors `message`).
 
 ### Source adapter contract
 
@@ -255,7 +262,7 @@ lib/
   firebase/               client and admin SDK setup
 functions/                background/long-running jobs
 tests/                    Vitest unit tests
-firestore.rules           Owner-scoped profile/project rules; nested data is server-only
+firestore.rules           Owner-scoped profile/project rules; nested data is server-only (sources: owner read)
 storage.rules             Deny-all; Phase 2 does not upload files to Cloud Storage
 firebase.json             Emulator and rules configuration
 netlify.toml              Netlify build configuration

@@ -409,7 +409,7 @@ export function IntakeTab({
       ) : null}
 
       <section className="rounded-lg border border-slate-300 p-5">
-        <h2 className="text-xl font-semibold text-slate-900">Context</h2>
+        <h2 className="text-base font-semibold text-slate-900">Context</h2>
         <p className="mt-2 text-sm text-slate-600">
           Required fields are marked with an asterisk.
         </p>
@@ -429,7 +429,7 @@ export function IntakeTab({
               placeholder="e.g., Machine Learning, Linear Algebra"
               maxLength={100}
               required
-              className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
+              className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
             />
           </div>
 
@@ -446,7 +446,7 @@ export function IntakeTab({
               }
               placeholder="e.g., Chapter 3: Gradient Descent"
               maxLength={100}
-              className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
+              className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
             />
           </div>
 
@@ -515,14 +515,14 @@ export function IntakeTab({
               }
               placeholder="e.g., AP Calculus BC, AQA A-Level Physics, University midterm"
               maxLength={200}
-              className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
+              className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
             />
           </div>
         </div>
       </section>
 
       <section className="rounded-lg border border-slate-300 p-5">
-        <h2 className="text-xl font-semibold text-slate-900">Audience</h2>
+        <h2 className="text-base font-semibold text-slate-900">Audience</h2>
         <p className="mt-2 text-sm text-slate-600">
           Describe who this lecture is for. All fields optional.
         </p>
@@ -541,7 +541,7 @@ export function IntakeTab({
               placeholder="What concepts, skills, or prerequisites do students already have?"
               maxLength={500}
               rows={3}
-              className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
+              className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
             />
           </div>
 
@@ -558,7 +558,7 @@ export function IntakeTab({
               placeholder="Where do students typically struggle? What misconceptions should be addressed?"
               maxLength={500}
               rows={3}
-              className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
+              className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
             />
           </div>
 
@@ -575,14 +575,14 @@ export function IntakeTab({
               }
               placeholder="e.g., English (US), Hindi, Spanish"
               maxLength={50}
-              className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
+              className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
             />
           </div>
         </div>
       </section>
 
       <section className="rounded-lg border border-slate-300 p-5">
-        <h2 className="text-xl font-semibold text-slate-900">Style Preferences</h2>
+        <h2 className="text-base font-semibold text-slate-900">Style Preferences</h2>
         <p className="mt-2 text-sm text-slate-600">
           How should the lecture be structured? All fields optional.
         </p>
@@ -647,7 +647,7 @@ export function IntakeTab({
       </section>
 
       <section className="rounded-lg border border-slate-300 p-5">
-        <h2 className="text-xl font-semibold text-slate-900">Exam Focus</h2>
+        <h2 className="text-base font-semibold text-slate-900">Exam Focus</h2>
         <p className="mt-2 text-sm text-slate-600">
           What should the deck emphasize for assessment? All fields optional.
         </p>
@@ -666,7 +666,7 @@ export function IntakeTab({
               }
               placeholder="e.g., This topic is 15% of the final exam; 2 long-answer questions typical"
               maxLength={200}
-              className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
+              className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
             />
           </div>
 
@@ -687,7 +687,7 @@ export function IntakeTab({
               placeholder="Paste or describe representative past exam questions for this topic."
               maxLength={500}
               rows={3}
-              className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
+              className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
             />
           </div>
 
@@ -708,7 +708,7 @@ export function IntakeTab({
               placeholder="What sub-topics or question types appear repeatedly in exams?"
               maxLength={500}
               rows={3}
-              className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
+              className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
             />
           </div>
         </div>
@@ -717,7 +717,7 @@ export function IntakeTab({
       <section className="rounded-lg border border-amber-300 bg-amber-50 p-5">
         <div className="flex items-start justify-between gap-4">
           <div>
-            <h2 className="text-xl font-semibold text-slate-900 flex items-center gap-2">
+            <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
               <svg className="w-5 h-5 text-amber-700" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
               </svg>
@@ -733,7 +733,7 @@ export function IntakeTab({
               type="button"
               onClick={handleClearGaps}
               disabled={detecting || saving}
-              className="shrink-0 text-sm font-medium text-red-700 underline underline-offset-4 hover:text-red-800 disabled:cursor-not-allowed disabled:text-slate-400"
+              className="shrink-0 text-sm font-medium text-red-700 underline underline-offset-4 hover:text-red-800 disabled:cursor-not-allowed disabled:text-slate-600"
             >
               Clear all gap questions
             </button>
@@ -757,7 +757,7 @@ export function IntakeTab({
               }}
               placeholder="e.g., Gradient Descent"
               maxLength={300}
-              className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
+              className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
             />
           </div>
           <button
@@ -875,7 +875,7 @@ export function IntakeTab({
                         updateGapAnswer(answerKey, e.target.value)
                       }
                       placeholder="Choose an option above or type your own answer."
-                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
                     />
                   </div>
                 </div>

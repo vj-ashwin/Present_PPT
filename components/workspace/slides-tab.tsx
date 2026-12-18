@@ -2,30 +2,26 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { Alert } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { StatusChip } from "@/components/ui/status-chip";
 import { Spinner } from "@/components/ui/spinner";
 import { apiFetch, ApiClientError } from "@/lib/api/client";
-import { GenerationErrorAlert, messageError, toWorkspaceError, type WorkspaceError } from "./generation-error";
-import { QuotaGateNotice } from "./quota-gate-notice";
+import { messageError, toWorkspaceError, type WorkspaceError } from "./generation-error";
 import { FREE_LIMIT_ZERO_CODE } from "@/config/limit-copy";
 import {
-  quotaActionButtonLabel,
   quotaActionGate,
   type QuotaSnapshot,
 } from "@/lib/limits/quota-display";
-import type { Slide, Citation, DeckWithMeta } from "@/lib/validation/slide-schema";
+import type { Slide, DeckWithMeta } from "@/lib/validation/slide-schema";
 import { SlideDeckSchema } from "@/lib/validation/slide-schema";
 import type { SlideGenerationProgress } from "@/lib/projects/progress";
-import type { ProjectSummary } from "@/lib/projects/types";
 import type { SlideTheme } from "@/lib/validation/theme-schema";
 import {
-  CUSTOM_SLIDE_THEME_ID,
   DEFAULT_SLIDE_THEME_ID,
-  availableSlideThemes,
   resolveSlideTheme,
 } from "@/lib/design/slide-themes";
-import { extractPptxTheme } from "@/lib/design/pptx-theme";
-import { SOURCE_MAX_FILE_BYTES } from "@/lib/sources/upload-limits";
-import { SlidePreview } from "./slide-preview";
+import { ThemeControls } from "./theme-controls";
 import { SlideCanvas } from "./slide-canvas";
 import {
   boxesForSlide,
@@ -50,15 +46,18 @@ import {
   emptyHistory,
 } from "@/lib/slides/deck-history";
 import { SlidePassages } from "./slide-passages";
+import { useSlidePassages } from "./use-slide-passages";
 import { SlideList } from "./slide-list";
+import { SlideRegeneratePanel } from "./slide-regenerate-panel";
 import { SlideGenerationProgressView } from "./slide-generation-progress";
 
-/** PPT Draft reviews and regenerates; PPT Editor edits on canvas and exports. */
-export type SlidesTabMode = "draft" | "editor";
+
 
 interface SlidesTabProps {
-  mode: SlidesTabMode;
-  onOpenEditor?: () => void;
+  onGoToOutline?: () => void;
+  onGenerateSlides?: () => void;
+  /** Hands the project header a stable way to save and export this deck. */
+  onExportApi?: (api: { run: () => void; exporting: boolean }) => void;
   projectId: string;
   projectSubject: string;
   projectThemeId: string | null;
@@ -79,24 +78,8 @@ interface SavedSnapshot {
   signature: string;
 }
 
-interface PassageState {
-  key: string;
-  passages: SlidePassage[];
-  error: string | null;
-}
-
-interface SlidePassage {
-  id: string;
-  sourceId: string;
-  sourceName: string;
-  sourceType: string | null;
-  location: Citation["location"];
-  headingPath: string[];
-  text: string;
-}
 
 const AUTOSAVE_DELAY_MS = 900;
-const MAX_INSTRUCTION_LENGTH = 600;
 
 function slideEditSignature(slide: Slide): unknown {
   return {
@@ -136,8 +119,9 @@ function deckEditSignature(deck: DeckWithMeta | null): string {
 }
 
 export function SlidesTab({
-  mode,
-  onOpenEditor,
+  onGoToOutline,
+  onGenerateSlides,
+  onExportApi,
   projectId,
   projectSubject,
   projectThemeId,
@@ -157,11 +141,6 @@ export function SlidesTab({
 
   const [selectedSlideId, setSelectedSlideId] = useState<string | null>(null);
 
-  const [themeSaving, setThemeSaving] = useState(false);
-  const [themeImporting, setThemeImporting] = useState(false);
-  const [themeError, setThemeError] = useState<string | null>(null);
-  const [themeNotice, setThemeNotice] = useState<string | null>(null);
-  const themeFileRef = useRef<HTMLInputElement>(null);
 
   // Theme selection is controlled by the parent via props so the dropdown,
   // preview, and server always agree. Local state would need a sync effect
@@ -181,18 +160,11 @@ export function SlidesTab({
   }));
   const savedRef = useRef(savedSnapshot);
 
-  const [passageState, setPassageState] = useState<PassageState>({
-    key: "",
-    passages: [],
-    error: null,
-  });
-  const [passagesReloadKey, setPassagesReloadKey] = useState(0);
 
   const latestDeckRef = useRef<DeckWithMeta | null>(deck);
   const historyRef = useRef<DeckHistory>(emptyHistory());
   const [historySize, setHistorySize] = useState({ undo: 0, redo: 0 });
   const [exportNotice, setExportNotice] = useState<string | null>(null);
-  const editorMode = mode === "editor";
 
   useEffect(() => {
     latestDeckRef.current = deck;
@@ -355,7 +327,7 @@ export function SlidesTab({
   }, [active, saveCurrentDeck]);
 
   useEffect(() => {
-    if (!active || !editorMode) return;
+    if (!active) return;
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey)) return;
@@ -372,7 +344,7 @@ export function SlidesTab({
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [active, editorMode, applyHistoryStep]);
+  }, [active, applyHistoryStep]);
 
   const { exporting, progress: exportProgress, run: runExport } = useDeckExport({
     projectId,
@@ -381,62 +353,25 @@ export function SlidesTab({
     onUnauthorized: () => router.replace("/signin"),
   });
 
-  const passageSlideId = selectedSlide?.id ?? null;
-  const passagesKey = selectedSlide
-    ? JSON.stringify(selectedSlide.citations)
-    : "";
-  const hasCitations = (selectedSlide?.citations.length ?? 0) > 0;
-  const passagesRequestKey =
-    passageSlideId && hasCitations
-      ? `${passageSlideId}|${passagesKey}|${passagesReloadKey}`
-      : "";
-
+  const exportRunRef = useRef<() => void>(() => undefined);
   useEffect(() => {
-    if (!passagesRequestKey || !passageSlideId) return;
-
-    let cancelled = false;
-
-    apiFetch(
-      `/api/projects/${projectId}/slides?slideId=${encodeURIComponent(passageSlideId)}`,
-    )
-      .then(async (response) => (await response.json()) as { passages?: unknown })
-      .then((data) => {
-        if (cancelled) return;
-        setPassageState({
-          key: passagesRequestKey,
-          passages: Array.isArray(data.passages)
-            ? (data.passages as SlidePassage[])
-            : [],
-          error: null,
-        });
-      })
-      .catch((error: unknown) => {
-        if (cancelled) return;
-        if (error instanceof ApiClientError && error.status === 401) {
-          router.replace("/signin");
-          return;
-        }
-        setPassageState({
-          key: passagesRequestKey,
-          passages: [],
-          error:
-            error instanceof Error
-              ? error.message
-              : "Failed to load source passages.",
-        });
+    exportRunRef.current = () => {
+      void saveCurrentDeck().then((saved) => {
+        if (saved) void runExport();
       });
-
-    return () => {
-      cancelled = true;
     };
-  }, [projectId, passageSlideId, passagesRequestKey, router]);
+  });
+  useEffect(() => {
+    onExportApi?.({ run: () => exportRunRef.current(), exporting });
+  }, [exporting, onExportApi]);
 
-  const passagesLoading =
-    Boolean(passagesRequestKey) && passageState.key !== passagesRequestKey;
-  const passages =
-    passageState.key === passagesRequestKey ? passageState.passages : [];
-  const passagesError =
-    passageState.key === passagesRequestKey ? passageState.error : null;
+  const {
+    passages,
+    loading: passagesLoading,
+    error: passagesError,
+    hasCitations,
+    reload: reloadPassages,
+  } = useSlidePassages(projectId, selectedSlide);
 
   const handleSelectSlide = (slideId: string) => {
     setSelectedSlideId(slideId);
@@ -673,97 +608,6 @@ export function SlidesTab({
   };
 
   const activeTheme = resolveSlideTheme(themeId, customTheme);
-  const themeOptions = availableSlideThemes(customTheme);
-
-  const persistTheme = async (
-    nextThemeId: string,
-    nextCustomTheme?: SlideTheme,
-    successMessage?: string,
-  ): Promise<boolean> => {
-    setThemeSaving(true);
-    setThemeError(null);
-    setThemeNotice(null);
-
-    try {
-      const response = await apiFetch(`/api/projects/${projectId}`, {
-        method: "PATCH",
-        body: JSON.stringify({
-          action: "set-theme",
-          themeId: nextThemeId,
-          ...(nextCustomTheme ? { customTheme: nextCustomTheme } : {}),
-        }),
-      });
-
-      const body = (await response.json()) as { project?: ProjectSummary };
-      if (!body.project) {
-        throw new Error("The server did not return the updated project.");
-      }
-
-      const savedThemeId = body.project.slideThemeId ?? DEFAULT_SLIDE_THEME_ID;
-      onThemeChange(savedThemeId, body.project.customSlideTheme);
-
-      const savedTheme = resolveSlideTheme(
-        savedThemeId,
-        body.project.customSlideTheme,
-      );
-      setThemeNotice(
-        successMessage ?? `Theme changed to ${savedTheme.name}.`,
-      );
-      return true;
-    } catch (error) {
-      if (error instanceof ApiClientError && error.status === 401) {
-        router.replace("/signin");
-        return false;
-      }
-
-      setThemeError(
-        error instanceof Error
-          ? error.message
-          : "The slide theme could not be saved.",
-      );
-      return false;
-    } finally {
-      setThemeSaving(false);
-    }
-  };
-
-  const handleThemeFileSelected = async (
-    event: React.ChangeEvent<HTMLInputElement>,
-  ) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
-
-    if (!/\.pptx$/i.test(file.name)) {
-      setThemeError("Choose a .pptx file to import a theme.");
-      return;
-    }
-    if (file.size > SOURCE_MAX_FILE_BYTES) {
-      setThemeError("Theme files must be 100 MB or smaller.");
-      return;
-    }
-
-    setThemeImporting(true);
-    setThemeError(null);
-    setThemeNotice(null);
-
-    try {
-      const parsedTheme = await extractPptxTheme(file);
-      await persistTheme(
-        CUSTOM_SLIDE_THEME_ID,
-        parsedTheme,
-        `Imported "${parsedTheme.name}" and applied it to the deck.`,
-      );
-    } catch (error) {
-      setThemeError(
-        error instanceof Error
-          ? error.message
-          : "The .pptx theme could not be imported.",
-      );
-    } finally {
-      setThemeImporting(false);
-    }
-  };
 
   if (locked) {
     return (
@@ -782,13 +626,18 @@ export function SlidesTab({
             d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"
           />
         </svg>
-        <h3 className="mt-4 text-lg font-medium text-slate-900">
+        <h3 className="mt-4 text-base font-semibold text-slate-900">
           Slides tab locked
         </h3>
         <p className="mt-2 max-w-md text-sm text-slate-600">
           Approve the outline in the <strong>Outline</strong> tab and generate slides
           to unlock the deck editor.
         </p>
+        {onGoToOutline ? (
+          <Button variant="primary" className="mt-4" onClick={onGoToOutline}>
+            Go to Outline
+          </Button>
+        ) : null}
       </div>
     );
   }
@@ -798,7 +647,7 @@ export function SlidesTab({
       return (
         <div className="flex h-full flex-1 flex-col items-center justify-center p-8">
           <div className="w-full max-w-md rounded-lg border border-slate-200 bg-white p-6">
-            <h3 className="text-lg font-medium text-slate-900">
+            <h3 className="text-base font-semibold text-slate-900">
               Generating your slide deck
             </h3>
             <p className="mt-1 text-sm text-slate-600">
@@ -818,10 +667,15 @@ export function SlidesTab({
 
     return (
       <div className="flex h-full flex-1 flex-col items-center justify-center p-8 text-center">
-        <h3 className="text-lg font-medium text-slate-900">No slide deck yet</h3>
+        <h3 className="text-base font-semibold text-slate-900">No slide deck yet</h3>
         <p className="mt-2 max-w-md text-sm text-slate-600">
           Generate slides from an approved outline to start editing.
         </p>
+        {onGenerateSlides ? (
+          <Button variant="primary" className="mt-4" onClick={onGenerateSlides}>
+            Generate slides
+          </Button>
+        ) : null}
       </div>
     );
   }
@@ -837,7 +691,7 @@ export function SlidesTab({
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <div className="border-b border-slate-200 bg-white px-4 py-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
             <p className="text-sm text-slate-600">
               {selectedSlide ? (
                 <>
@@ -848,130 +702,49 @@ export function SlidesTab({
               )}
             </p>
 
-            <div className="flex items-center gap-3">
-              {saving ? (
-                <span className="flex items-center gap-1.5 text-xs text-slate-500">
-                  <Spinner className="h-3.5 w-3.5" />
-                  Saving…
-                </span>
-              ) : saveError ? (
-                <span className="text-xs font-medium text-red-700">
-                  Autosave failed
-                </span>
-              ) : isDirty ? (
-                <span className="text-xs text-slate-500">Unsaved changes</span>
-              ) : (
-                <span className="text-xs text-emerald-700">Saved</span>
-              )}
+            <ThemeControls
+              projectId={projectId}
+              themeId={themeId}
+              customTheme={customTheme}
+              onThemeChange={onThemeChange}
+            />
 
-              {editorMode ? (
-                <>
-                  <button
-                    type="button"
+            <div className="ml-auto flex items-center gap-2">
+              <>
+                  <Button
+                    size="sm"
+                    variant="secondary"
                     onClick={() => applyHistoryStep("undo")}
                     disabled={historySize.undo === 0}
                     aria-label="Undo"
                     title="Undo (Ctrl+Z)"
-                    className="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:text-slate-400"
                   >
                     Undo
-                  </button>
-                  <button
-                    type="button"
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
                     onClick={() => applyHistoryStep("redo")}
                     disabled={historySize.redo === 0}
                     aria-label="Redo"
                     title="Redo (Ctrl+Y)"
-                    className="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:text-slate-400"
                   >
                     Redo
-                  </button>
+                  </Button>
                 </>
-              ) : null}
-              <button
-                type="button"
-                onClick={() => void saveCurrentDeck()}
-                disabled={!isDirty || saving}
-                className="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:text-slate-400"
-              >
-                Save now
-              </button>
-              {editorMode ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    void saveCurrentDeck().then((saved) => {
-                      if (saved) void runExport();
-                    });
-                  }}
-                  disabled={exporting || deck.slides.length === 0}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
-                >
-                  {exporting ? <Spinner className="h-3.5 w-3.5" /> : null}
-                  Export PPTX
-                </button>
-              ) : null}
-            </div>
-          </div>
-
-          {/* Theme controls get their own row: the editor column is narrow
-              whenever both side panes are open. */}
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            <label
-              htmlFor="slide-theme-select"
-              className="whitespace-nowrap text-xs text-slate-500"
-            >
-              Theme
-            </label>
-            <select
-              id="slide-theme-select"
-              value={themeId}
-              onChange={(event) => {
-                const next = event.target.value;
-                if (next === CUSTOM_SLIDE_THEME_ID && !customTheme) {
-                  setThemeError(
-                    "Import a .pptx theme before selecting the custom theme.",
-                  );
-                  return;
-                }
-                void persistTheme(next);
-              }}
-              disabled={themeSaving}
-              className="max-w-[9rem] rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200 disabled:opacity-50"
-            >
-              {themeOptions.map((theme) => (
-                <option key={theme.id} value={theme.id}>
-                  {theme.name}
-                </option>
-              ))}
-            </select>
-            {themeSaving && <Spinner className="h-3.5 w-3.5" />}
-            <label
-              title="Import a .pptx theme file"
-              className={`inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-1 text-xs font-medium transition-colors ${
-                themeImporting
-                  ? "border-blue-300 bg-blue-50 text-blue-700"
-                  : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-              }`}
-            >
-              {themeImporting ? (
-                <>
+              {saving ? (
+                <span className="flex items-center gap-1.5 text-xs text-slate-600">
                   <Spinner className="h-3.5 w-3.5" />
-                  Importing…
-                </>
+                  Saving…
+                </span>
+              ) : saveError ? (
+                <StatusChip tone="error">Autosave failed</StatusChip>
+              ) : isDirty ? (
+                <StatusChip tone="neutral">Unsaved changes</StatusChip>
               ) : (
-                "Import Theme"
+                <StatusChip tone="success">Saved</StatusChip>
               )}
-              <input
-                ref={themeFileRef}
-                type="file"
-                accept=".pptx"
-                className="sr-only"
-                onChange={(event) => void handleThemeFileSelected(event)}
-                disabled={themeImporting}
-                aria-label="Import .pptx theme file"
-              />
-            </label>
+            </div>
           </div>
         </div>
 
@@ -990,51 +763,20 @@ export function SlidesTab({
             )}
 
             {saveError && (
-              <div
-                role="alert"
-                className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+              <Alert
+                tone="error"
+                action={
+                  <button
+                    type="button"
+                    onClick={() => void saveCurrentDeck()}
+                    className="font-medium underline underline-offset-4"
+                  >
+                    Retry save
+                  </button>
+                }
               >
-                <p>{saveError}</p>
-                <button
-                  type="button"
-                  onClick={() => void saveCurrentDeck()}
-                  className="mt-2 font-medium underline underline-offset-4"
-                >
-                  Retry save
-                </button>
-              </div>
-            )}
-
-            {themeError && (
-              <div
-                role="alert"
-                className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
-              >
-                {themeError}
-                <button
-                  type="button"
-                  onClick={() => setThemeError(null)}
-                  className="mt-2 font-medium underline underline-offset-4"
-                >
-                  Dismiss
-                </button>
-              </div>
-            )}
-
-            {themeNotice && (
-              <div
-                role="status"
-                className="rounded-md border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800"
-              >
-                {themeNotice}
-                <button
-                  type="button"
-                  onClick={() => setThemeNotice(null)}
-                  className="ml-3 font-medium underline underline-offset-4"
-                >
-                  Dismiss
-                </button>
-              </div>
+                {saveError}
+              </Alert>
             )}
 
             {selectedSlide ? (
@@ -1043,56 +785,32 @@ export function SlidesTab({
                   <div className="space-y-2">
                     <ExportProgressBar progress={exportProgress} />
                     {exportNotice ? (
-                      <p
-                        role="status"
-                        className={`rounded-md border px-3 py-2 text-sm ${
-                          exportNotice.startsWith("Exported")
-                            ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                            : "border-red-200 bg-red-50 text-red-800"
-                        }`}
+                      <Alert
+                        tone={
+                          !exportNotice.startsWith("Exported")
+                            ? "error"
+                            : /warning/i.test(exportNotice)
+                              ? "warning"
+                              : "success"
+                        }
+                        onDismiss={() => setExportNotice(null)}
                       >
                         {exportNotice}
-                        <button
-                          type="button"
-                          onClick={() => setExportNotice(null)}
-                          className="ml-3 font-medium underline underline-offset-4"
-                        >
-                          Dismiss
-                        </button>
-                      </p>
+                      </Alert>
                     ) : null}
                   </div>
                 ) : null}
 
-                {editorMode ? (
-                  <p className="text-xs text-slate-500">
-                    Click text to edit it. Changes save automatically.
-                  </p>
-                ) : (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-2">
-                    <p className="text-xs text-slate-600">
-                      Review the generated draft here. Use the PPT Editor to
-                      change text, layout, images and diagrams, then export.
-                    </p>
-                    {onOpenEditor ? (
-                      <button
-                        type="button"
-                        onClick={onOpenEditor}
-                        className="rounded-md bg-blue-700 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-800"
-                      >
-                        Open PPT Editor
-                      </button>
-                    ) : null}
-                  </div>
-                )}
+                <p className="text-xs text-slate-500">
+                  Click text to edit it. Changes save automatically.
+                </p>
 
-                {editorMode ? (
-                  <>
+                <>
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
                         onClick={handleAddTextBox}
-                        className="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                        className="rounded-md border border-slate-300 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
                       >
                         + Text box
                       </button>
@@ -1119,15 +837,7 @@ export function SlidesTab({
                       onDeleteBox={handleDeleteBox}
                     />
                   </>
-                ) : (
-                  <SlidePreview
-                    slide={selectedSlide}
-                    theme={activeTheme}
-                    pendingImage={slideImage.pending}
-                  />
-                )}
 
-                {editorMode ? (
                   <SlideEditorForm
                     key={`${deck.deckId}:${selectedSlide.id}`}
                     projectId={projectId}
@@ -1136,77 +846,17 @@ export function SlidesTab({
                     onChange={handleSlideChange}
                     imageController={slideImage}
                   />
-                ) : null}
 
-                {!editorMode ? (
-                <section className="rounded-lg border border-slate-200 bg-white p-4">
-                  <h3 className="text-sm font-semibold text-slate-900">
-                    Regenerate this slide
-                  </h3>
-                  <p className="mt-0.5 text-xs text-slate-500">
-                    Describe the change. The slide keeps its position and
-                    visuals; citations are checked against the stored sources.
-                  </p>
-                  {regenGate.blocked ? (
-                    <QuotaGateNotice gate={regenGate} className="mt-2" />
-                  ) : null}
-                  <textarea
-                    value={instruction}
-                    onChange={(event) => setInstruction(event.target.value)}
-                    maxLength={MAX_INSTRUCTION_LENGTH}
-                    rows={3}
-                    aria-label="Regeneration instruction"
-                    placeholder="e.g., Explain the mechanism in simpler terms and add one exam example."
-                    className="mt-2 w-full rounded-md border border-slate-300 px-3 py-2 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
-                  />
-                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs text-slate-400">
-                      {instruction.length}/{MAX_INSTRUCTION_LENGTH}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => void handleRegenerate()}
-                      disabled={!instruction.trim() || regenerating || regenGate.blocked}
-                      className="inline-flex items-center gap-2 rounded-md bg-blue-700 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
-                    >
-                      {regenerating ? (
-                        <>
-                          <Spinner className="h-3.5 w-3.5" />
-                          Regenerating…
-                        </>
-                      ) : (
-                        quotaActionButtonLabel(
-                          quota,
-                          "regen",
-                          "Regenerate with instruction",
-                        )
-                      )}
-                    </button>
-                  </div>
-
-                  {regenError && (
-                    <GenerationErrorAlert
-                      error={regenError}
-                      onRetry={
-                        regenError.code === FREE_LIMIT_ZERO_CODE
-                          ? undefined
-                          : () => void handleRegenerate()
-                      }
-                      retryDisabled={regenerating || !instruction.trim()}
-                      compact
-                      className="mt-2"
-                    />
-                  )}
-                  {regenNotice && (
-                    <p
-                      role="status"
-                      className="mt-2 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800"
-                    >
-                      {regenNotice}
-                    </p>
-                  )}
-                </section>
-                ) : null}
+<SlideRegeneratePanel
+                  instruction={instruction}
+                  onInstructionChange={setInstruction}
+                  regenerating={regenerating}
+                  regenError={regenError}
+                  regenNotice={regenNotice}
+                  regenGate={regenGate}
+                  quota={quota}
+                  onRegenerate={() => void handleRegenerate()}
+                />
 
                 <SlidePassages
                   passages={passages}
@@ -1214,7 +864,7 @@ export function SlidesTab({
                   error={passagesError}
                   hasCitations={hasCitations}
                   onRetry={() =>
-                    setPassagesReloadKey((current) => current + 1)
+                    reloadPassages()
                   }
                 />
               </>

@@ -126,6 +126,8 @@ export interface QuotaBannerDisplay {
   blocked: boolean;
   zero: boolean;
   allZero: boolean;
+  /** At least one action is down to its last use. */
+  low: boolean;
 }
 
 export function describeQuotaBanner(
@@ -141,6 +143,7 @@ export function describeQuotaBanner(
       blocked: false,
       zero: false,
       allZero: false,
+      low: false,
     };
   }
 
@@ -148,6 +151,7 @@ export function describeQuotaBanner(
   let zero = false;
   let blocked = false;
   let zeroCount = 0;
+  let low = false;
 
   const items = bannerActions.map((action) => {
     const state = quotaActionState(quota, action);
@@ -163,6 +167,7 @@ export function describeQuotaBanner(
       return `${label} 0 left`;
     }
     if (state.kind === "available") {
+      if (state.remaining <= 1) low = true;
       return `${label} ${state.remaining} left`;
     }
     return `${label} unavailable`;
@@ -175,6 +180,7 @@ export function describeQuotaBanner(
     blocked,
     zero,
     allZero: zeroCount === bannerActions.length,
+    low,
   };
 }
 

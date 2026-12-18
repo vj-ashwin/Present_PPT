@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
+import { Alert } from "@/components/ui/alert";
 import { Spinner } from "@/components/ui/spinner";
 import { useAuth } from "@/components/ui/use-auth";
 
@@ -16,8 +17,8 @@ export default function SignInPage() {
   }, [loading, router, user]);
 
   return (
-    <main className="mx-auto flex min-h-[calc(100vh-4rem)] max-w-2xl flex-col justify-center px-6 py-16">
-      <p className="text-sm font-medium uppercase tracking-[0.2em] text-slate-500">
+    <main className="mx-auto flex min-h-[calc(100dvh-3.5rem)] max-w-2xl flex-col justify-center px-6 py-16">
+      <p className="text-sm font-medium text-slate-500">
         Present_PPT
       </p>
       <h1 className="mt-4 text-4xl font-semibold tracking-tight text-slate-900 sm:text-5xl">
@@ -29,12 +30,9 @@ export default function SignInPage() {
       </p>
 
       {error ? (
-        <p
-          role="alert"
-          className="mt-6 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
-        >
+        <Alert tone="error" className="mt-6">
           {error}
-        </p>
+        </Alert>
       ) : null}
 
       <div className="mt-10">
