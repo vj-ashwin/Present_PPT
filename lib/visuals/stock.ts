@@ -34,7 +34,7 @@ interface PexelsPhoto {
   };
 }
 
-interface PixabayHit {
+export interface PixabayHit {
   id: number;
   pageURL: string;
   webformatURL: string;
@@ -136,6 +136,77 @@ async function searchPixabay(query: string, limit: number): Promise<WikimediaIma
   );
 
   return (data.hits ?? []).map(mapPixabayPhoto);
+}
+
+const PIXABAY_HOTLINK = /^https:\/\/pixabay\.com\/get\//i;
+const PIXABAY_ATTRIBUTION = /^Image by (.+) on Pixabay$/;
+
+/**
+ * Pixabay API image URLs (`pixabay.com/get/...`) are temporary: they expire
+ * about a day after the search and then answer 400 to every client.
+ */
+export function isPixabayHotlink(url: string | undefined): boolean {
+  return Boolean(url && PIXABAY_HOTLINK.test(url));
+}
+
+function splitTags(value: string): string[] {
+  const truncated = /…$/.test(value.trim());
+  const tags = value
+    .replace(/…$/, "")
+    .split(",")
+    .map((tag) => tag.trim().toLowerCase())
+    .filter(Boolean);
+  // A truncated title may end in a partial tag that would never match.
+  return truncated ? tags.slice(0, -1) : tags;
+}
+
+/**
+ * Picks the hit for a stored Pixabay image: same author, and most of the
+ * stored tags. Returns null instead of guessing a different picture.
+ */
+export function matchPixabayHit(
+  hits: PixabayHit[],
+  image: { title?: string; attribution?: string },
+): PixabayHit | null {
+  const user = image.attribution?.trim().match(PIXABAY_ATTRIBUTION)?.[1];
+  const wanted = splitTags(image.title ?? "");
+  if (!user || wanted.length === 0) return null;
+
+  let best: { hit: PixabayHit; overlap: number } | null = null;
+  for (const hit of hits) {
+    if (hit.user !== user) continue;
+    const tags = new Set(splitTags(hit.tags ?? ""));
+    const overlap = wanted.filter((tag) => tags.has(tag)).length;
+    if (!best || overlap > best.overlap) best = { hit, overlap };
+  }
+  if (!best) return null;
+  return best.overlap >= Math.min(3, wanted.length) ? best.hit : null;
+}
+
+/**
+ * Looks a stored Pixabay image up again through the API to get fresh,
+ * downloadable URLs once the original hotlinks have expired.
+ */
+export async function refreshPixabayImage(
+  image: { title?: string; attribution?: string },
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ url: string; thumbnailUrl: string } | null> {
+  const key = process.env.PIXABAY_API_KEY?.trim();
+  const query = splitTags(image.title ?? "").slice(0, 3).join(" ");
+  if (!key || !query) return null;
+
+  const response = await fetchImpl(
+    `https://pixabay.com/api/?key=${encodeURIComponent(key)}&q=${encodeURIComponent(query)}&safesearch=true&per_page=200`,
+    { headers: { "User-Agent": USER_AGENT, Accept: "application/json" }, cache: "no-store" },
+  );
+  if (!response.ok) return null;
+
+  const data = (await response.json()) as { hits?: PixabayHit[] };
+  const hit = matchPixabayHit(data.hits ?? [], image);
+  if (!hit) return null;
+
+  const mapped = mapPixabayPhoto(hit);
+  return { url: mapped.url, thumbnailUrl: mapped.thumbnailUrl };
 }
 
 /**

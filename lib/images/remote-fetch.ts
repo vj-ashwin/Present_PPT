@@ -1,6 +1,7 @@
 import "server-only";
 
 import { RemoteImageError, safeFetchImage } from "@/lib/security/safe-fetch";
+import { isPixabayHotlink } from "@/lib/visuals/stock";
 
 const BROWSER_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
@@ -56,8 +57,10 @@ export async function fetchRemoteImage(
 ): Promise<Buffer> {
   const timeoutMs = options.timeoutMs ?? 15_000;
   let lastError: unknown = new RemoteImageError("The image could not be downloaded.");
+  // Pixabay hotlinks either work with any headers or have expired for good.
+  const profiles = isPixabayHotlink(url) ? [{}] : HEADER_PROFILES(new URL(url).origin);
 
-  for (const headers of HEADER_PROFILES(new URL(url).origin)) {
+  for (const headers of profiles) {
     try {
       return await fetchWithProfile(url, headers, timeoutMs, options.maxBytes);
     } catch (error) {

@@ -7,7 +7,8 @@ import {
 import { isProjectImagePath, readImage } from "@/lib/images/slide-image-storage";
 import { fetchRemoteImage } from "@/lib/images/remote-fetch";
 import { resolveSlideVisual } from "@/lib/visuals/resolve-slide-visual";
-import type { SlideDeck } from "@/lib/validation/slide-schema";
+import { isPixabayHotlink, refreshPixabayImage } from "@/lib/visuals/stock";
+import type { SlideDeck, SlideImage } from "@/lib/validation/slide-schema";
 
 export interface SlideImageWarning {
   slideId: string;
@@ -24,11 +25,23 @@ export interface SlideImageLoaderDeps {
    * the export.
    */
   persistRemote?: (slideId: string, bytes: Buffer, sourceUrl: string) => Promise<void>;
+  /**
+   * Returns fresh URLs for a remote image whose stored links stopped working
+   * (expiring provider hotlinks). Empty when the image cannot be re-resolved.
+   */
+  refreshRemote?: (image: SlideImage) => Promise<string[]>;
 }
 
 export const defaultSlideImageDeps: SlideImageLoaderDeps = {
   readStored: readImage,
   fetchRemote: (url) => fetchRemoteImage(url),
+  refreshRemote: async (image) => {
+    if (!isPixabayHotlink(image.url) && !isPixabayHotlink(image.thumbnailUrl)) {
+      return [];
+    }
+    const fresh = await refreshPixabayImage(image);
+    return fresh ? [fresh.url, fresh.thumbnailUrl] : [];
+  },
 };
 
 /**
@@ -70,15 +83,27 @@ export async function loadSlideImages(
         );
         let lastReason = "";
         let usedUrl = candidates[0] ?? "";
-        for (const candidate of candidates) {
-          try {
-            bytes = await deps.fetchRemote(candidate);
-            await toPowerPointImage(bytes);
-            usedUrl = candidate;
-            break;
-          } catch (error) {
-            lastReason = error instanceof Error ? error.message : "unknown";
-            bytes = null;
+        const tryCandidates = async (urls: string[]) => {
+          for (const candidate of urls) {
+            try {
+              const fetched = await deps.fetchRemote(candidate);
+              await toPowerPointImage(fetched);
+              usedUrl = candidate;
+              return fetched;
+            } catch (error) {
+              lastReason = error instanceof Error ? error.message : "unknown";
+            }
+          }
+          return null;
+        };
+        bytes = await tryCandidates(candidates);
+        if (!bytes && slide.image && deps.refreshRemote) {
+          const fresh = await deps.refreshRemote(slide.image).catch(() => []);
+          if (fresh.length > 0) {
+            bytes = await tryCandidates(fresh.filter((url) => !candidates.includes(url)));
+          } else if (isPixabayHotlink(slide.image.url)) {
+            lastReason =
+              "The Pixabay link expired and the image could not be found again; pick a new image for this slide";
           }
         }
         if (!bytes) throw new Error(lastReason || "Remote image unavailable.");
