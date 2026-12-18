@@ -108,6 +108,9 @@ export async function loadActiveDeck(
         visual: slide.visual as SlideDeck["slides"][number]["visual"],
         visualAutoFilled:
           slide.visualAutoFilled === true ? true : undefined,
+        boxes: Array.isArray(slide.boxes)
+          ? (slide.boxes as SlideDeck["slides"][number]["boxes"])
+          : undefined,
         speakerNotes:
           typeof slide.speakerNotes === "string" && slide.speakerNotes.trim()
             ? slide.speakerNotes

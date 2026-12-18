@@ -344,28 +344,68 @@ export async function buildPptxBuffer(options: ExportOptions): Promise<Buffer> {
     const contentW = CONTENT_WIDTH_IN - (theme.headerStyle === "side" ? 0.12 : 0);
 
     const isCover = slide.layout === "Title";
+    // Slides edited on the free-form canvas place every element themselves.
+    const customBoxes = slide.boxes && slide.boxes.length > 0 ? slide.boxes : null;
 
-    if (!isCover) {
+    if (!isCover || customBoxes) {
       // Header zone: deck context. Page numbers live only in the footer, so
       // the reader never sees the same "X / N" twice on one slide.
       pptxSlide.addText(deck.title, { x: contentX, y: BREADCRUMB_Y, w: contentW, h: 0.25, fontSize: 11, color: mutedColor, fontFace: bodyFont.name, align: "left" });
 
-      pptxSlide.addText(slide.title, { x: contentX, y: TITLE_Y, w: contentW, h: 0.65, fontSize: 28, bold: true, color: primaryColor, fontFace: headingFont.name, align: "left", valign: "bottom" });
+      if (!customBoxes) {
+        pptxSlide.addText(slide.title, { x: contentX, y: TITLE_Y, w: contentW, h: 0.65, fontSize: 28, bold: true, color: primaryColor, fontFace: headingFont.name, align: "left", valign: "bottom" });
+      }
 
-      if (theme.headerStyle === "rule") {
+      if (theme.headerStyle === "rule" && !customBoxes) {
         pptxSlide.addShape(pres.ShapeType.rect, { x: contentX, y: DIVIDER_RULE_Y, w: contentW * 0.18, h: 0.02, fill: { color: accentColor } });
       }
     }
 
     let currentY = CONTENT_ZONE_Y;
 
-    if (slide.subtitle && !isCover) {
+    if (slide.subtitle && !isCover && !customBoxes) {
       pptxSlide.addText(slide.subtitle, { x: contentX, y: currentY, w: contentW, h: 0.7, fontSize: 15, color: mutedColor, fontFace: bodyFont.name, align: "left" });
       currentY += 0.6;
     }
 
     // Layout-specific content
-    switch (slide.layout) {
+    switch (customBoxes ? ("Custom" as const) : slide.layout) {
+      case "Custom": {
+        for (const box of customBoxes ?? []) {
+          const bx = (box.x / 100) * SLIDE_WIDTH_IN;
+          const by = (box.y / 100) * SLIDE_HEIGHT_IN;
+          const bw = (box.w / 100) * SLIDE_WIDTH_IN;
+          const bh = (box.h / 100) * SLIDE_HEIGHT_IN;
+          const listFor = (): string[] => {
+            if (box.kind === "body") return slide.bullets;
+            if (box.kind === "left") return slide.leftColumn ?? [];
+            if (box.kind === "right") return slide.rightColumn ?? [];
+            return box.bullets ?? [];
+          };
+          if (box.kind === "title") {
+            pptxSlide.addText(slide.title, { x: bx, y: by, w: bw, h: bh, fontSize: isCover ? 40 : 28, bold: true, color: primaryColor, fontFace: headingFont.name, align: "left", valign: "middle", fit: "shrink" });
+          } else if (box.kind === "visual") {
+            placeVisual(slide, pptxSlide, bx, by, bw, bh);
+          } else if (box.kind === "equation") {
+            if (slide.equation) pptxSlide.addText(slide.equation, { x: bx, y: by, w: bw, h: bh, fontSize: 20, bold: true, color: primaryColor, fontFace: "Consolas", align: "center", valign: "middle", fit: "shrink" });
+          } else if (box.kind === "table") {
+            if (slide.table) {
+              const { headers, rows = [] } = slide.table;
+              const cellBorder = (color: string, pt: number): [PptxGenJS.BorderProps, PptxGenJS.BorderProps, PptxGenJS.BorderProps, PptxGenJS.BorderProps] => [
+                { type: "solid", color, pt }, { type: "solid", color, pt }, { type: "solid", color, pt }, { type: "solid", color, pt },
+              ];
+              const headRow = headers.map((h) => ({ text: h, options: { fontSize: 14, bold: true, color: "#FFFFFF", fill: { color: primaryColor }, fontFace: headingFont.name, align: "center" as const, valign: "middle" as const, border: cellBorder(primaryColor, 1) } }));
+              const bodyRows = rows.map((row, ri) => headers.map((_, ci) => ({ text: row[ci] ?? "", options: { fontSize: 12, color: textColor, fontFace: bodyFont.name, align: "left" as const, valign: "middle" as const, border: cellBorder("D1D5DB", 0.75), fill: { color: ri % 2 === 1 ? surfaceColor : "#FFFFFF" } } })));
+              pptxSlide.addTable([headRow, ...bodyRows], { x: bx, y: by, w: bw, fontFace: bodyFont.name });
+            }
+          } else {
+            const items = listFor().filter((item) => item.trim());
+            if (items.length > 0) renderBulletCard(pptxSlide, bx, by, bw, bh, items);
+          }
+        }
+        break;
+      }
+
       case "Title": {
         const coverVisual = slideHasVisual(slide);
         const textW = coverVisual ? contentW * 0.55 : contentW;

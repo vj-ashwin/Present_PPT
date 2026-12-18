@@ -4,7 +4,6 @@ import { useState, type ChangeEvent } from "react";
 import type {
   LayoutType,
   Slide,
-  SlideImage,
 } from "@/lib/validation/slide-schema";
 import type { MermaidDiagram } from "@/lib/validation/outline-schema";
 import { buildImageSearchQuery } from "@/lib/visuals/wikimedia";
@@ -40,55 +39,6 @@ const MERMAID_TYPES: Array<{ value: MermaidDiagram["type"]; label: string }> = [
 
 const DEFAULT_MERMAID_CODE = "flowchart TD\n  A[Concept] --> B[Example]";
 
-function KeyPointRow({
-  value,
-  index,
-  onChange,
-  onRemove,
-}: {
-  value: string;
-  index: number;
-  onChange: (value: string) => void;
-  onRemove: () => void;
-}) {
-  return (
-    <div className="flex gap-2">
-      <input
-        type="text"
-        value={value}
-        onChange={(event: ChangeEvent<HTMLInputElement>) =>
-          onChange(event.target.value)
-        }
-        maxLength={200}
-        placeholder={`Key point ${index + 1}`}
-        aria-label={`Key point ${index + 1}`}
-        className="min-w-0 flex-1 rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
-      />
-      <button
-        type="button"
-        onClick={onRemove}
-        aria-label={`Remove key point ${index + 1}`}
-        className="shrink-0 rounded-md border border-slate-300 px-2.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-700"
-      >
-        <svg
-          className="h-4 w-4"
-          fill="none"
-          stroke="currentColor"
-          viewBox="0 0 24 24"
-          aria-hidden="true"
-        >
-          <path
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            strokeWidth={2}
-            d="M6 18L18 6M6 6l12 12"
-          />
-        </svg>
-      </button>
-    </div>
-  );
-}
-
 /**
  * Form-based editor for the selected slide. Every change is pushed upward
  * immediately so the preview stays in sync and the workspace can autosave the
@@ -114,25 +64,6 @@ export function SlideEditorForm({
   // diagram is removed from the outline on the next autosave.
   const [showMermaid, setShowMermaid] = useState(Boolean(slide.mermaidCode));
 
-  const updateKeyPoint = (index: number, value: string) => {
-    onChange({
-      bullets: slide.bullets.map((point, pointIndex) =>
-        pointIndex === index ? value : point,
-      ),
-    });
-  };
-
-  const removeKeyPoint = (index: number) => {
-    onChange({
-      bullets: slide.bullets.filter((_, pointIndex) => pointIndex !== index),
-    });
-  };
-
-  const addKeyPoint = () => {
-    if (slide.bullets.length >= 7) return;
-    onChange({ bullets: [...slide.bullets, ""] });
-  };
-
   const updateMermaidCode = (code: string) => {
     if (!code.trim()) {
       onChange({ mermaidCode: undefined, mermaidType: undefined });
@@ -154,25 +85,7 @@ export function SlideEditorForm({
 
   return (
     <div className="space-y-4 rounded-lg border border-slate-200 bg-white p-4">
-      <div>
-        <label
-          htmlFor={`slide-title-${slide.id}`}
-          className="block text-sm font-medium text-slate-700"
-        >
-          Title
-        </label>
-        <input
-          id={`slide-title-${slide.id}`}
-          type="text"
-          value={slide.title}
-          onChange={(event) => onChange({ title: event.target.value })}
-          maxLength={200}
-          className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
-          placeholder="Slide title"
-        />
-      </div>
-
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid gap-3">
         <div>
           <label
             htmlFor={`slide-layout-${slide.id}`}
@@ -195,110 +108,6 @@ export function SlideEditorForm({
             ))}
           </select>
         </div>
-
-        <div>
-          <label
-            htmlFor={`slide-minutes-${slide.id}`}
-            className="block text-sm font-medium text-slate-700"
-          >
-            Estimated minutes
-          </label>
-          <input
-            id={`slide-minutes-${slide.id}`}
-            type="number"
-            min={1}
-            max={30}
-            value={slide.estimatedMinutes}
-            onChange={(event) => {
-              const minutes = Number.parseInt(event.target.value, 10);
-              if (!Number.isFinite(minutes)) return;
-              onChange({
-                estimatedMinutes: Math.min(30, Math.max(1, minutes)),
-              });
-            }}
-            className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
-          />
-        </div>
-      </div>
-
-      <div>
-        <div className="flex items-center justify-between">
-          <span className="block text-sm font-medium text-slate-700">
-            Key points
-          </span>
-          <span className="text-xs text-slate-500">
-            {slide.bullets.length}/7
-          </span>
-        </div>
-        <p className="mt-0.5 text-xs text-slate-500">
-          Max 7 bullets, about 8 words each. Put the explanation in speaker
-          notes.
-        </p>
-        <div className="mt-2 space-y-2">
-          {slide.bullets.map((point, index) => (
-            <KeyPointRow
-              key={`${slide.id}-key-point-${index}`}
-              value={point}
-              index={index}
-              onChange={(value) => updateKeyPoint(index, value)}
-              onRemove={() => removeKeyPoint(index)}
-            />
-          ))}
-          {slide.bullets.length < 7 && (
-            <button
-              type="button"
-              onClick={addKeyPoint}
-              className="text-sm font-medium text-blue-700 underline underline-offset-4 hover:text-blue-800"
-            >
-              + Add key point
-            </button>
-          )}
-        </div>
-      </div>
-
-      <div>
-        <label
-          htmlFor={`slide-notes-${slide.id}`}
-          className="block text-sm font-medium text-slate-700"
-        >
-          Speaker notes
-        </label>
-        <p className="mt-0.5 text-xs text-slate-500">
-          Explanation for the presenter. Notes are not counted in the slide
-          face.
-        </p>
-        <textarea
-          id={`slide-notes-${slide.id}`}
-          value={slide.speakerNotes ?? ""}
-          onChange={(event) => onChange({ speakerNotes: event.target.value })}
-          maxLength={4000}
-          rows={4}
-          className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
-          placeholder="Add context, examples, or a derivation for the presenter…"
-        />
-        <p className="mt-1 text-right text-xs text-slate-400">
-          {(slide.speakerNotes ?? "").length}/4000
-        </p>
-      </div>
-
-      <div>
-        <label
-          htmlFor={`slide-visual-${slide.id}`}
-          className="block text-sm font-medium text-slate-700"
-        >
-          Suggested visual
-        </label>
-        <input
-          id={`slide-visual-${slide.id}`}
-          type="text"
-          value={slide.suggestedVisual ?? ""}
-          onChange={(event) =>
-            onChange({ suggestedVisual: event.target.value })
-          }
-          maxLength={500}
-          className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200"
-          placeholder="Describe a useful diagram or photo in one sentence"
-        />
       </div>
 
       <SlideImagePanel

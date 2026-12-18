@@ -103,7 +103,7 @@ const SIDE_VISUAL_LAYOUTS = new Set<Slide["layout"]>([
  * Stock photo CDNs (notably Pixabay) expire their direct image URLs. Show a
  * readable placeholder instead of a broken image icon when that happens.
  */
-function PreviewImage({
+export function PreviewImage({
   src,
   alt,
   theme,
@@ -142,7 +142,7 @@ function PreviewImage({
 }
 
 /** Remounts when the stored value changes so the DOM never drifts from state. */
-function InlineText(props: Parameters<typeof InlineTextInner>[0]) {
+export function InlineText(props: Parameters<typeof InlineTextInner>[0]) {
   return <InlineTextInner key={props.value} {...props} />;
 }
 

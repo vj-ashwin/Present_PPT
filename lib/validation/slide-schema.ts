@@ -91,6 +91,36 @@ export const StoredImageSchema = z.object({
 
 export type StoredImage = z.infer<typeof StoredImageSchema>;
 
+/**
+ * A positioned box on a slide for the free-form PPT Editor. Geometry is a
+ * percentage of the 16:9 slide so it scales with the canvas and the .pptx.
+ * Boxes only place content that already lives on the slide (title, bullets,
+ * columns, table, equation, visual); `text` boxes carry their own bullets.
+ */
+export const SLIDE_BOX_KINDS = [
+  "title",
+  "body",
+  "left",
+  "right",
+  "table",
+  "equation",
+  "visual",
+  "text",
+] as const;
+
+export const SlideBoxSchema = z.object({
+  id: z.string().trim().min(1).max(60),
+  kind: z.enum(SLIDE_BOX_KINDS),
+  x: z.number().min(0).max(100),
+  y: z.number().min(0).max(100),
+  w: z.number().min(3).max(100),
+  h: z.number().min(3).max(100),
+  bullets: z.array(z.string().trim().min(1).max(300)).max(10).optional(),
+});
+
+export type SlideBox = z.infer<typeof SlideBoxSchema>;
+export type SlideBoxKind = (typeof SLIDE_BOX_KINDS)[number];
+
 export const SlideSchema = z.object({
   id: z.string().trim().min(1),
   order: z.number().int().nonnegative(),
@@ -121,6 +151,8 @@ export const SlideSchema = z.object({
   // True when the pipeline auto-attached a visual. Kept after the teacher
   // removes it so the export safety net does not re-add what they deleted.
   visualAutoFilled: z.boolean().optional(),
+  // Present once the teacher edits the slide on the free-form canvas.
+  boxes: z.array(SlideBoxSchema).max(16).optional(),
   speakerNotes: z.string().trim().max(4000).optional(),
   suggestedVisual: z.string().trim().max(500).optional(),
   citations: z.array(CitationSchema).max(8).default([]),

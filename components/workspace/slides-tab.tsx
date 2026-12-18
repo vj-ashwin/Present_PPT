@@ -26,6 +26,16 @@ import {
 import { extractPptxTheme } from "@/lib/design/pptx-theme";
 import { SOURCE_MAX_FILE_BYTES } from "@/lib/sources/upload-limits";
 import { SlidePreview } from "./slide-preview";
+import { SlideCanvas } from "./slide-canvas";
+import {
+  boxesForSlide,
+  makeTextBox,
+  planDiagramMove,
+  planRemoteImageMove,
+  planTextBoxMove,
+  MAX_BOXES,
+} from "@/lib/slides/boxes";
+import type { SlideBox } from "@/lib/validation/slide-schema";
 import { SlideEditorForm } from "./slide-editor-form";
 import { useSlideImage } from "./use-slide-image";
 import { useDeckExport } from "./use-deck-export";
@@ -109,6 +119,7 @@ function slideEditSignature(slide: Slide): unknown {
     visualPreference: slide.visualPreference ?? null,
     visual: slide.visual?.activeMode ?? null,
     speakerNotes: slide.speakerNotes ?? null,
+    boxes: slide.boxes ?? null,
     citations: slide.citations,
     estimatedMinutes: slide.estimatedMinutes,
   };
@@ -429,14 +440,136 @@ export function SlidesTab({
 
   const handleSelectSlide = (slideId: string) => {
     setSelectedSlideId(slideId);
+    setSelectedBoxId(null);
     setInstruction("");
     setRegenError(null);
     setRegenNotice(null);
   };
 
+  const [selectedBoxId, setSelectedBoxId] = useState<string | null>(null);
+  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+  const [moveNotice, setMoveNotice] = useState<string | null>(null);
+
+  const handleDeleteBox = (boxId: string) => {
+    if (!selectedSlide) return;
+    const boxes = boxesForSlide(selectedSlide);
+    const box = boxes.find((candidate) => candidate.id === boxId);
+    if (!box) return;
+    const patch: Partial<Slide> = {
+      boxes: boxes.filter((candidate) => candidate.id !== boxId),
+    };
+    if (box.kind === "body") patch.bullets = [];
+    if (box.kind === "left") patch.leftColumn = [];
+    if (box.kind === "right") patch.rightColumn = [];
+    if (box.kind === "equation") patch.equation = undefined;
+    if (box.kind === "table") patch.table = undefined;
+    setSelectedBoxId(null);
+    if (box.kind === "visual") {
+      if (selectedSlide.storedImage) {
+        void slideImage.remove();
+        updateSlide(selectedSlide.id, { boxes: patch.boxes });
+        return;
+      }
+      patch.image = undefined;
+      patch.mermaidCode = undefined;
+      patch.mermaidType = undefined;
+      patch.visual = undefined;
+      patch.visualPreference = undefined;
+    }
+    updateSlide(selectedSlide.id, patch);
+  };
+
+  const handleAddTextBox = () => {
+    if (!selectedSlide) return;
+    const boxes = boxesForSlide(selectedSlide);
+    if (boxes.length >= MAX_BOXES) return;
+    const box = makeTextBox();
+    updateSlide(selectedSlide.id, { boxes: [...boxes, box] });
+    setSelectedBoxId(box.id);
+  };
+
+  const moveStoredImage = async (source: Slide, target: Slide) => {
+    const stored = source.storedImage;
+    if (!stored?.displayUrl) {
+      setMoveNotice("This image is not ready to move yet. Try again in a moment.");
+      return;
+    }
+    const sourceEndpoint = `/api/projects/${projectId}/slides/${encodeURIComponent(source.id)}/image`;
+    const targetEndpoint = `/api/projects/${projectId}/slides/${encodeURIComponent(target.id)}/image`;
+    try {
+      const blob = await (await fetch(stored.displayUrl)).blob();
+      const form = new FormData();
+      form.set("file", new File([blob], "moved-image", { type: stored.contentType }));
+      form.set("source", "upload");
+      const response = await apiFetch(targetEndpoint, { method: "POST", body: form });
+      const body = (await response.json()) as { slide?: Slide };
+      if (!body.slide) throw new Error("The server returned no slide.");
+      await apiFetch(sourceEndpoint, { method: "DELETE" });
+      const slot = boxesForSlide(source).find((box) => box.kind === "visual");
+      updateSlide(target.id, {
+        storedImage: body.slide.storedImage,
+        image: undefined,
+        visualPreference: "image",
+        visual: { activeMode: "image" },
+        boxes: [
+          ...boxesForSlide({ ...target, storedImage: body.slide.storedImage }).filter((box) => box.kind !== "visual"),
+          ...(slot ? [slot] : []),
+        ],
+      });
+      updateSlide(source.id, {
+        storedImage: undefined,
+        visual: undefined,
+        visualPreference: undefined,
+        boxes: boxesForSlide(source).filter((box) => box.kind !== "visual"),
+      });
+      setMoveNotice(`Moved the image to slide ${target.order + 1}.`);
+    } catch {
+      setMoveNotice("The image could not be moved. It is still on this slide.");
+    }
+  };
+
+  const handleDropOnSlide = (boxId: string, targetId: string) => {
+    if (!deck || !selectedSlide || targetId === selectedSlide.id) return;
+    const target = deck.slides.find((slide) => slide.id === targetId);
+    if (!target) return;
+    const box = boxesForSlide(selectedSlide).find((candidate) => candidate.id === boxId);
+    if (!box) return;
+    setMoveNotice(null);
+
+    if (box.kind === "visual") {
+      if (selectedSlide.storedImage) {
+        void moveStoredImage(selectedSlide, target);
+        return;
+      }
+      const plan = selectedSlide.mermaidCode?.trim()
+        ? planDiagramMove(selectedSlide, target)
+        : planRemoteImageMove(selectedSlide, target);
+      if (!plan) return;
+      updateSlide(selectedSlide.id, plan.source);
+      updateSlide(target.id, plan.target);
+      setMoveNotice(`Moved to slide ${target.order + 1}.`);
+      return;
+    }
+    const plan = planTextBoxMove(selectedSlide, target, boxId);
+    if (!plan) {
+      setMoveNotice("There is no text in this box to move.");
+      return;
+    }
+    updateSlide(selectedSlide.id, plan.source);
+    updateSlide(target.id, plan.target);
+    setSelectedBoxId(null);
+    setMoveNotice(`Moved to slide ${target.order + 1}.`);
+  };
+
   const handleSlideChange = (patch: Partial<Slide>) => {
     if (!selectedSlide) return;
-    updateSlide(selectedSlide.id, patch);
+    // A new layout starts from that layout's default arrangement.
+    updateSlide(
+      selectedSlide.id,
+      patch.layout && patch.layout !== selectedSlide.layout
+        ? { ...patch, boxes: undefined }
+        : patch,
+    );
   };
 
   const handleRegenerate = async () => {
@@ -699,6 +832,7 @@ export function SlidesTab({
         slides={deck.slides}
         selectedId={selectedSlide?.id ?? null}
         onSelect={handleSelectSlide}
+        dropTargetId={dropTargetId}
       />
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -932,8 +1066,7 @@ export function SlidesTab({
 
                 {editorMode ? (
                   <p className="text-xs text-slate-500">
-                    Click the title or a bullet on the slide to edit it. Changes
-                    save automatically.
+                    Click text to edit it. Changes save automatically.
                   </p>
                 ) : (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-2">
@@ -953,20 +1086,46 @@ export function SlidesTab({
                   </div>
                 )}
 
-                <SlidePreview
-                  slide={selectedSlide}
-                  theme={activeTheme}
-                  pendingImage={slideImage.pending}
-                  editing={
-                    editorMode
-                      ? {
-                          onTitleChange: (title) => handleSlideChange({ title }),
-                          onBulletsChange: (bullets) =>
-                            handleSlideChange({ bullets }),
-                        }
-                      : undefined
-                  }
-                />
+                {editorMode ? (
+                  <>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleAddTextBox}
+                        className="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                      >
+                        + Text box
+                      </button>
+                      <span className="text-xs text-slate-500">
+                        Drag to move, drag handles to resize. Drop a box on a
+                        slide in the list to move it there.
+                      </span>
+                    </div>
+                    {moveNotice ? (
+                      <p role="status" className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+                        {moveNotice}
+                      </p>
+                    ) : null}
+                    <SlideCanvas
+                      slide={selectedSlide}
+                      theme={activeTheme}
+                      pendingImage={slideImage.pending}
+                      selectedBoxId={selectedBoxId}
+                      onSelectBox={setSelectedBoxId}
+                      onBoxesChange={(boxes: SlideBox[]) => handleSlideChange({ boxes })}
+                      onSlidePatch={handleSlideChange}
+                      onHoverSlide={setDropTargetId}
+                      onDropOnSlide={handleDropOnSlide}
+                      onDeleteBox={handleDeleteBox}
+                    />
+                  </>
+                ) : (
+                  <SlidePreview
+                    slide={selectedSlide}
+                    theme={activeTheme}
+                    pendingImage={slideImage.pending}
+                  />
+                )}
 
                 {editorMode ? (
                   <SlideEditorForm

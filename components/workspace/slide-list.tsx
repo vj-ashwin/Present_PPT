@@ -7,13 +7,14 @@ interface SlideListProps {
   slides: Slide[];
   selectedId: string | null;
   onSelect: (slideId: string) => void;
+  dropTargetId?: string | null;
 }
 
 /**
  * Compact slide navigator. Selecting a slide updates the preview, the form,
  * and the source-passage panel on the right.
  */
-export function SlideList({ slides, selectedId, onSelect }: SlideListProps) {
+export function SlideList({ slides, selectedId, onSelect, dropTargetId }: SlideListProps) {
   return (
     <aside className="flex w-full shrink-0 flex-col border-b border-slate-200 bg-slate-50 xl:w-52 xl:border-b-0 xl:border-r">
       <div className="flex items-baseline justify-between gap-3 px-3 py-2 xl:block xl:py-3">
@@ -28,13 +29,15 @@ export function SlideList({ slides, selectedId, onSelect }: SlideListProps) {
           const hasVisual = Boolean(slide.image || slide.mermaidCode);
 
           return (
-            <li key={slide.id}>
+            <li key={slide.id} data-slide-drop={slide.id}>
               <button
                 type="button"
                 onClick={() => onSelect(slide.id)}
                 aria-current={selected ? "true" : undefined}
                 className={`w-40 shrink-0 rounded-md border px-2.5 py-2 text-left transition-colors xl:w-full ${
-                  selected
+                  dropTargetId === slide.id
+                    ? "border-blue-600 bg-blue-50 ring-2 ring-blue-300"
+                    : selected
                     ? "border-blue-300 bg-white shadow-sm"
                     : "border-transparent hover:border-slate-200 hover:bg-white"
                 }`}
@@ -67,12 +70,6 @@ export function SlideList({ slides, selectedId, onSelect }: SlideListProps) {
                         <span
                           className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500"
                           title="Has a visual"
-                        />
-                      )}
-                      {slide.speakerNotes && (
-                        <span
-                          className="h-1.5 w-1.5 shrink-0 rounded-full bg-slate-400"
-                          title="Has speaker notes"
                         />
                       )}
                     </span>
