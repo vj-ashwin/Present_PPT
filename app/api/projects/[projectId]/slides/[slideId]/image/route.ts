@@ -9,11 +9,8 @@ import {
   ImageValidationError,
   prepareStoredImage,
 } from "@/lib/images/process";
-import {
-  RemoteImageError,
-  safeFetchImage,
-  UnsafeUrlError,
-} from "@/lib/security/safe-fetch";
+import { fetchRemoteImage } from "@/lib/images/remote-fetch";
+import { RemoteImageError, UnsafeUrlError } from "@/lib/security/safe-fetch";
 import {
   removeSlideImage,
   setSlideImage,
@@ -96,8 +93,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
       const url = typeof payload.url === "string" ? payload.url.trim() : "";
       if (!url) throw new ApiError("An image URL is required.", 400);
 
-      const fetched = await safeFetchImage(url, { maxBytes: MAX_EXTERNAL_BYTES });
-      const image = await prepareStoredImage(fetched.bytes, { allowGif: true });
+      const bytes = await fetchRemoteImage(url, { maxBytes: MAX_EXTERNAL_BYTES });
+      const image = await prepareStoredImage(bytes, { allowGif: true });
       const attribution =
         typeof payload.attribution === "string" && payload.attribution.trim()
           ? payload.attribution.trim()

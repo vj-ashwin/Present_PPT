@@ -3,7 +3,9 @@ import { ApiError, errorResponse, requireUserId } from "@/lib/firebase/api-auth"
 import { getAdminDb } from "@/lib/firebase/admin";
 import { buildPptxBuffer } from "@/lib/export/pptx";
 import { isSupabaseConfigured, uploadObject } from "@/lib/storage/supabase";
-import { loadSlideImages } from "@/lib/export/load-slide-images";
+import { defaultSlideImageDeps, loadSlideImages } from "@/lib/export/load-slide-images";
+import { prepareStoredImage } from "@/lib/images/process";
+import { setSlideImage } from "@/lib/projects/slide-image-service";
 import { loadActiveDeck } from "@/lib/projects/deck-store";
 import type { SlideDeck, Slide } from "@/lib/validation/slide-schema";
 import { resolveSlideTheme } from "@/lib/design/slide-themes";
@@ -108,6 +110,29 @@ export async function POST(request: NextRequest, context: RouteContext) {
       projectId,
       deckWithVisuals as SlideDeck,
       new Set(Object.keys(mermaidPngDataUrls)),
+      {
+        ...defaultSlideImageDeps,
+        // Keep a permanent copy of every hotlinked image that loaded, so later
+        // exports read our own storage instead of depending on the host.
+        persistRemote: async (slideId, bytes, sourceUrl) => {
+          const image = await prepareStoredImage(bytes, { allowGif: true });
+          const slide = deckWithVisuals.slides.find((candidate) => candidate.id === slideId);
+          await setSlideImage({
+            uid,
+            projectRef,
+            projectId,
+            slideId,
+            image,
+            metadata: {
+              source: "external",
+              alt: slide?.image?.title ?? slide?.title,
+              attribution: slide?.image?.attribution,
+              license: slide?.image?.license,
+              sourceUrl,
+            },
+          });
+        },
+      },
     );
 
     // Build the PPTX buffer

@@ -259,14 +259,17 @@ export function SlideEditorForm({
                 subject: projectSubject,
               })}
               onSelect={async (image) => {
-                if (image?.source === "external" && imageController) {
-                  // Import into our own storage so the image stays stable and
-                  // reaches the exported deck.
-                  return imageController.importExternal({
+                if (image && imageController) {
+                  // Import into our own storage so the image never depends on
+                  // the host again. If the host refuses, keep the link: the
+                  // export retries and stores a copy then.
+                  const imported = await imageController.importExternal({
                     url: image.url,
                     attribution: image.attribution,
                     alt: image.description ?? image.title,
                   });
+                  if (imported) return true;
+                  imageController.clearError();
                 }
                 if (image && slide.storedImage && imageController) {
                   // The server owns stored images; remove it before switching.
