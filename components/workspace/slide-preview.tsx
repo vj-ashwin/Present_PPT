@@ -24,6 +24,15 @@ interface SlidePreviewProps {
   pendingImage?: PendingSlideImage | null;
 }
 
+/** Short stable hash so a changed diagram always remounts its renderer. */
+function hashText(text: string): string {
+  let hash = 5381;
+  for (let index = 0; index < text.length; index += 1) {
+    hash = ((hash << 5) + hash + text.charCodeAt(index)) | 0;
+  }
+  return (hash >>> 0).toString(36);
+}
+
 const SIDE_VISUAL_LAYOUTS = new Set<Slide["layout"]>([
   "Definition",
   "Summary",
@@ -176,6 +185,7 @@ export function SlidePreview({ slide, theme, pendingImage }: SlidePreviewProps) 
     >
       {visual.kind === "diagram" ? (
         <MermaidRenderer
+          key={`${slide.id}:${hashText(visual.source.code)}`}
           code={visual.source.code}
           type={slide.mermaidType ?? "flowchart"}
           variant="slide"

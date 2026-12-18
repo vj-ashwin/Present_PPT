@@ -11,7 +11,7 @@ import type { PendingSlideImage } from "./slide-preview";
 
 export type SlideImagePatch = Pick<
   Slide,
-  "storedImage" | "image" | "visualPreference"
+  "storedImage" | "image" | "visualPreference" | "visual"
 >;
 
 export interface SlideImageError {
@@ -119,6 +119,7 @@ export function useSlideImage(
           storedImage: body.slide.storedImage,
           image: undefined,
           visualPreference: "image",
+          visual: { activeMode: "image" },
         });
       } catch (caught) {
         if (caught instanceof ApiClientError && caught.status === 401) {
@@ -160,6 +161,7 @@ export function useSlideImage(
           storedImage: body.slide.storedImage,
           image: undefined,
           visualPreference: "image",
+          visual: { activeMode: "image" },
         });
         return true;
       } catch (caught) {
@@ -194,6 +196,7 @@ export function useSlideImage(
       onApplied(slideId, {
         storedImage: undefined,
         visualPreference: undefined,
+        visual: undefined,
       });
       return true;
     } catch (caught) {

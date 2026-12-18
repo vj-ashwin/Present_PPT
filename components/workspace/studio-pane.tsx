@@ -8,6 +8,7 @@ import type { Outline } from "@/lib/validation/outline-schema";
 import type { DeckWithMeta } from "@/lib/validation/slide-schema";
 import type { SlideGenerationProgress } from "@/lib/projects/progress";
 import { formatRemainingSeconds } from "@/lib/projects/progress";
+import { readExportBlob } from "@/lib/api/export-download";
 import { SlideGenerationProgressView } from "./slide-generation-progress";
 import { rasterizeAllDeckDiagrams } from "@/lib/visuals/mermaid-rasterize";
 import { PaneCollapseButton } from "./layout";
@@ -39,38 +40,7 @@ interface ExportProgress {
   remainingSeconds: number | null;
 }
 
-// Share of the bar given to each step: diagrams, server build, download.
-const EXPORT_SERVER_START = 30;
-const EXPORT_DOWNLOAD_START = 90;
-
-/** Reads the file while reporting real download progress when the size is known. */
-async function readExportBlob(
-  response: Response,
-  onProgress: (percent: number, remainingSeconds: number | null) => void,
-): Promise<Blob> {
-  const total = Number(response.headers.get("Content-Length") ?? 0);
-  const reader = response.body?.getReader();
-  if (!reader || !total) return response.blob();
-
-  const chunks: Uint8Array<ArrayBuffer>[] = [];
-  let received = 0;
-  const startedAt = Date.now();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value as Uint8Array<ArrayBuffer>);
-    received += value.byteLength;
-    const fraction = Math.min(1, received / total);
-    const elapsed = (Date.now() - startedAt) / 1000;
-    onProgress(
-      Math.round(EXPORT_DOWNLOAD_START + (100 - EXPORT_DOWNLOAD_START) * fraction),
-      fraction > 0 ? Math.ceil((elapsed / fraction) * (1 - fraction)) : null,
-    );
-  }
-  return new Blob(chunks, {
-    type: response.headers.get("Content-Type") ?? "application/octet-stream",
-  });
-}
+import { EXPORT_DOWNLOAD_START, EXPORT_SERVER_START } from "@/lib/api/export-download";
 
 interface StudioPaneProps {
   projectId: string;

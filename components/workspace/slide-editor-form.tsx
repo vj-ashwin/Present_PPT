@@ -13,10 +13,7 @@ import { MermaidRenderer } from "./mermaid-renderer";
 import { WikimediaImagePicker } from "./wikimedia-image-picker";
 import { SlideImagePanel } from "./slide-image-panel";
 import type { SlideImageController } from "./use-slide-image";
-import {
-  hasImageAndDiagram,
-  resolveSlideVisual,
-} from "@/lib/visuals/resolve-slide-visual";
+import { resolveSlideVisual } from "@/lib/visuals/resolve-slide-visual";
 
 interface SlideEditorFormProps {
   projectId: string;
@@ -97,6 +94,14 @@ function KeyPointRow({
  * immediately so the preview stays in sync and the workspace can autosave the
  * active outline.
  */
+function hasImage(slide: Slide): boolean {
+  return Boolean(slide.storedImage || slide.image?.url);
+}
+
+function hasDiagram(slide: Slide): boolean {
+  return Boolean(slide.mermaidCode?.trim());
+}
+
 export function SlideEditorForm({
   projectId,
   projectSubject,
@@ -303,31 +308,46 @@ export function SlideEditorForm({
         onOpenPicker={() => setShowImagePicker(true)}
       />
 
-      {hasImageAndDiagram(slide) ? (
+      {hasImage(slide) || hasDiagram(slide) ? (
         <div
-          role="group"
-          aria-label="Visual shown on the slide"
-          className="flex items-center gap-2 border-t border-slate-100 pt-4"
+          role="radiogroup"
+          aria-label="Visual Source"
+          className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-4"
         >
-          <span className="text-sm font-medium text-slate-700">Show on slide</span>
-          {(["image", "diagram"] as const).map((choice) => {
-            const active = resolveSlideVisual(slide).kind === choice;
-            return (
-              <button
-                key={choice}
-                type="button"
-                aria-pressed={active}
-                onClick={() => onChange({ visualPreference: choice })}
-                className={`rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
-                  active
-                    ? "border-blue-700 bg-blue-700 text-white"
-                    : "border-slate-300 text-slate-700 hover:bg-slate-50"
-                }`}
-              >
-                {choice === "image" ? "Use image" : "Use diagram"}
-              </button>
-            );
-          })}
+          <span className="text-sm font-medium text-slate-700">Visual Source</span>
+          <div className="inline-flex overflow-hidden rounded-md border border-slate-300">
+            {(
+              [
+                { mode: "image", label: "Image", enabled: hasImage(slide) },
+                { mode: "mermaid", label: "Mermaid Diagram", enabled: hasDiagram(slide) },
+              ] as const
+            ).map(({ mode, label, enabled }) => {
+              const active = resolveSlideVisual(slide).kind === (mode === "image" ? "image" : "diagram");
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  disabled={!enabled}
+                  title={enabled ? undefined : mode === "image" ? "Upload or add an image first" : "This slide has no diagram"}
+                  onClick={() =>
+                    onChange({
+                      visual: { activeMode: mode },
+                      visualPreference: mode === "image" ? "image" : "diagram",
+                    })
+                  }
+                  className={`px-3 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                    active
+                      ? "bg-blue-700 text-white"
+                      : "bg-white text-slate-700 hover:bg-slate-50"
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
         </div>
       ) : null}
 

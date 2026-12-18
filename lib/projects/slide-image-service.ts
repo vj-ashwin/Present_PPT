@@ -156,7 +156,12 @@ export async function setSlideImage(input: {
     // A chosen image replaces any earlier remote image; the diagram stays.
     const { image: _remote, ...rest } = current;
     void _remote;
-    const updated = { ...rest, storedImage, visualPreference: "image" };
+    const updated = {
+      ...rest,
+      storedImage,
+      visualPreference: "image",
+      visual: { activeMode: "image" },
+    };
     const slides = [...deck.slides];
     slides[index] = updated;
     try {
@@ -194,9 +199,15 @@ export async function removeSlideImage(input: {
   const current = deck.slides[index];
   const previous = current.storedImage as StoredImage | undefined;
 
-  const { storedImage: _removed, visualPreference: _pref, ...rest } = current;
+  const {
+    storedImage: _removed,
+    visualPreference: _pref,
+    visual: _visual,
+    ...rest
+  } = current;
   void _removed;
   void _pref;
+  void _visual;
   const slides = [...deck.slides];
   slides[index] = rest;
   await writeSlides(projectRef, deck, slides);

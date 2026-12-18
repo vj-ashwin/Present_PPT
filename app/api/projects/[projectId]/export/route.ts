@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { ApiError, errorResponse, requireUserId } from "@/lib/firebase/api-auth";
 import { getAdminDb } from "@/lib/firebase/admin";
 import { buildPptxBuffer } from "@/lib/export/pptx";
+import { isSupabaseConfigured, uploadObject } from "@/lib/storage/supabase";
 import { loadSlideImages } from "@/lib/export/load-slide-images";
 import { loadActiveDeck } from "@/lib/projects/deck-store";
 import type { SlideDeck, Slide } from "@/lib/validation/slide-schema";
@@ -127,9 +128,26 @@ export async function POST(request: NextRequest, context: RouteContext) {
     const safeTitle = deck.title.replace(/[<>:"/\\|?*\x00-\x1F]/g, "_").trim().slice(0, 180);
     const filename = `${safeTitle || "lecture-deck"}.pptx`;
 
+    // Optional archive copy in Supabase Storage (opt-in; the download itself
+    // never depends on it).
+    let archivedPath: string | null = null;
+    if (process.env.SUPABASE_ARCHIVE_EXPORTS === "true" && isSupabaseConfigured()) {
+      try {
+        archivedPath = `exports/${projectId}/${Date.now()}.pptx`;
+        await uploadObject(
+          archivedPath,
+          Buffer.from(nodeBuffer),
+          "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        );
+      } catch {
+        archivedPath = null;
+      }
+    }
+
     return new NextResponse(arrayBuffer, {
       status: 200,
       headers: {
+        ...(archivedPath ? { "X-Export-Storage-Path": archivedPath } : {}),
         "Content-Type":
           "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         "Content-Disposition": `attachment; filename="${filename}"`,

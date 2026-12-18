@@ -477,3 +477,7 @@ student-facing PDF handouts and flashcards.
 - [`AGENTS.md`](./AGENTS.md) — rules for AI agents contributing to this repository.
 
 Both `Plan.md` and `Prompt.md` are the source of truth and must not be edited.
+
+## Supabase Storage (slide images)
+
+Slide images are stored in a Supabase Storage bucket. Run `supabase/setup.sql` once in the Supabase SQL editor, then set `SUPABASE_URL` and `SUPABASE_SECRET_KEY` (server-only, never `NEXT_PUBLIC_`) and optionally `SUPABASE_STORAGE_BUCKET` (default `present-ppt-assets`). The GitHub workflow `.github/workflows/supabase-keepalive.yml` pings the `keepalive` table every 3 days; add the `SUPABASE_URL` and `SUPABASE_ANON_KEY` repository secrets.

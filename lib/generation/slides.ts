@@ -920,6 +920,7 @@ export async function regenerateSlide(
         ...(slide.visualPreference
           ? { visualPreference: slide.visualPreference }
           : {}),
+        ...(slide.visual ? { visual: slide.visual } : {}),
         citations: reconcileCitations(
           repaired.citations,
           passages,

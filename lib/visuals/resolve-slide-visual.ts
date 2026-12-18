@@ -2,7 +2,7 @@ import type { Slide } from "@/lib/validation/slide-schema";
 
 export type SlideVisualInput = Pick<
   Slide,
-  "image" | "storedImage" | "mermaidCode" | "mermaidType" | "visualPreference" | "title"
+  "image" | "storedImage" | "mermaidCode" | "mermaidType" | "visualPreference" | "visual" | "title"
 >;
 
 export type SlideVisual =
@@ -84,7 +84,14 @@ export function resolveSlideVisual(
       : null;
   const image = imageVisual(slide);
 
-  if (slide.visualPreference === "diagram" && diagram) return diagram;
+  const mode =
+    slide.visual?.activeMode ??
+    (slide.visualPreference === "diagram"
+      ? "mermaid"
+      : slide.visualPreference === "image"
+        ? "image"
+        : null);
+  if (mode === "mermaid" && diagram) return diagram;
   if (image) return image;
   if (diagram) return diagram;
 

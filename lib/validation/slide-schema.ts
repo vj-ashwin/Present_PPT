@@ -116,6 +116,8 @@ export const SlideSchema = z.object({
   storedImage: StoredImageSchema.optional(),
   // Which visual wins when a slide has both an image and a diagram.
   visualPreference: z.enum(["image", "diagram"]).optional(),
+  // The visual shown in the slide's one visual slot; the other is never drawn.
+  visual: z.object({ activeMode: z.enum(["image", "mermaid"]) }).optional(),
   // True when the pipeline auto-attached a visual. Kept after the teacher
   // removes it so the export safety net does not re-add what they deleted.
   visualAutoFilled: z.boolean().optional(),

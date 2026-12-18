@@ -6,7 +6,7 @@ export type DetectedImageType = "png" | "jpeg" | "webp" | "gif";
 
 export const STORED_IMAGE_MAX_DIMENSION = 1920;
 const MAX_INPUT_PIXELS = 50_000_000;
-const MAX_STORED_BYTES = 850_000;
+const MAX_STORED_BYTES = 5_000_000;
 
 const CONTENT_TYPES = {
   png: "image/png",
@@ -125,8 +125,7 @@ export async function prepareStoredImage(
 }
 
 /**
- * Slide images are kept in Firestore, whose documents cap at 1 MiB. Oversized
- * images are re-encoded smaller (JPEG, or WebP when transparent).
+ * Oversized images (over MAX_STORED_BYTES) are re-encoded smaller (JPEG, or WebP when transparent).
  */
 async function shrinkToLimit(
   input: Buffer,
@@ -160,17 +159,6 @@ async function shrinkToLimit(
     scale *= 0.8;
   }
   throw new ImageValidationError("The image is too detailed to store. Use a smaller image.");
-}
-
-/** Small JPEG data URL used for editor previews; the full image stays server-side. */
-export async function makeThumbnailDataUrl(input: Buffer): Promise<string> {
-  const data = await sharp(input, { limitInputPixels: MAX_INPUT_PIXELS })
-    .rotate()
-    .resize({ width: 640, height: 640, fit: "inside", withoutEnlargement: true })
-    .flatten({ background: "#ffffff" })
-    .jpeg({ quality: 72 })
-    .toBuffer();
-  return `data:image/jpeg;base64,${data.toString("base64")}`;
 }
 
 export interface PowerPointImage {

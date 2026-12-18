@@ -91,6 +91,7 @@ function slideEditSignature(slide: Slide): unknown {
       ? { ...slide.storedImage, displayUrl: undefined }
       : null,
     visualPreference: slide.visualPreference ?? null,
+    visual: slide.visual?.activeMode ?? null,
     speakerNotes: slide.speakerNotes ?? null,
     citations: slide.citations,
     estimatedMinutes: slide.estimatedMinutes,
