@@ -7,6 +7,13 @@ import { apiFetch, ApiClientError } from "@/lib/api/client";
 import { OutlineSchema, type Outline, type SlideOutline, type LayoutType } from "@/lib/validation/outline-schema";
 import { LAYOUT_TYPES, LAYOUT_LABELS } from "./layouts";
 import { GenerationErrorAlert, toWorkspaceError, type WorkspaceError } from "./generation-error";
+import { QuotaGateNotice } from "./quota-gate-notice";
+import { FREE_LIMIT_ZERO_CODE } from "@/config/limit-copy";
+import {
+  quotaActionButtonLabel,
+  quotaActionGate,
+  type QuotaSnapshot,
+} from "@/lib/limits/quota-display";
 
 interface OutlineWithMeta extends Outline {
   id: string;
@@ -35,6 +42,8 @@ interface OutlineTabProps {
   onApprove?: () => void;
   onOutlineChange?: (outline: OutlineWithMeta | null) => void;
   onHistoryChange?: (history: HistoryEntry[]) => void;
+  quota?: QuotaSnapshot | null;
+  onQuotaRefresh?: () => void;
 }
 
 function formatCitation(citation: { sourceId: string; location: { kind: string; page?: number; seconds?: number; url?: string }; headingPath: string[] }): string {
@@ -77,8 +86,9 @@ function outlineEditSignature(outline: OutlineWithMeta | null): string {
   });
 }
 
-export const OutlineTab = ({ projectId, projectSubject, outline, onApprove, onOutlineChange, onHistoryChange }: OutlineTabProps) => {
+export const OutlineTab = ({ projectId, projectSubject, outline, onApprove, onOutlineChange, onHistoryChange, quota, onQuotaRefresh }: OutlineTabProps) => {
   const router = useRouter();
+  const outlineGate = quotaActionGate(quota, "outline");
 
   const [saving, setSaving] = useState(false);
   const [generating, setGenerating] = useState(false);
@@ -136,6 +146,14 @@ export const OutlineTab = ({ projectId, projectSubject, outline, onApprove, onOu
 
   const handleGenerate = async () => {
     if (generating) return;
+    if (outlineGate.blocked) {
+      setError({
+        message: outlineGate.message ?? "Outline generation is unavailable.",
+        code: outlineGate.zero ? FREE_LIMIT_ZERO_CODE : "QUOTA_EXCEEDED",
+      });
+      setErrorRetry(null);
+      return;
+    }
     setError(null);
     setErrorRetry(null);
     setGenerating(true);
@@ -167,13 +185,23 @@ export const OutlineTab = ({ projectId, projectSubject, outline, onApprove, onOu
       if (Array.isArray(data.history)) {
         onHistoryChange?.(data.history as HistoryEntry[]);
       }
+      onQuotaRefresh?.();
     } catch (err) {
       if (err instanceof ApiClientError && err.status === 401) {
         router.replace("/signin");
         return;
       }
-      setError(toWorkspaceError(err, "Failed to generate outline."));
-      setErrorRetry("generate");
+      const workspaceError = toWorkspaceError(err, "Failed to generate outline.");
+      setError(workspaceError);
+      if (
+        workspaceError.code === FREE_LIMIT_ZERO_CODE ||
+        workspaceError.code === "QUOTA_EXCEEDED"
+      ) {
+        onQuotaRefresh?.();
+      }
+      setErrorRetry(
+        workspaceError.code === FREE_LIMIT_ZERO_CODE ? null : "generate",
+      );
     } finally {
       setGenerating(false);
     }
@@ -356,6 +384,9 @@ export const OutlineTab = ({ projectId, projectSubject, outline, onApprove, onOu
         <p className="mt-2 text-sm text-slate-600 max-w-md">
           Generate an outline from your sources and intake, or load a previous version from History.
         </p>
+        {outlineGate.blocked ? (
+          <QuotaGateNotice gate={outlineGate} className="mt-4 w-full max-w-md text-left" />
+        ) : null}
         {error ? (
           <GenerationErrorAlert
             error={error}
@@ -367,10 +398,14 @@ export const OutlineTab = ({ projectId, projectSubject, outline, onApprove, onOu
         <div className="mt-6 flex gap-3">
           <button
             onClick={handleGenerate}
-            disabled={generating}
+            disabled={generating || outlineGate.blocked}
             className="inline-flex items-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
           >
-            {generating ? <Spinner /> : "Generate Outline"}
+            {generating ? (
+              <Spinner />
+            ) : (
+              quotaActionButtonLabel(quota, "outline", "Generate Outline")
+            )}
           </button>
         </div>
       </div>
@@ -466,6 +501,8 @@ export const OutlineTab = ({ projectId, projectSubject, outline, onApprove, onOu
               projectId={projectId}
               projectSubject={projectSubject}
               onSlideUpdate={updateSlide}
+              quota={quota}
+              onQuotaRefresh={onQuotaRefresh}
             />
           ))}
         </div>

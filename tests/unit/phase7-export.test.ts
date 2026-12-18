@@ -293,6 +293,8 @@ describe("Phase 7 - PPTX Export", () => {
       "slide-1": {
         base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
         contentType: "image/png",
+        width: 1,
+        height: 1,
       },
     };
 
@@ -325,6 +327,8 @@ describe("Phase 7 - PPTX Export", () => {
       "slide-1": {
         base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
         contentType: "image/png",
+        width: 1,
+        height: 1,
       },
     };
 

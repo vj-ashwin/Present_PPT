@@ -68,6 +68,29 @@ export const SlideImageSchema = z.object({
 
 export type SlideImage = z.infer<typeof SlideImageSchema>;
 
+export const STORED_IMAGE_SOURCES = ["upload", "paste", "external"] as const;
+
+/**
+ * An image kept in Firebase Storage. Only `storagePath` is persisted; signed
+ * read URLs expire, so `displayUrl` is injected per request and stripped
+ * before every write.
+ */
+export const StoredImageSchema = z.object({
+  storagePath: z.string().trim().min(1).max(300),
+  contentType: z.enum(["image/png", "image/jpeg", "image/webp"]),
+  width: z.number().int().positive().max(20000),
+  height: z.number().int().positive().max(20000),
+  bytes: z.number().int().nonnegative(),
+  alt: z.string().trim().max(300).default(""),
+  source: z.enum(STORED_IMAGE_SOURCES),
+  attribution: z.string().trim().max(400).optional(),
+  license: z.string().trim().max(200).optional(),
+  sourceUrl: z.string().trim().max(2000).optional(),
+  displayUrl: z.string().max(4000).optional(),
+});
+
+export type StoredImage = z.infer<typeof StoredImageSchema>;
+
 export const SlideSchema = z.object({
   id: z.string().trim().min(1),
   order: z.number().int().nonnegative(),
@@ -90,6 +113,11 @@ export const SlideSchema = z.object({
   mermaidCode: z.string().trim().max(4000).optional(),
   mermaidType: z.enum(MERMAID_TYPES).optional(),
   image: SlideImageSchema.optional(),
+  storedImage: StoredImageSchema.optional(),
+  // Which visual wins when a slide has both an image and a diagram.
+  visualPreference: z.enum(["image", "diagram"]).optional(),
+  // The visual shown in the slide's one visual slot; the other is never drawn.
+  visual: z.object({ activeMode: z.enum(["image", "mermaid"]) }).optional(),
   // True when the pipeline auto-attached a visual. Kept after the teacher
   // removes it so the export safety net does not re-add what they deleted.
   visualAutoFilled: z.boolean().optional(),

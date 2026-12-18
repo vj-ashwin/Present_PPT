@@ -8,6 +8,11 @@ import {
 } from "@/lib/firebase/api-auth";
 import { refundQuota, reserveQuota } from "@/lib/auth/quota";
 import { getAdminDb } from "@/lib/firebase/admin";
+import {
+  attachDisplayUrls,
+  deleteImagePrefix,
+  slideImagePrefix,
+} from "@/lib/images/slide-image-storage";
 import { stripUndefined } from "@/lib/firebase/strip-undefined";
 import {
   generateSlideDeck,
@@ -296,7 +301,7 @@ async function loadValidatedActiveDeck(
   };
 }
 
-export async function GET(request: NextRequest, context: RouteContext) {
+async function getHandler(request: NextRequest, context: RouteContext) {
   try {
     const uid = await requireUserId(request);
     const { projectId } = await context.params;
@@ -559,7 +564,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
   }
 }
 
-export async function PUT(request: NextRequest, context: RouteContext) {
+async function putHandler(request: NextRequest, context: RouteContext) {
   try {
     const token = await requireVerifiedToken(request);
     const uid = token.uid;
@@ -604,9 +609,26 @@ export async function PUT(request: NextRequest, context: RouteContext) {
         );
       }
 
+      // Stored images are managed only by the image route. Keeping the
+      // persisted value ignores client-supplied storage paths and prevents a
+      // stale autosave from erasing a freshly uploaded image.
+      const persistedImages = new Map(
+        currentDeck.slides.map((slide) => [slide.id, slide.storedImage]),
+      );
+      const mergedSlides = parsed.data.slides.map((slide) => {
+        const { storedImage: _clientImage, ...rest } = slide;
+        void _clientImage;
+        const persisted = persistedImages.get(slide.id);
+        if (!persisted) return rest;
+        const { displayUrl: _url, ...keep } = persisted;
+        void _url;
+        return { ...rest, storedImage: keep };
+      });
+      const mergedDeck = { ...parsed.data, slides: mergedSlides };
+
       const updatedDeck = {
         ...active.raw,
-        ...parsed.data,
+        ...mergedDeck,
         versionId: active.versionId,
       };
 
@@ -622,7 +644,7 @@ export async function PUT(request: NextRequest, context: RouteContext) {
         {
           deck: serializeDeckResponse(
             {
-              ...parsed.data,
+              ...mergedDeck,
               versionId: active.versionId,
             } as SlideDeck,
             active.versionId,
@@ -750,6 +772,9 @@ export async function PUT(request: NextRequest, context: RouteContext) {
       if (newSlides.length === currentDeck.slides.length) {
         throw new ApiError("Slide not found.", 404);
       }
+      const removedImage = currentDeck.slides.find(
+        (slide) => slide.id === slideId,
+      )?.storedImage;
       newSlides.forEach((slide, index) => {
         slide.order = index;
       });
@@ -766,6 +791,25 @@ export async function PUT(request: NextRequest, context: RouteContext) {
         updatedDeck,
       );
       const history = await loadDeckHistory(projectRef);
+
+      if (removedImage) {
+        try {
+          await deleteImagePrefix(slideImagePrefix(projectId, slideId));
+          await projectRef.update({
+            imageStorageBytes: FieldValue.increment(-removedImage.bytes),
+          });
+        } catch (cleanupError) {
+          console.error(
+            JSON.stringify({
+              event: "slide_image_cleanup_failed",
+              errorName:
+                cleanupError instanceof Error
+                  ? cleanupError.name
+                  : typeof cleanupError,
+            }),
+          );
+        }
+      }
 
       return NextResponse.json(
         {
@@ -930,4 +974,56 @@ export async function PUT(request: NextRequest, context: RouteContext) {
   } catch (error) {
     return slidesErrorResponse(error);
   }
+}
+
+/**
+ * Adds short-lived Storage read URLs to the deck in a response. Signed URLs
+ * expire, so they are generated per request and never written to Firestore.
+ */
+async function withDisplayUrls(
+  response: NextResponse,
+  projectId: string,
+): Promise<NextResponse> {
+  if (!response.ok) return response;
+
+  try {
+    const body = (await response.clone().json()) as Record<string, unknown>;
+    const deck = body.deck as { slides?: unknown } | null | undefined;
+    if (
+      !deck ||
+      !Array.isArray(deck.slides) ||
+      !deck.slides.some(
+        (slide) => slide && typeof slide === "object" && "storedImage" in slide,
+      )
+    ) {
+      return response;
+    }
+
+    const enriched = await attachDisplayUrls(
+      projectId,
+      deck as unknown as SlideDeck,
+    );
+    return NextResponse.json(
+      { ...body, deck: enriched },
+      { status: response.status, headers: { "Cache-Control": "no-store" } },
+    );
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: "slide_display_url_failed",
+        errorName: error instanceof Error ? error.name : typeof error,
+      }),
+    );
+    return response;
+  }
+}
+
+export async function GET(request: NextRequest, context: RouteContext) {
+  const { projectId } = await context.params;
+  return withDisplayUrls(await getHandler(request, context), projectId);
+}
+
+export async function PUT(request: NextRequest, context: RouteContext) {
+  const { projectId } = await context.params;
+  return withDisplayUrls(await putHandler(request, context), projectId);
 }

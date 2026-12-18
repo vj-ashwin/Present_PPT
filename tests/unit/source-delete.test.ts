@@ -43,6 +43,7 @@ vi.mock("@/lib/firebase/admin", () => ({
 }));
 
 vi.mock("@/lib/auth/quota", () => ({
+  assertFreeActionEnabled: vi.fn(),
   reserveQuota: vi.fn(),
   refundQuota: vi.fn(),
 }));

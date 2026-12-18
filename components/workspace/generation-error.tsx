@@ -3,6 +3,10 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { ApiClientError } from "@/lib/api/client";
+import {
+  ADD_API_KEY_CTA_LABEL,
+  API_KEY_SETTINGS_HREF,
+} from "@/config/limit-copy";
 
 export interface WorkspaceError {
   message: string;
@@ -76,27 +80,33 @@ export function GenerationErrorAlert({
 }: GenerationErrorAlertProps) {
   const isBusy = error.code === "PROVIDERS_BUSY";
   const isInvalidKey = error.code === "INVALID_API_KEY";
+  const isFreeLimitZero = error.code === "FREE_LIMIT_ZERO";
+  const suppressRetry = isInvalidKey || isFreeLimitZero;
   const actionClass = compact ? "text-xs" : "text-sm";
 
   return (
     <div
       role="alert"
-      className={`rounded-md border border-red-200 bg-red-50 text-red-800 ${
+      className={`rounded-md border ${
+        isFreeLimitZero
+          ? "border-amber-300 bg-amber-50 text-amber-950"
+          : "border-red-200 bg-red-50 text-red-800"
+      } ${
         compact ? "px-3 py-2 text-xs" : "px-4 py-3 text-sm"
       } ${className}`}
     >
       <p>{error.message}</p>
-      {isInvalidKey ? (
+      {isInvalidKey || isFreeLimitZero ? (
         <Link
-          href="/settings"
-          className={`mt-2 inline-block font-medium underline underline-offset-4 ${actionClass}`}
+          href={API_KEY_SETTINGS_HREF}
+          className={`mt-2 inline-block font-semibold underline underline-offset-4 ${actionClass}`}
         >
-          Open Settings
+          {isFreeLimitZero ? ADD_API_KEY_CTA_LABEL : "Open Settings"}
         </Link>
       ) : null}
-      {(onRetry && !isInvalidKey) || onDismiss ? (
+      {(onRetry && !suppressRetry) || onDismiss ? (
         <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
-          {onRetry && !isInvalidKey ? (
+          {onRetry && !suppressRetry ? (
             <button
               type="button"
               onClick={onRetry}

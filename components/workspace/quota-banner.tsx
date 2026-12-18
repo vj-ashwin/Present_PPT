@@ -1,56 +1,73 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
-import { apiFetch } from "@/lib/api/client";
+import {
+  ADD_API_KEY_CTA_LABEL,
+  API_KEY_SETTINGS_HREF,
+  FREE_LIMIT_ZERO_MESSAGE,
+} from "@/config/limit-copy";
+import {
+  describeQuotaBanner,
+  type QuotaSnapshot,
+} from "@/lib/limits/quota-display";
 
-interface QuotaBody {
-  quota?: {
-    role: "Admin" | "BYOK" | "Free Tier";
-    remaining: {
-      pptCount: number;
-      outlineCount: number;
-      sourceCount: number;
-    };
-  };
+interface WorkspaceQuotaBannerProps {
+  quota?: QuotaSnapshot | null;
 }
 
-export function WorkspaceQuotaBanner() {
-  const [quota, setQuota] = useState<QuotaBody["quota"]>(undefined);
-
-  useEffect(() => {
-    let cancelled = false;
-    void apiFetch("/api/settings")
-      .then(async (response) => {
-        const body = (await response.json()) as QuotaBody;
-        if (!cancelled) setQuota(body.quota);
-      })
-      .catch(() => {
-        // The workspace remains usable; settings provides detailed errors.
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  if (!quota) return null;
+export function WorkspaceQuotaBanner({ quota }: WorkspaceQuotaBannerProps) {
+  const display = describeQuotaBanner(quota);
+  if (!display) return null;
 
   return (
-    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
-      <span>
-        {quota.role === "Admin" || quota.role === "BYOK" ? (
-          <strong>{quota.role === "Admin" ? "Admin" : "BYOK"} — unlimited</strong>
-        ) : (
-          <>
-            <strong>PPT {quota.remaining.pptCount}</strong> left ·{" "}
-            <strong>Outlines {quota.remaining.outlineCount}</strong> left ·{" "}
-            <strong>Sources {quota.remaining.sourceCount}</strong> left
-          </>
-        )}
-      </span>
-      <Link href="/settings" className="font-medium text-blue-700 hover:text-blue-800">
-        View limits
-      </Link>
+    <div
+      className={`mb-3 rounded-md border px-3 py-2 text-xs ${
+        display.zero
+          ? "border-amber-300 bg-amber-50 text-amber-950"
+          : "border-slate-200 bg-slate-50 text-slate-700"
+      }`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="min-w-0">
+          {display.unlimited ? (
+            <strong>{display.roleLabel}</strong>
+          ) : display.allZero ? (
+            <strong>{FREE_LIMIT_ZERO_MESSAGE}</strong>
+          ) : (
+            <span>
+              {display.items.map((item, index) => (
+                <span key={item}>
+                  {index > 0 ? " · " : ""}
+                  {item}
+                </span>
+              ))}
+            </span>
+          )}
+        </span>
+        <span className="flex shrink-0 items-center gap-3">
+          {display.blocked ? (
+            <Link
+              href={API_KEY_SETTINGS_HREF}
+              className={`font-semibold underline underline-offset-4 ${
+                display.zero
+                  ? "text-amber-950 hover:text-amber-800"
+                  : "text-blue-700 hover:text-blue-800"
+              }`}
+            >
+              {ADD_API_KEY_CTA_LABEL}
+            </Link>
+          ) : null}
+          <Link
+            href={API_KEY_SETTINGS_HREF}
+            className="font-medium text-blue-700 hover:text-blue-800"
+          >
+            View limits
+          </Link>
+        </span>
+      </div>
+      {display.zero && !display.allZero ? (
+        <p className="mt-1">{FREE_LIMIT_ZERO_MESSAGE}</p>
+      ) : null}
     </div>
   );
 }

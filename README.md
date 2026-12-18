@@ -405,6 +405,12 @@ All limits are generous for a college project / demo. No paid Firebase plan is r
 | `PEXELS_API_KEY` | server | Stock photo search via Pexels (optional) |
 | `PIXABAY_API_KEY` | server | Stock photo search via Pixabay (optional) |
 | `NOTEBOOK_API_ENABLED` | server | Feature flag for the Gemini Notebook adapter |
+| `DAILY_PPT_LIMIT` | server | Free-tier daily PPT deck generations (default `0` = disabled) |
+| `DAILY_OUTLINE_LIMIT` | server | Free-tier daily outline generations (default `0` = disabled) |
+| `DAILY_SOURCE_LIMIT` | server | Free-tier daily sources added (default `0` = disabled) |
+| `DAILY_SLIDE_REGENERATIONS` | server | Free-tier daily slide regenerations (default `0` = disabled) |
+| `DAILY_AI_CALLS_PER_USER` | server | Free-tier daily AI calls for gap detection and diagrams (default `0` = disabled) |
+| `GLOBAL_DAILY_AI_CALL_CAP` | server | Shared daily AI-call safety cap (default `1000`) |
 
 Text generation walks the ordered model chain (Gemini then NVIDIA NIM by default; configurable
 with `GENERATION_MODELS`). Each model is retried up to twice with exponential backoff and
@@ -415,6 +421,12 @@ only ever use their own key and provider. Run `npm run check:models` to probe ev
 with a tiny prompt and print `OK` or `FAIL` per model. Quota is reserved once per route request,
 not per provider attempt, so retries never consume extra daily credits; a failed request refunds
 that single reserved credit.
+
+Free-tier daily limits default to `0` for users who have not saved their own API key, so
+generation, source ingestion, regeneration, gap detection, and diagram generation are blocked
+before any shared provider or embedding call. Admins and users with their own Gemini or NVIDIA
+key remain unlimited. Set positive integer env overrides (`DAILY_*`) to restore a limited free
+allowance; empty, negative, decimal, or invalid values fall back to `0`.
 
 Document chunks are embedded in batches of up to 100
 texts and roughly 20,000 estimated tokens (Gemini's per-request cap), with a one-second pause
@@ -465,3 +477,7 @@ student-facing PDF handouts and flashcards.
 - [`AGENTS.md`](./AGENTS.md) — rules for AI agents contributing to this repository.
 
 Both `Plan.md` and `Prompt.md` are the source of truth and must not be edited.
+
+## Supabase Storage (slide images)
+
+Slide images are stored in a Supabase Storage bucket. Run `supabase/setup.sql` once in the Supabase SQL editor, then set `SUPABASE_URL` and `SUPABASE_SECRET_KEY` (server-only, never `NEXT_PUBLIC_`) and optionally `SUPABASE_STORAGE_BUCKET` (default `present-ppt-assets`). The GitHub workflow `.github/workflows/supabase-keepalive.yml` pings the `keepalive` table every 3 days; add the `SUPABASE_URL` and `SUPABASE_ANON_KEY` repository secrets.

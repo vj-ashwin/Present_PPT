@@ -16,6 +16,70 @@ export interface RetrievedChunk {
   score: number;
 }
 
+interface CachedChunk {
+  chunkId: string;
+  text: string;
+  sourceId: string;
+  location: RetrievedChunk["location"];
+  headingPath: string[];
+  embedding: number[];
+  provider: EmbeddingProvider;
+}
+
+// Reading every chunk costs one Firestore read each, and slide generation
+// searches once per slide. Spark allows 50k reads a day, so chunks are kept
+// in memory briefly and dropped whenever sources change.
+const CHUNK_CACHE_TTL_MS = 2 * 60 * 1000;
+const chunkCache = new Map<string, { at: number; chunks: CachedChunk[] }>();
+
+export function invalidateChunkCache(uid: string, projectId: string): void {
+  chunkCache.delete(`${uid}/${projectId}`);
+}
+
+export function invalidateAllChunkCaches(projectId: string): void {
+  for (const key of chunkCache.keys()) {
+    if (key.endsWith(`/${projectId}`)) chunkCache.delete(key);
+  }
+}
+
+async function loadProjectChunks(
+  uid: string,
+  projectId: string,
+): Promise<CachedChunk[]> {
+  const key = `${uid}/${projectId}`;
+  const hit = chunkCache.get(key);
+  if (hit && Date.now() - hit.at < CHUNK_CACHE_TTL_MS) return hit.chunks;
+
+  const projectRef = getAdminDb()
+    .collection("users")
+    .doc(uid)
+    .collection("projects")
+    .doc(projectId);
+
+  const projectSnap = await projectRef.get();
+  if (!projectSnap.exists) {
+    throw new Error("Project not found.");
+  }
+
+  const chunksSnap = await projectRef.collection("chunks").get();
+  const chunks: CachedChunk[] = [];
+  for (const doc of chunksSnap.docs) {
+    const data = doc.data();
+    if (!Array.isArray(data.embedding) || data.embedding.length === 0) continue;
+    chunks.push({
+      chunkId: doc.id,
+      text: data.text,
+      sourceId: data.sourceId,
+      location: data.location,
+      headingPath: Array.isArray(data.headingPath) ? data.headingPath : [],
+      embedding: data.embedding,
+      provider: data.embeddingProvider === "nvidia" ? "nvidia" : "gemini",
+    });
+  }
+  chunkCache.set(key, { at: Date.now(), chunks });
+  return chunks;
+}
+
 export interface SearchOptions {
   projectId: string;
   uid: string;
@@ -81,55 +145,34 @@ export async function searchChunks(
     minScore = 0.25,
   } = options;
 
-  const db = getAdminDb();
-  const projectRef = db
-    .collection("users")
-    .doc(uid)
-    .collection("projects")
-    .doc(projectId);
-
-  const projectSnap = await projectRef.get();
-  if (!projectSnap.exists) {
-    throw new Error("Project not found.");
-  }
-
-  const chunksSnap = await projectRef.collection("chunks").get();
-  if (chunksSnap.empty) {
+  const cached = await loadProjectChunks(uid, projectId);
+  if (cached.length === 0) {
     return [];
   }
 
   const scored: RetrievedChunk[] = [];
 
-  for (const doc of chunksSnap.docs) {
-    const data = doc.data();
-    const embedding = data.embedding;
-
-    if (!Array.isArray(embedding) || embedding.length === 0) {
-      continue;
-    }
-
-    const provider: EmbeddingProvider =
-      data.embeddingProvider === "nvidia" ? "nvidia" : "gemini";
+  for (const chunk of cached) {
     const queryVector = queryEmbeddings
-      ? queryEmbeddings[provider]
+      ? queryEmbeddings[chunk.provider]
       : queryEmbedding;
 
     if (!queryVector) {
       continue;
     }
 
-    const score = cosineSimilarity(queryVector, embedding);
+    const score = cosineSimilarity(queryVector, chunk.embedding);
 
     if (score < minScore) {
       continue;
     }
 
     scored.push({
-      chunkId: doc.id,
-      text: data.text,
-      sourceId: data.sourceId,
-      location: data.location,
-      headingPath: Array.isArray(data.headingPath) ? data.headingPath : [],
+      chunkId: chunk.chunkId,
+      text: chunk.text,
+      sourceId: chunk.sourceId,
+      location: chunk.location,
+      headingPath: chunk.headingPath,
       score,
     });
   }

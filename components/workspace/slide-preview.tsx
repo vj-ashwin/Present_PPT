@@ -7,11 +7,40 @@ import type { Slide } from "@/lib/validation/slide-schema";
 import { LAYOUT_LABELS } from "@/lib/validation/slide-schema";
 import type { SlideTheme } from "@/lib/validation/theme-schema";
 import { MermaidRenderer } from "./mermaid-renderer";
+import {
+  resolveSlideVisual,
+  type SlideVisual,
+} from "@/lib/visuals/resolve-slide-visual";
+
+/** An image the teacher just chose, shown before the upload finishes. */
+export interface PendingSlideImage {
+  objectUrl: string;
+  uploading: boolean;
+}
 
 interface SlidePreviewProps {
   slide: Slide;
   theme: SlideTheme;
+  pendingImage?: PendingSlideImage | null;
 }
+
+/** Short stable hash so a changed diagram always remounts its renderer. */
+function hashText(text: string): string {
+  let hash = 5381;
+  for (let index = 0; index < text.length; index += 1) {
+    hash = ((hash << 5) + hash + text.charCodeAt(index)) | 0;
+  }
+  return (hash >>> 0).toString(36);
+}
+
+const SIDE_VISUAL_LAYOUTS = new Set<Slide["layout"]>([
+  "Definition",
+  "Summary",
+  "ExamQA",
+  "WorkedExample",
+  "TwoColumn",
+  "Title",
+]);
 
 /**
  * Stock photo CDNs (notably Pixabay) expire their direct image URLs. Show a
@@ -60,15 +89,20 @@ function PreviewImage({
  * units so the same markup stays proportional from the editor pane to a full
  * projector preview. It updates on every keystroke.
  */
-export function SlidePreview({ slide, theme }: SlidePreviewProps) {
+export function SlidePreview({ slide, theme, pendingImage }: SlidePreviewProps) {
   const bullets = slide.bullets.filter((point) => point.trim());
   const titleIsTitle = slide.layout === "Title";
   const titleLength = slide.title.trim().length;
   const titleScale = titleLength > 70 ? 0.72 : titleLength > 45 ? 0.85 : 1;
   const titleSize = `${(titleIsTitle ? 6.2 : 4.3) * titleScale}cqw`;
   const bulletSize = bullets.length > 5 ? "1.55cqw" : "1.75cqw";
-  const hasDiagram = Boolean(slide.mermaidCode);
-  const hasImage = Boolean(slide.image);
+  const visual: SlideVisual = pendingImage
+    ? {
+        kind: "image",
+        source: { type: "remote", url: pendingImage.objectUrl },
+        alt: slide.title,
+      }
+    : resolveSlideVisual(slide);
 
   const bodyText: CSSProperties = {
     fontFamily: theme.bodyFont,
@@ -137,45 +171,55 @@ export function SlidePreview({ slide, theme }: SlidePreviewProps) {
     </p>
   );
 
-  const imagePanel = (): ReactNode =>
-    slide.image ? (
-      <PreviewImage
-        src={slide.image.url}
-        alt={slide.image.attribution}
-        theme={theme}
-      />
-    ) : null;
+  const imageSrc =
+    visual.kind === "image"
+      ? visual.source.type === "stored"
+        ? visual.source.displayUrl
+        : visual.source.url
+      : undefined;
 
-  const diagramPanel = (): ReactNode => (
+  const visualPanel = (): ReactNode => (
     <div
-      className="flex h-full min-h-0 w-full items-center justify-center overflow-hidden"
+      className="relative flex h-full min-h-0 w-full items-center justify-center overflow-hidden"
       style={{ backgroundColor: theme.surface, borderRadius: "0.8cqw" }}
     >
-      {hasDiagram ? (
+      {visual.kind === "diagram" ? (
         <MermaidRenderer
-          code={slide.mermaidCode ?? ""}
+          key={`${slide.id}:${hashText(visual.source.code)}`}
+          code={visual.source.code}
           type={slide.mermaidType ?? "flowchart"}
           variant="slide"
           maxHeight={290}
           className="w-full"
         />
-      ) : hasImage ? (
-        imagePanel()
-      ) : slide.suggestedVisual ? (
-        <p
-          className="px-[2cqw] text-center italic"
-          style={{ fontSize: "1.4cqw", color: theme.muted }}
-        >
-          {slide.suggestedVisual}
-        </p>
+      ) : visual.kind === "image" ? (
+        imageSrc ? (
+          <PreviewImage src={imageSrc} alt={visual.alt} theme={theme} />
+        ) : (
+          <p
+            className="px-[2cqw] text-center italic"
+            style={{ fontSize: "1.4cqw", color: theme.muted }}
+          >
+            Image could not be loaded. Re-upload it or choose another.
+          </p>
+        )
       ) : (
         <p
           className="px-[2cqw] text-center italic"
           style={{ fontSize: "1.4cqw", color: theme.muted }}
         >
-          Diagram area
+          {slide.suggestedVisual ?? "Diagram area"}
         </p>
       )}
+      {pendingImage?.uploading ? (
+        <span
+          role="status"
+          className="absolute right-[1cqw] top-[1cqw] rounded-[0.5cqw] bg-black/70 px-[1.2cqw] py-[0.5cqw] text-white"
+          style={{ fontSize: "1.2cqw" }}
+        >
+          Uploading...
+        </span>
+      ) : null}
     </div>
   );
 
@@ -261,7 +305,7 @@ export function SlidePreview({ slide, theme }: SlidePreviewProps) {
               {slide.subtitle ? subtitleBlock(slide.subtitle) : null}
               <div className="min-h-0">{bulletList(bullets)}</div>
             </div>
-            {diagramPanel()}
+            {visualPanel()}
           </div>
         );
 
@@ -339,10 +383,10 @@ export function SlidePreview({ slide, theme }: SlidePreviewProps) {
     }
   };
 
-  // Non-diagram slides can still carry a picked image. Show it beside the
-  // text so the 16:9 canvas is not left half empty.
-  const showSideImage =
-    hasImage && !hasDiagram && slide.layout !== "TwoColumn" && slide.layout !== "ComparisonTable";
+  // Layouts without their own visual pane get the resolved visual beside the
+  // text, mirroring where the .pptx export places it.
+  const showSideVisual =
+    visual.kind !== "none" && SIDE_VISUAL_LAYOUTS.has(slide.layout);
 
   return (
     <div className="rounded-lg border border-slate-200 bg-slate-100 p-3">
@@ -431,13 +475,13 @@ export function SlidePreview({ slide, theme }: SlidePreviewProps) {
             className="mt-[2cqw] flex min-h-0 flex-1 flex-col"
             style={{ gap: "1.6cqw" }}
           >
-            {showSideImage ? (
+            {showSideVisual ? (
               <div
                 className="grid min-h-0 flex-1"
                 style={{ gridTemplateColumns: "1.4fr 1fr", gap: "2.4cqw" }}
               >
                 <div className="min-h-0">{content()}</div>
-                {imagePanel()}
+                {visualPanel()}
               </div>
             ) : (
               content()

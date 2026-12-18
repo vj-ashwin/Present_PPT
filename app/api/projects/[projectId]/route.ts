@@ -1,3 +1,7 @@
+import {
+  deleteImagePrefix,
+  projectImagePrefix,
+} from "@/lib/images/slide-image-storage";
 import { NextResponse, type NextRequest } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { ApiError, errorResponse, requireUserId } from "@/lib/firebase/api-auth";
@@ -122,6 +126,17 @@ export async function DELETE(request: NextRequest, context: RouteContext) {
     }
 
     const db = getAdminDb();
+    try {
+      await deleteImagePrefix(projectImagePrefix(projectId));
+    } catch (cleanupError) {
+      console.error(
+        JSON.stringify({
+          event: "project_image_cleanup_failed",
+          errorName:
+            cleanupError instanceof Error ? cleanupError.name : typeof cleanupError,
+        }),
+      );
+    }
     await db.recursiveDelete(projectRef);
     return NextResponse.json({ success: true, projectId });
   } catch (error) {

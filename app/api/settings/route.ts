@@ -104,6 +104,7 @@ export async function GET(request: NextRequest) {
         limits: {
           resetZone: quota.resetZone,
           remaining: quota.remaining,
+          configured: quota.limits,
         },
         hasGeminiKey: Boolean(geminiApiKey),
         maskedGeminiKey: geminiApiKey ? maskApiKey(geminiApiKey) : null,

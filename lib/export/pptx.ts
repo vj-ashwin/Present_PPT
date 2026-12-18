@@ -1,12 +1,21 @@
 import PptxGenJS from "pptxgenjs";
 import type { SlideDeck, Citation } from "@/lib/validation/slide-schema";
 import type { SlideTheme } from "@/lib/validation/theme-schema";
+import {
+  resolveSlideVisual,
+  type SlideVisual,
+} from "@/lib/visuals/resolve-slide-visual";
+
+type DeckSlide = SlideDeck["slides"][number];
 
 export interface ExportOptions {
   deck: SlideDeck;
   theme: SlideTheme;
   mermaidPngDataUrls?: Record<string, string>;
-  slideImages?: Record<string, { base64: string; contentType: string }>;
+  slideImages?: Record<
+    string,
+    { base64: string; contentType: string; width: number; height: number }
+  >;
   institutionName?: string | null;
   institutionLogoDataUrl?: string | null;
 }
@@ -149,13 +158,18 @@ export async function buildPptxBuffer(options: ExportOptions): Promise<Buffer> {
    * `sizing: contain` keeps the frame at the full box size, which visibly
    * stretches tall Mermaid flowcharts; sizing the frame itself avoids that.
    */
-  function addPngContained(slide: PptxGenJS.Slide, data: string, x: number, y: number, w: number, h: number): void {
+  function addPngContained(slide: PptxGenJS.Slide, data: string, x: number, y: number, w: number, h: number, altText = ""): void {
     const dimensions = pngDimensionsFromDataUrl(data);
     if (!dimensions) {
-      slide.addImage({ data, x, y, w, h });
+      slide.addImage({ data, x, y, w, h, altText });
       return;
     }
 
+    addContainedImage(slide, data, dimensions, x, y, w, h, altText);
+  }
+
+  /** Fits an image inside the box without stretching and centres it. */
+  function addContainedImage(slide: PptxGenJS.Slide, data: string, dimensions: { width: number; height: number }, x: number, y: number, w: number, h: number, altText: string): void {
     const scale = Math.min(w / dimensions.width, h / dimensions.height);
     const drawW = dimensions.width * scale;
     const drawH = dimensions.height * scale;
@@ -165,7 +179,56 @@ export async function buildPptxBuffer(options: ExportOptions): Promise<Buffer> {
       y: y + (h - drawH) / 2,
       w: drawW,
       h: drawH,
+      altText,
     });
+  }
+
+  function resolveForExport(slide: DeckSlide): { visual: SlideVisual; imageFailed: boolean } {
+    const mermaidPng = mermaidPngDataUrls[slide.id];
+    const visual = resolveSlideVisual(slide, { diagramAvailable: Boolean(mermaidPng) });
+    if (visual.kind === "image" && !slideImages[slide.id]) {
+      // The picked image could not be loaded. Fall back to the diagram when
+      // there is one; otherwise keep the pane and mark it visibly.
+      const diagram = mermaidPng
+        ? resolveSlideVisual({ ...slide, visualPreference: "diagram" })
+        : null;
+      return {
+        visual: diagram?.kind === "diagram" ? diagram : visual,
+        imageFailed: true,
+      };
+    }
+    return { visual, imageFailed: false };
+  }
+
+  function placeVisual(slide: DeckSlide, pptxSlide: PptxGenJS.Slide, x: number, y: number, w: number, h: number): void {
+    const { visual, imageFailed } = resolveForExport(slide);
+
+    if (visual.kind === "diagram") {
+      const png = mermaidPngDataUrls[slide.id];
+      if (png) addPngContained(pptxSlide, png, x, y, w, h, visual.alt);
+      return;
+    }
+
+    const loaded = slideImages[slide.id];
+    if (visual.kind === "image" && loaded) {
+      addContainedImage(
+        pptxSlide,
+        `data:${loaded.contentType};base64,${loaded.base64}`,
+        { width: loaded.width, height: loaded.height },
+        x, y, w, h,
+        visual.alt,
+      );
+      return;
+    }
+
+    if (imageFailed) {
+      pptxSlide.addShape(pres.ShapeType.rect, { x, y, w, h, fill: { color: surfaceColor }, line: { color: surfaceBorderColor, width: 0.75, dashType: "dash" } });
+      pptxSlide.addText("Image could not be loaded", { x, y, w, h, fontSize: 16, italic: true, color: mutedColor, fontFace: bodyFont.name, align: "center", valign: "middle" });
+    }
+  }
+
+  function slideHasVisual(slide: DeckSlide): boolean {
+    return resolveForExport(slide).visual.kind !== "none";
   }
 
   function getBulletFontSize(bulletCount: number): number {
@@ -174,8 +237,20 @@ export async function buildPptxBuffer(options: ExportOptions): Promise<Buffer> {
     return 16;
   }
 
+  // PowerPoint only applies shrink-on-overflow after the text is edited, so the
+  // size is estimated here to keep long bullets inside their card on open.
+  function fitFontSize(bullets: string[], widthIn: number, heightIn: number, start: number): number {
+    for (let size = start; size > 11; size -= 1) {
+      const charsPerLine = Math.max(8, Math.floor((widthIn * 72) / (size * 0.52)));
+      const lines = bullets.reduce((total, bullet) => total + Math.max(1, Math.ceil(bullet.length / charsPerLine)), 0);
+      const needed = lines * ((size * 1.2 * 1.15) / 72) + bullets.length * (8 / 72);
+      if (needed <= heightIn) return size;
+    }
+    return 11;
+  }
+
   function renderBulletCard(slide: PptxGenJS.Slide, x: number, y: number, w: number, h: number, bullets: string[], options?: { fontSize?: number; color?: string; fontFace?: string }): void {
-    const fontSize = options?.fontSize ?? getBulletFontSize(bullets.length);
+    const fontSize = fitFontSize(bullets, w - 0.3 - 0.25, h - 0.24, options?.fontSize ?? getBulletFontSize(bullets.length));
     const color = options?.color ?? textColor;
     const fontFace = options?.fontFace ?? bodyFont.name;
 
@@ -292,10 +367,15 @@ export async function buildPptxBuffer(options: ExportOptions): Promise<Buffer> {
     // Layout-specific content
     switch (slide.layout) {
       case "Title": {
-        pptxSlide.addText(slide.title, { x: contentX, y: 2.0, w: contentW, h: 1.4, fontSize: 40, bold: true, color: primaryColor, fontFace: headingFont.name, align: "center", valign: "middle" });
-        pptxSlide.addShape(pres.ShapeType.rect, { x: contentX + contentW * 0.25, y: 3.6, w: contentW * 0.5, h: 0.04, fill: { color: accentColor } });
+        const coverVisual = slideHasVisual(slide);
+        const textW = coverVisual ? contentW * 0.55 : contentW;
+        if (coverVisual) {
+          placeVisual(slide, pptxSlide, contentX + textW + 0.3, 1.0, contentW - textW - 0.3, 3.4);
+        }
+        pptxSlide.addText(slide.title, { x: contentX, y: 2.0, w: textW, h: 1.4, fontSize: 40, bold: true, color: primaryColor, fontFace: headingFont.name, align: "center", valign: "middle" });
+        pptxSlide.addShape(pres.ShapeType.rect, { x: contentX + textW * 0.25, y: 3.6, w: textW * 0.5, h: 0.04, fill: { color: accentColor } });
         if (slide.subtitle) {
-          pptxSlide.addText(slide.subtitle, { x: contentX + contentW * 0.15, y: 3.8, w: contentW * 0.7, h: 0.7, fontSize: 20, color: mutedColor, fontFace: bodyFont.name, align: "center", lineSpacingMultiple: 1.5 });
+          pptxSlide.addText(slide.subtitle, { x: contentX + textW * 0.15, y: 3.8, w: textW * 0.7, h: 0.7, fontSize: 20, color: mutedColor, fontFace: bodyFont.name, align: "center", lineSpacingMultiple: 1.5 });
         }
         if (slide.bullets.length > 0) {
           const cardCount = Math.min(slide.bullets.length, 4);
@@ -334,10 +414,9 @@ export async function buildPptxBuffer(options: ExportOptions): Promise<Buffer> {
       case "Definition":
       case "Summary":
       case "ExamQA": {
-        const hasMermaid = Boolean(slide.mermaidCode && mermaidPngDataUrls[slide.id]);
-        const hasImage = Boolean(slideImages[slide.id]);
+        const hasVisual = slideHasVisual(slide);
 
-        if (hasMermaid || hasImage) {
+        if (hasVisual) {
           const leftW = contentW * 0.55;
           const rightX = contentX + leftW + 0.25;
           const rightW = contentW - leftW - 0.25;
@@ -347,14 +426,7 @@ export async function buildPptxBuffer(options: ExportOptions): Promise<Buffer> {
             renderBulletCard(pptxSlide, contentX, currentY, leftW, Math.min(CONTENT_ZONE_BOTTOM - currentY - 0.2, visualH + 0.3), slide.bullets);
           }
 
-          if (hasMermaid) {
-            const mermaidPng = mermaidPngDataUrls[slide.id];
-            if (mermaidPng) { addPngContained(pptxSlide, mermaidPng, rightX, currentY, rightW, visualH); }
-          } else if (slideImages[slide.id]) {
-            const img = slideImages[slide.id];
-            pptxSlide.addImage({ data: `data:${img.contentType};base64,${img.base64}`, x: rightX, y: currentY, w: rightW, h: visualH, sizing: { type: "contain", w: rightW, h: visualH } });
-          }
-
+          placeVisual(slide, pptxSlide, rightX, currentY, rightW, visualH);
           if (slide.equation) {
             pptxSlide.addText(slide.equation, { x: contentX, y: currentY + visualH + 0.3, w: contentW, h: 0.6, fontSize: 16, bold: true, color: primaryColor, fontFace: "Consolas, 'Courier New', monospace", align: "center" });
           }
@@ -372,9 +444,7 @@ export async function buildPptxBuffer(options: ExportOptions): Promise<Buffer> {
       }
 
       case "ConceptDiagram": {
-        const mermaidPng = mermaidPngDataUrls[slide.id];
-        const fetchedImage = slideImages[slide.id];
-        const hasVisual = Boolean(mermaidPng || fetchedImage);
+        const hasVisual = slideHasVisual(slide);
 
         if (hasVisual) {
           const leftW = contentW * 0.55;
@@ -386,11 +456,7 @@ export async function buildPptxBuffer(options: ExportOptions): Promise<Buffer> {
             renderBulletCard(pptxSlide, contentX, currentY, leftW, Math.min(CONTENT_ZONE_BOTTOM - currentY - 0.2, visualH + 0.3), slide.bullets);
           }
 
-          if (mermaidPng) {
-            addPngContained(pptxSlide, mermaidPng, rightX, currentY, rightW, visualH);
-          } else if (fetchedImage) {
-            pptxSlide.addImage({ data: `data:${fetchedImage.contentType};base64,${fetchedImage.base64}`, x: rightX, y: currentY, w: rightW, h: visualH, sizing: { type: "contain", w: rightW, h: visualH } });
-          }
+          placeVisual(slide, pptxSlide, rightX, currentY, rightW, visualH);
         } else {
           renderBulletColumns(
             pptxSlide,
@@ -405,9 +471,7 @@ export async function buildPptxBuffer(options: ExportOptions): Promise<Buffer> {
       }
 
       case "WorkedExample": {
-        const mermaidPng = mermaidPngDataUrls[slide.id];
-        const fetchedImage = slideImages[slide.id];
-        const hasVisual = Boolean(mermaidPng || fetchedImage);
+        const hasVisual = slideHasVisual(slide);
 
         if (hasVisual) {
           const leftW = contentW * 0.55;
@@ -423,11 +487,7 @@ export async function buildPptxBuffer(options: ExportOptions): Promise<Buffer> {
             renderBulletCard(pptxSlide, contentX, currentY, leftW, Math.min(CONTENT_ZONE_BOTTOM - currentY - 0.2, 4.5), slide.bullets);
           }
 
-          if (mermaidPng) {
-            addPngContained(pptxSlide, mermaidPng, rightX, CONTENT_ZONE_Y, rightW, 4.8);
-          } else if (fetchedImage) {
-            pptxSlide.addImage({ data: `data:${fetchedImage.contentType};base64,${fetchedImage.base64}`, x: rightX, y: CONTENT_ZONE_Y, w: rightW, h: 4.8, sizing: { type: "contain", w: rightW, h: 4.8 } });
-          }
+          placeVisual(slide, pptxSlide, rightX, CONTENT_ZONE_Y, rightW, 4.8);
         } else {
           if (slide.equation) {
             pptxSlide.addText(slide.equation, { x: contentX, y: currentY, w: contentW, h: 0.7, fontSize: 16, bold: true, color: primaryColor, fontFace: "Consolas, 'Courier New', monospace", align: "center" });
@@ -498,12 +558,19 @@ export async function buildPptxBuffer(options: ExportOptions): Promise<Buffer> {
         const half = Math.ceil(bullets.length / 2);
         const leftBullets = leftItems.length > 0 ? leftItems : bullets.slice(0, half);
         const rightBullets = rightItems.length > 0 ? rightItems : bullets.slice(half);
-        const colW = (contentW - 0.3) / 2;
+        const hasVisual = slideHasVisual(slide);
+        // With a picture, the columns share the left 60% and the visual sits right.
+        const columnsW = hasVisual ? contentW * 0.6 : contentW;
+        const colW = (columnsW - 0.3) / 2;
         const leftX = contentX;
         const rightX = contentX + colW + 0.3;
         const cardH = Math.min(5.0, CONTENT_ZONE_BOTTOM - currentY - 0.2);
         renderBulletCard(pptxSlide, leftX, currentY, colW, cardH, leftBullets);
         renderBulletCard(pptxSlide, rightX, currentY, colW, cardH, rightBullets);
+        if (hasVisual) {
+          const visualX = contentX + columnsW + 0.25;
+          placeVisual(slide, pptxSlide, visualX, currentY, contentW - columnsW - 0.25, cardH);
+        }
         break;
       }
 

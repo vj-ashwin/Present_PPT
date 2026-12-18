@@ -7,10 +7,19 @@ import { apiFetch, ApiClientError } from "@/lib/api/client";
 import type { Outline } from "@/lib/validation/outline-schema";
 import type { DeckWithMeta } from "@/lib/validation/slide-schema";
 import type { SlideGenerationProgress } from "@/lib/projects/progress";
+import { formatRemainingSeconds } from "@/lib/projects/progress";
+import { readExportBlob } from "@/lib/api/export-download";
 import { SlideGenerationProgressView } from "./slide-generation-progress";
 import { rasterizeAllDeckDiagrams } from "@/lib/visuals/mermaid-rasterize";
 import { PaneCollapseButton } from "./layout";
 import { GenerationErrorAlert, type WorkspaceError } from "./generation-error";
+import { QuotaGateNotice } from "./quota-gate-notice";
+import {
+  quotaActionButtonDescription,
+  quotaActionButtonLabel,
+  quotaActionGate,
+  type QuotaSnapshot,
+} from "@/lib/limits/quota-display";
 
 export type ActiveGeneration =
   | "generate-outline"
@@ -24,6 +33,14 @@ interface OutlineWithMeta extends Outline {
   generationProvider?: string | null;
   generationModel?: string | null;
 }
+
+interface ExportProgress {
+  label: string;
+  percent: number;
+  remainingSeconds: number | null;
+}
+
+import { EXPORT_DOWNLOAD_START, EXPORT_SERVER_START } from "@/lib/api/export-download";
 
 interface StudioPaneProps {
   projectId: string;
@@ -44,6 +61,7 @@ interface StudioPaneProps {
   onRetry?: () => void;
   onDismissError?: () => void;
   onCollapse?: () => void;
+  quota?: QuotaSnapshot | null;
   history: Array<{
     id: string;
     title: string;
@@ -74,31 +92,74 @@ export function StudioPane({
   onRetry,
   onDismissError,
   onCollapse,
+  quota,
   history,
 }: StudioPaneProps) {
   const router = useRouter();
   const [notice, setNotice] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [exportProgress, setExportProgress] = useState<ExportProgress | null>(
+    null,
+  );
 
+  // The server step has no progress events, so its share of the bar follows
+  // an estimate based on how many images must be fetched; the other steps
+  // report real counts.
+  const runExportServerPhase = async (
+    deckForExport: NonNullable<typeof deck>,
+    mermaidPngDataUrls: Record<string, string>,
+  ): Promise<Response> => {
+    const imageSlides = deckForExport.slides.filter(
+      (slide) => slide.storedImage || slide.image,
+    ).length;
+    const expectedMs = 3000 + imageSlides * 1500;
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => {
+      const elapsed = Date.now() - startedAt;
+      const fraction = 1 - Math.exp(-elapsed / expectedMs);
+      setExportProgress({
+        label: "Building PowerPoint file",
+        percent: Math.round(EXPORT_SERVER_START + (EXPORT_DOWNLOAD_START - EXPORT_SERVER_START) * fraction),
+        remainingSeconds: Math.max(2, Math.ceil((expectedMs - elapsed) / 1000) + 2),
+      });
+    }, 250);
+    try {
+      return await apiFetch(`/api/projects/${projectId}/export`, {
+        method: "POST",
+        body: JSON.stringify({ mermaidPngDataUrls }),
+      });
+    } finally {
+      window.clearInterval(timer);
+    }
+  };
   const busy = activeGeneration !== null;
   const generatingOutline = activeGeneration === "generate-outline";
   const regeneratingOutline = activeGeneration === "regenerate-outline";
   const generatingSlides = activeGeneration === "generate-slides";
+  const outlineGate = quotaActionGate(quota, "outline");
+  const slidesGate = quotaActionGate(quota, "ppt");
+  const studioGate = outlineGate.blocked ? outlineGate : slidesGate;
 
   const handleExportPPTX = async () => {
     if (!deck || exporting) return;
 
     setExporting(true);
-    setNotice("Preparing export…");
+    setNotice(null);
+    setExportProgress({ label: "Rendering diagrams", percent: 0, remainingSeconds: null });
+    const startedAt = Date.now();
 
     try {
       // Rasterize ALL Mermaid diagrams in the deck (not just visible ones)
-      const mermaidPngDataUrls = await rasterizeAllDeckDiagrams(deck);
-
-      const response = await apiFetch(`/api/projects/${projectId}/export`, {
-        method: "POST",
-        body: JSON.stringify({ mermaidPngDataUrls }),
+      const mermaidPngDataUrls = await rasterizeAllDeckDiagrams(deck, (done, total) => {
+        const elapsed = (Date.now() - startedAt) / 1000;
+        setExportProgress({
+          label: `Rendering diagrams (${done}/${total})`,
+          percent: Math.round((done / Math.max(total, 1)) * EXPORT_SERVER_START),
+          remainingSeconds: done > 0 ? Math.ceil((elapsed / done) * (total - done)) + 5 : null,
+        });
       });
+
+      const response = await runExportServerPhase(deck, mermaidPngDataUrls);
 
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
@@ -108,7 +169,10 @@ export function StudioPane({
         );
       }
 
-      const blob = await response.blob();
+      const blob = await readExportBlob(response, (percent, remainingSeconds) =>
+        setExportProgress({ label: "Downloading", percent, remainingSeconds }),
+      );
+      setExportProgress({ label: "Done", percent: 100, remainingSeconds: 0 });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -118,7 +182,24 @@ export function StudioPane({
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
 
-      setNotice(`Exported "${deck.title}" as .pptx successfully.`);
+      const warningHeader = response.headers.get("X-Export-Warnings");
+      let warnings: string[] = [];
+      if (warningHeader) {
+        try {
+          const parsed: unknown = JSON.parse(decodeURIComponent(warningHeader));
+          if (Array.isArray(parsed)) {
+            warnings = parsed.filter((item): item is string => typeof item === "string");
+          }
+        } catch {
+          warnings = ["Some images could not be loaded."];
+        }
+      }
+
+      setNotice(
+        warnings.length > 0
+          ? `Exported "${deck.title}" as .pptx with warnings: ${warnings.join(" ")}`
+          : `Exported "${deck.title}" as .pptx successfully.`,
+      );
     } catch (error) {
       if (error instanceof ApiClientError && error.status === 401) {
         router.push("/signin");
@@ -131,6 +212,7 @@ export function StudioPane({
       );
     } finally {
       setExporting(false);
+      setExportProgress(null);
     }
   };
 
@@ -195,14 +277,18 @@ export function StudioPane({
             Generation
           </h4>
 
+          {outlineGate.blocked || slidesGate.blocked ? (
+            <QuotaGateNotice gate={studioGate} />
+          ) : null}
+
           {!outline ? (
             <button
               onClick={onGenerateOutline}
-              disabled={busy}
+              disabled={busy || outlineGate.blocked}
               className={`w-full rounded-md px-3 py-2.5 text-sm font-medium transition-colors text-left ${
                 generatingOutline
                   ? "bg-blue-700 text-white cursor-wait"
-                  : busy
+                  : busy || outlineGate.blocked
                     ? "bg-slate-100 text-slate-500 cursor-not-allowed"
                     : "bg-blue-700 text-white hover:bg-blue-800"
               }`}
@@ -215,7 +301,7 @@ export function StudioPane({
                       Generating outline…
                     </>
                   ) : (
-                    "Generate Outline"
+                    quotaActionButtonLabel(quota, "outline", "Generate Outline")
                   )}
                 </span>
                 <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
@@ -225,17 +311,21 @@ export function StudioPane({
               <p className="mt-1 text-xs opacity-70">
                 {generatingOutline
                   ? "Creating outline from sources and intake…"
-                  : "Creates a new outline from your sources and structured intake."}
+                  : quotaActionButtonDescription(
+                      quota,
+                      "outline",
+                      "Creates a new outline from your sources and structured intake.",
+                    )}
               </p>
             </button>
           ) : (
             <button
               onClick={onRegenerateOutline}
-              disabled={busy}
+              disabled={busy || outlineGate.blocked}
               className={`w-full rounded-md px-3 py-2.5 text-sm font-medium transition-colors text-left ${
                 regeneratingOutline
                   ? "border border-blue-300 bg-blue-50 text-blue-800 cursor-wait"
-                  : busy
+                  : busy || outlineGate.blocked
                     ? "bg-slate-100 text-slate-500 cursor-not-allowed"
                     : "border border-slate-300 text-slate-700 hover:bg-slate-50"
               }`}
@@ -248,7 +338,7 @@ export function StudioPane({
                       Regenerating…
                     </>
                   ) : (
-                    "Regenerate Outline"
+                    quotaActionButtonLabel(quota, "outline", "Regenerate Outline")
                   )}
                 </span>
                 <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
@@ -256,18 +346,22 @@ export function StudioPane({
                 </svg>
               </div>
               <p className="mt-1 text-xs opacity-70">
-                Creates a fresh outline version from the same sources and intake.
+                {quotaActionButtonDescription(
+                  quota,
+                  "outline",
+                  "Creates a fresh outline version from the same sources and intake.",
+                )}
               </p>
             </button>
           )}
 
           <button
             onClick={onGenerateSlides}
-            disabled={!outline?.approved || busy}
+            disabled={!outline?.approved || busy || slidesGate.blocked}
             className={`w-full rounded-md px-3 py-2.5 text-sm font-medium transition-colors text-left ${
               generatingSlides
                 ? "bg-blue-700 text-white cursor-wait"
-                : !outline?.approved || busy
+                : !outline?.approved || busy || slidesGate.blocked
                   ? "bg-slate-100 text-slate-500 cursor-not-allowed"
                   : deck
                     ? "border border-slate-300 text-slate-700 hover:bg-slate-50"
@@ -281,10 +375,12 @@ export function StudioPane({
                     <Spinner className="inline h-4 w-4 mr-2" />
                     Generating slides…
                   </>
-                ) : deck ? (
-                  "Regenerate Slides"
                 ) : (
-                  "Generate Slides"
+                  quotaActionButtonLabel(
+                    quota,
+                    "ppt",
+                    deck ? "Regenerate Slides" : "Generate Slides",
+                  )
                 )}
               </span>
               <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
@@ -295,11 +391,15 @@ export function StudioPane({
             <p className="mt-1 text-xs opacity-70">
               {generatingSlides
                 ? "Writing the deck in batches from your approved outline…"
-                : deck
-                  ? "Rebuilds the deck from the approved outline and keeps the old version in history."
-                  : outline?.approved
-                    ? "Creates a full slide deck from your approved outline and sources."
-                    : "Approve the outline first to unlock slide generation."}
+                : quotaActionButtonDescription(
+                    quota,
+                    "ppt",
+                    deck
+                      ? "Rebuilds the deck from the approved outline and keeps the old version in history."
+                      : outline?.approved
+                        ? "Creates a full slide deck from your approved outline and sources."
+                        : "Approve the outline first to unlock slide generation.",
+                  )}
             </p>
             {generatingSlides && slideProgress ? (
               <SlideGenerationProgressView
@@ -344,6 +444,36 @@ export function StudioPane({
                   : "Downloads the current deck as a .pptx file with theme, diagrams, and images."}
             </p>
           </button>
+
+          {exportProgress ? (
+            <div
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={exportProgress.percent}
+              aria-label="Export progress"
+              className="space-y-1"
+            >
+              <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200">
+                <div
+                  className="h-full rounded-full bg-blue-600 transition-[width] duration-200"
+                  style={{ width: `${exportProgress.percent}%` }}
+                />
+              </div>
+              <p className="flex justify-between text-xs text-slate-600">
+                <span>
+                  {exportProgress.label} · {exportProgress.percent}%
+                </span>
+                <span>
+                  {exportProgress.remainingSeconds === null
+                    ? "Estimating time…"
+                    : exportProgress.remainingSeconds <= 0
+                      ? "Finishing"
+                      : formatRemainingSeconds(exportProgress.remainingSeconds)}
+                </span>
+              </p>
+            </div>
+          ) : null}
         </section>
 
         {/* Outline History */}

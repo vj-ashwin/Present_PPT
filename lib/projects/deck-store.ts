@@ -101,6 +101,13 @@ export async function loadActiveDeck(
           | SlideDeck["slides"][number]["mermaidType"]
           | undefined,
         image: slide.image as SlideDeck["slides"][number]["image"],
+        // Uploaded images and the chosen visual mode must survive loading, or
+        // the export silently falls back to the diagram.
+        storedImage: slide.storedImage as SlideDeck["slides"][number]["storedImage"],
+        visualPreference: slide.visualPreference as SlideDeck["slides"][number]["visualPreference"],
+        visual: slide.visual as SlideDeck["slides"][number]["visual"],
+        visualAutoFilled:
+          slide.visualAutoFilled === true ? true : undefined,
         speakerNotes:
           typeof slide.speakerNotes === "string" && slide.speakerNotes.trim()
             ? slide.speakerNotes
