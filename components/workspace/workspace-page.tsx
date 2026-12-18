@@ -27,13 +27,14 @@ import { usePaneState, PaneResizeHandle, CollapsedPaneStrip } from "./layout";
 import { readDeckSlideCount } from "@/lib/projects/deck-summary";
 import type { ProjectSummary, SourceSummary } from "@/lib/projects/types";
 
-type CenterTab = "intake" | "outline" | "slides";
+type CenterTab = "intake" | "outline" | "slides" | "editor";
 type MobilePane = "sources" | "center" | "studio";
 
 const CENTER_TABS: Array<{ id: CenterTab; label: string; step: number }> = [
   { id: "intake", label: "Intake", step: 1 },
   { id: "outline", label: "Outline", step: 2 },
-  { id: "slides", label: "Slides", step: 3 },
+  { id: "slides", label: "PPT Draft", step: 3 },
+  { id: "editor", label: "PPT Editor", step: 4 },
 ];
 
 const MOBILE_PANES: Array<{ id: MobilePane; label: string }> = [
@@ -189,7 +190,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
   // Parse tab from URL on mount
   useEffect(() => {
     const tab = searchParams.get("tab") as CenterTab | null;
-    if (tab && ["intake", "outline", "slides"].includes(tab)) {
+    if (tab && ["intake", "outline", "slides", "editor"].includes(tab)) {
       // Defer to next tick to avoid synchronous setState in effect
       setTimeout(() => setActiveTab(tab), 0);
     }
@@ -786,7 +787,8 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
             >
               {CENTER_TABS.map((tab) => {
                 const active = activeTab === tab.id;
-                const disabled = tab.id === "slides" && !outlineApproved;
+                const disabled =
+                  (tab.id === "slides" || tab.id === "editor") && !outlineApproved;
                 return (
                   <button
                     key={tab.id}
@@ -847,10 +849,12 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
             )}
             <div
               className={`h-full min-h-0 ${
-                activeTab === "slides" ? "" : "hidden"
+                activeTab === "slides" || activeTab === "editor" ? "" : "hidden"
               }`}
             >
               <SlidesTab
+                mode={activeTab === "editor" ? "editor" : "draft"}
+                onOpenEditor={() => handleTabChange("editor")}
                 projectId={projectId}
                 projectSubject={
                   project?.subject?.trim() || project?.title?.trim() || ""
@@ -859,7 +863,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
                 projectCustomTheme={project?.customSlideTheme ?? null}
                 deck={deck}
                 locked={!outlineApproved}
-                active={activeTab === "slides"}
+                active={activeTab === "slides" || activeTab === "editor"}
                 onDeckChange={setDeck}
                 onThemeChange={(themeId, customTheme) => {
                   setProject((prev) =>

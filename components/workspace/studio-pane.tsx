@@ -7,10 +7,9 @@ import { apiFetch, ApiClientError } from "@/lib/api/client";
 import type { Outline } from "@/lib/validation/outline-schema";
 import type { DeckWithMeta } from "@/lib/validation/slide-schema";
 import type { SlideGenerationProgress } from "@/lib/projects/progress";
-import { formatRemainingSeconds } from "@/lib/projects/progress";
-import { readExportBlob } from "@/lib/api/export-download";
 import { SlideGenerationProgressView } from "./slide-generation-progress";
-import { rasterizeAllDeckDiagrams } from "@/lib/visuals/mermaid-rasterize";
+import { useDeckExport } from "./use-deck-export";
+import { ExportProgressBar } from "./export-progress-bar";
 import { PaneCollapseButton } from "./layout";
 import { GenerationErrorAlert, type WorkspaceError } from "./generation-error";
 import { QuotaGateNotice } from "./quota-gate-notice";
@@ -34,13 +33,6 @@ interface OutlineWithMeta extends Outline {
   generationModel?: string | null;
 }
 
-interface ExportProgress {
-  label: string;
-  percent: number;
-  remainingSeconds: number | null;
-}
-
-import { EXPORT_DOWNLOAD_START, EXPORT_SERVER_START } from "@/lib/api/export-download";
 
 interface StudioPaneProps {
   projectId: string;
@@ -97,41 +89,16 @@ export function StudioPane({
 }: StudioPaneProps) {
   const router = useRouter();
   const [notice, setNotice] = useState<string | null>(null);
-  const [exporting, setExporting] = useState(false);
-  const [exportProgress, setExportProgress] = useState<ExportProgress | null>(
-    null,
-  );
-
-  // The server step has no progress events, so its share of the bar follows
-  // an estimate based on how many images must be fetched; the other steps
-  // report real counts.
-  const runExportServerPhase = async (
-    deckForExport: NonNullable<typeof deck>,
-    mermaidPngDataUrls: Record<string, string>,
-  ): Promise<Response> => {
-    const imageSlides = deckForExport.slides.filter(
-      (slide) => slide.storedImage || slide.image,
-    ).length;
-    const expectedMs = 3000 + imageSlides * 1500;
-    const startedAt = Date.now();
-    const timer = window.setInterval(() => {
-      const elapsed = Date.now() - startedAt;
-      const fraction = 1 - Math.exp(-elapsed / expectedMs);
-      setExportProgress({
-        label: "Building PowerPoint file",
-        percent: Math.round(EXPORT_SERVER_START + (EXPORT_DOWNLOAD_START - EXPORT_SERVER_START) * fraction),
-        remainingSeconds: Math.max(2, Math.ceil((expectedMs - elapsed) / 1000) + 2),
-      });
-    }, 250);
-    try {
-      return await apiFetch(`/api/projects/${projectId}/export`, {
-        method: "POST",
-        body: JSON.stringify({ mermaidPngDataUrls }),
-      });
-    } finally {
-      window.clearInterval(timer);
-    }
-  };
+  const {
+    exporting,
+    progress: exportProgress,
+    run: handleExportPPTX,
+  } = useDeckExport({
+    projectId,
+    deck,
+    onNotice: setNotice,
+    onUnauthorized: () => router.push("/signin"),
+  });
   const busy = activeGeneration !== null;
   const generatingOutline = activeGeneration === "generate-outline";
   const regeneratingOutline = activeGeneration === "regenerate-outline";
@@ -139,82 +106,6 @@ export function StudioPane({
   const outlineGate = quotaActionGate(quota, "outline");
   const slidesGate = quotaActionGate(quota, "ppt");
   const studioGate = outlineGate.blocked ? outlineGate : slidesGate;
-
-  const handleExportPPTX = async () => {
-    if (!deck || exporting) return;
-
-    setExporting(true);
-    setNotice(null);
-    setExportProgress({ label: "Rendering diagrams", percent: 0, remainingSeconds: null });
-    const startedAt = Date.now();
-
-    try {
-      // Rasterize ALL Mermaid diagrams in the deck (not just visible ones)
-      const mermaidPngDataUrls = await rasterizeAllDeckDiagrams(deck, (done, total) => {
-        const elapsed = (Date.now() - startedAt) / 1000;
-        setExportProgress({
-          label: `Rendering diagrams (${done}/${total})`,
-          percent: Math.round((done / Math.max(total, 1)) * EXPORT_SERVER_START),
-          remainingSeconds: done > 0 ? Math.ceil((elapsed / done) * (total - done)) + 5 : null,
-        });
-      });
-
-      const response = await runExportServerPhase(deck, mermaidPngDataUrls);
-
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}));
-        throw new ApiClientError(
-          errorData.error ?? `Export failed with status ${response.status}`,
-          response.status,
-        );
-      }
-
-      const blob = await readExportBlob(response, (percent, remainingSeconds) =>
-        setExportProgress({ label: "Downloading", percent, remainingSeconds }),
-      );
-      setExportProgress({ label: "Done", percent: 100, remainingSeconds: 0 });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = response.headers.get("Content-Disposition")?.split("filename=")[1]?.replace(/"/g, "") ?? "lecture-deck.pptx";
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-
-      const warningHeader = response.headers.get("X-Export-Warnings");
-      let warnings: string[] = [];
-      if (warningHeader) {
-        try {
-          const parsed: unknown = JSON.parse(decodeURIComponent(warningHeader));
-          if (Array.isArray(parsed)) {
-            warnings = parsed.filter((item): item is string => typeof item === "string");
-          }
-        } catch {
-          warnings = ["Some images could not be loaded."];
-        }
-      }
-
-      setNotice(
-        warnings.length > 0
-          ? `Exported "${deck.title}" as .pptx with warnings: ${warnings.join(" ")}`
-          : `Exported "${deck.title}" as .pptx successfully.`,
-      );
-    } catch (error) {
-      if (error instanceof ApiClientError && error.status === 401) {
-        router.push("/signin");
-        return;
-      }
-      setNotice(
-        error instanceof Error
-          ? `Export failed: ${error.message}`
-          : "Export failed. Please try again.",
-      );
-    } finally {
-      setExporting(false);
-      setExportProgress(null);
-    }
-  };
 
   const dismissAlert = () => {
     setNotice(null);
@@ -445,35 +336,7 @@ export function StudioPane({
             </p>
           </button>
 
-          {exportProgress ? (
-            <div
-              role="progressbar"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={exportProgress.percent}
-              aria-label="Export progress"
-              className="space-y-1"
-            >
-              <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200">
-                <div
-                  className="h-full rounded-full bg-blue-600 transition-[width] duration-200"
-                  style={{ width: `${exportProgress.percent}%` }}
-                />
-              </div>
-              <p className="flex justify-between text-xs text-slate-600">
-                <span>
-                  {exportProgress.label} · {exportProgress.percent}%
-                </span>
-                <span>
-                  {exportProgress.remainingSeconds === null
-                    ? "Estimating time…"
-                    : exportProgress.remainingSeconds <= 0
-                      ? "Finishing"
-                      : formatRemainingSeconds(exportProgress.remainingSeconds)}
-                </span>
-              </p>
-            </div>
-          ) : null}
+          <ExportProgressBar progress={exportProgress} />
         </section>
 
         {/* Outline History */}

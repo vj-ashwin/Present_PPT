@@ -31,6 +31,14 @@ import {
   searchStockImages,
 } from "@/lib/visuals/stock";
 
+import {
+  isGoogleImageSearchEnabled,
+  readCachedGoogleImages,
+  searchGoogleImages,
+  SerpApiError,
+} from "@/lib/visuals/serpapi";
+import { reserveSerpSearch } from "@/lib/visuals/serp-quota";
+
 export const maxDuration = 60;
 
 type RouteContext = {
@@ -133,6 +141,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
         {
           stock: getStockAvailability(),
           stockProviders: enabledStockProviders(),
+          google: isGoogleImageSearchEnabled(),
         },
         { headers: { "Cache-Control": "no-store" } },
       );
@@ -156,6 +165,37 @@ export async function GET(request: NextRequest, context: RouteContext) {
         { results },
         { headers: { "Cache-Control": "no-store" } },
       );
+    }
+
+    if (action === "search-google") {
+      const query = searchParams.get("q")?.trim();
+      if (!query) {
+        throw new ApiError("Query parameter 'q' is required for Google image search.", 400);
+      }
+      if (!isGoogleImageSearchEnabled()) {
+        throw new ApiError("Google image search is not configured.", 400);
+      }
+
+      const limit = parseLimit(searchParams.get("limit"));
+      // Cached repeats are free; only a real SerpApi call counts toward the cap.
+      let refund: (() => Promise<void>) | null = null;
+      if (!readCachedGoogleImages(query, limit)) {
+        refund = await reserveSerpSearch(uid);
+      }
+
+      try {
+        const results = await searchGoogleImages(query, limit);
+        return NextResponse.json(
+          { results },
+          { headers: { "Cache-Control": "no-store" } },
+        );
+      } catch (error) {
+        if (refund) await refund().catch(() => undefined);
+        if (error instanceof SerpApiError) {
+          throw new ApiError(error.message, 502);
+        }
+        throw error;
+      }
     }
 
     if (action === "search-stock") {

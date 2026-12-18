@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { AuthButton } from "@/components/ui/auth-button";
+import { BrandMark } from "@/components/ui/brand-mark";
 import { SettingsLink } from "@/components/ui/settings-link";
 import { ThemeProvider } from "@/lib/theme/theme-provider";
 import "./globals.css";
@@ -29,8 +30,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               <div className="flex min-w-0 items-center gap-2 sm:gap-6">
                 <Link
                   href="/"
-                  className="shrink-0 text-sm font-semibold tracking-tight text-slate-900 sm:text-lg"
+                  className="flex shrink-0 items-center gap-2 text-sm font-semibold tracking-tight text-slate-900 sm:text-lg"
                 >
+                  <BrandMark className="h-6 w-6 sm:h-7 sm:w-7" />
                   PRESENT_PPT
                 </Link>
                 <Link

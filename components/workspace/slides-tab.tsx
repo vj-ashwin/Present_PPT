@@ -28,11 +28,27 @@ import { SOURCE_MAX_FILE_BYTES } from "@/lib/sources/upload-limits";
 import { SlidePreview } from "./slide-preview";
 import { SlideEditorForm } from "./slide-editor-form";
 import { useSlideImage } from "./use-slide-image";
+import { useDeckExport } from "./use-deck-export";
+import { ExportProgressBar } from "./export-progress-bar";
+import { isEditableTarget } from "@/lib/images/client-image";
+import {
+  restoreEditableFields,
+  type DeckHistory,
+  pushHistory,
+  takeUndo,
+  takeRedo,
+  emptyHistory,
+} from "@/lib/slides/deck-history";
 import { SlidePassages } from "./slide-passages";
 import { SlideList } from "./slide-list";
 import { SlideGenerationProgressView } from "./slide-generation-progress";
 
+/** PPT Draft reviews and regenerates; PPT Editor edits on canvas and exports. */
+export type SlidesTabMode = "draft" | "editor";
+
 interface SlidesTabProps {
+  mode: SlidesTabMode;
+  onOpenEditor?: () => void;
   projectId: string;
   projectSubject: string;
   projectThemeId: string | null;
@@ -109,6 +125,8 @@ function deckEditSignature(deck: DeckWithMeta | null): string {
 }
 
 export function SlidesTab({
+  mode,
+  onOpenEditor,
   projectId,
   projectSubject,
   projectThemeId,
@@ -160,6 +178,10 @@ export function SlidesTab({
   const [passagesReloadKey, setPassagesReloadKey] = useState(0);
 
   const latestDeckRef = useRef<DeckWithMeta | null>(deck);
+  const historyRef = useRef<DeckHistory>(emptyHistory());
+  const [historySize, setHistorySize] = useState({ undo: 0, redo: 0 });
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const editorMode = mode === "editor";
 
   useEffect(() => {
     latestDeckRef.current = deck;
@@ -182,10 +204,20 @@ export function SlidesTab({
 
   const selectedSlide = deck?.slides.find((slide) => slide.id === selectedSlideId) ?? deck?.slides[0] ?? null;
 
+  const syncHistorySize = useCallback(() => {
+    setHistorySize({
+      undo: historyRef.current.past.length,
+      redo: historyRef.current.future.length,
+    });
+  }, []);
+
   const updateSlide = useCallback(
     (slideId: string, patch: Partial<Slide>) => {
       const current = latestDeckRef.current;
       if (!current) return;
+
+      historyRef.current = pushHistory(historyRef.current, current, slideId);
+      syncHistorySize();
 
       const next: DeckWithMeta = {
         ...current,
@@ -202,8 +234,35 @@ export function SlidesTab({
       latestDeckRef.current = next;
       onDeckChange(next);
     },
-    [onDeckChange],
+    [onDeckChange, syncHistorySize],
   );
+
+  const applyHistoryStep = useCallback(
+    (direction: "undo" | "redo") => {
+      const current = latestDeckRef.current;
+      if (!current) return;
+      const step =
+        direction === "undo"
+          ? takeUndo(historyRef.current, current)
+          : takeRedo(historyRef.current, current);
+      if (!step) return;
+
+      historyRef.current = step.history;
+      // Images are owned by the server, so undo never rewinds an upload.
+      const next = restoreEditableFields(step.deck, current);
+      latestDeckRef.current = next;
+      onDeckChange(next);
+      syncHistorySize();
+    },
+    [onDeckChange, syncHistorySize],
+  );
+
+  // A different deck version (regeneration, history restore) starts fresh.
+  const deckVersionId = deck?.versionId ?? null;
+  useEffect(() => {
+    historyRef.current = emptyHistory();
+    syncHistorySize();
+  }, [deckVersionId, syncHistorySize]);
 
   const slideImage = useSlideImage(
     projectId,
@@ -283,6 +342,33 @@ export function SlidesTab({
     }
     wasActiveRef.current = active;
   }, [active, saveCurrentDeck]);
+
+  useEffect(() => {
+    if (!active || !editorMode) return;
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey)) return;
+      if (isEditableTarget(event.target)) return;
+      const key = event.key.toLowerCase();
+      if (key === "z" && !event.shiftKey) {
+        event.preventDefault();
+        applyHistoryStep("undo");
+      } else if (key === "y" || (key === "z" && event.shiftKey)) {
+        event.preventDefault();
+        applyHistoryStep("redo");
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [active, editorMode, applyHistoryStep]);
+
+  const { exporting, progress: exportProgress, run: runExport } = useDeckExport({
+    projectId,
+    deck,
+    onNotice: setExportNotice,
+    onUnauthorized: () => router.replace("/signin"),
+  });
 
   const passageSlideId = selectedSlide?.id ?? null;
   const passagesKey = selectedSlide
@@ -644,6 +730,30 @@ export function SlidesTab({
                 <span className="text-xs text-emerald-700">Saved</span>
               )}
 
+              {editorMode ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => applyHistoryStep("undo")}
+                    disabled={historySize.undo === 0}
+                    aria-label="Undo"
+                    title="Undo (Ctrl+Z)"
+                    className="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:text-slate-400"
+                  >
+                    Undo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyHistoryStep("redo")}
+                    disabled={historySize.redo === 0}
+                    aria-label="Redo"
+                    title="Redo (Ctrl+Y)"
+                    className="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:text-slate-400"
+                  >
+                    Redo
+                  </button>
+                </>
+              ) : null}
               <button
                 type="button"
                 onClick={() => void saveCurrentDeck()}
@@ -652,6 +762,21 @@ export function SlidesTab({
               >
                 Save now
               </button>
+              {editorMode ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void saveCurrentDeck().then((saved) => {
+                      if (saved) void runExport();
+                    });
+                  }}
+                  disabled={exporting || deck.slides.length === 0}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
+                >
+                  {exporting ? <Spinner className="h-3.5 w-3.5" /> : null}
+                  Export PPTX
+                </button>
+              ) : null}
             </div>
           </div>
 
@@ -780,21 +905,81 @@ export function SlidesTab({
 
             {selectedSlide ? (
               <>
+                {exportProgress || exportNotice ? (
+                  <div className="space-y-2">
+                    <ExportProgressBar progress={exportProgress} />
+                    {exportNotice ? (
+                      <p
+                        role="status"
+                        className={`rounded-md border px-3 py-2 text-sm ${
+                          exportNotice.startsWith("Exported")
+                            ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                            : "border-red-200 bg-red-50 text-red-800"
+                        }`}
+                      >
+                        {exportNotice}
+                        <button
+                          type="button"
+                          onClick={() => setExportNotice(null)}
+                          className="ml-3 font-medium underline underline-offset-4"
+                        >
+                          Dismiss
+                        </button>
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                {editorMode ? (
+                  <p className="text-xs text-slate-500">
+                    Click the title or a bullet on the slide to edit it. Changes
+                    save automatically.
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-2">
+                    <p className="text-xs text-slate-600">
+                      Review the generated draft here. Use the PPT Editor to
+                      change text, layout, images and diagrams, then export.
+                    </p>
+                    {onOpenEditor ? (
+                      <button
+                        type="button"
+                        onClick={onOpenEditor}
+                        className="rounded-md bg-blue-700 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-800"
+                      >
+                        Open PPT Editor
+                      </button>
+                    ) : null}
+                  </div>
+                )}
+
                 <SlidePreview
                   slide={selectedSlide}
                   theme={activeTheme}
                   pendingImage={slideImage.pending}
+                  editing={
+                    editorMode
+                      ? {
+                          onTitleChange: (title) => handleSlideChange({ title }),
+                          onBulletsChange: (bullets) =>
+                            handleSlideChange({ bullets }),
+                        }
+                      : undefined
+                  }
                 />
 
-                <SlideEditorForm
-                  key={`${deck.deckId}:${selectedSlide.id}`}
-                  projectId={projectId}
-                  projectSubject={projectSubject}
-                  slide={selectedSlide}
-                  onChange={handleSlideChange}
-                  imageController={slideImage}
-                />
+                {editorMode ? (
+                  <SlideEditorForm
+                    key={`${deck.deckId}:${selectedSlide.id}`}
+                    projectId={projectId}
+                    projectSubject={projectSubject}
+                    slide={selectedSlide}
+                    onChange={handleSlideChange}
+                    imageController={slideImage}
+                  />
+                ) : null}
 
+                {!editorMode ? (
                 <section className="rounded-lg border border-slate-200 bg-white p-4">
                   <h3 className="text-sm font-semibold text-slate-900">
                     Regenerate this slide
@@ -862,6 +1047,7 @@ export function SlidesTab({
                     </p>
                   )}
                 </section>
+                ) : null}
 
                 <SlidePassages
                   passages={passages}

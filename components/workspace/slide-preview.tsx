@@ -18,10 +18,67 @@ export interface PendingSlideImage {
   uploading: boolean;
 }
 
+/** When set, the title and main bullet list can be edited directly on the slide. */
+export interface SlideCanvasEditing {
+  onTitleChange: (title: string) => void;
+  onBulletsChange: (bullets: string[]) => void;
+}
+
 interface SlidePreviewProps {
   slide: Slide;
   theme: SlideTheme;
   pendingImage?: PendingSlideImage | null;
+  editing?: SlideCanvasEditing;
+}
+
+/**
+ * Plain-text editable span. It commits on blur only, so typing never
+ * re-renders the slide and the caret stays put. Enter commits instead of
+ * inserting a line break, and pasted text is stripped of formatting.
+ */
+function InlineTextInner({
+  value,
+  onCommit,
+  allowEmpty = false,
+  label,
+}: {
+  value: string;
+  onCommit: (value: string) => void;
+  allowEmpty?: boolean;
+  label: string;
+}) {
+  return (
+    <span
+      contentEditable
+      suppressContentEditableWarning
+      role="textbox"
+      aria-label={label}
+      spellCheck
+      className="break-words rounded-sm outline-none ring-offset-0 hover:bg-black/5 focus:ring-2 focus:ring-blue-500/60"
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          event.currentTarget.blur();
+        }
+      }}
+      onPaste={(event) => {
+        event.preventDefault();
+        const text = event.clipboardData.getData("text/plain").replace(/\s+/g, " ");
+        document.execCommand("insertText", false, text);
+      }}
+      onBlur={(event) => {
+        const next = (event.currentTarget.textContent ?? "").replace(/\s+/g, " ").trim();
+        if (next === value) return;
+        if (!next && !allowEmpty) {
+          event.currentTarget.textContent = value;
+          return;
+        }
+        onCommit(next);
+      }}
+    >
+      {value}
+    </span>
+  );
 }
 
 /** Short stable hash so a changed diagram always remounts its renderer. */
@@ -84,12 +141,22 @@ function PreviewImage({
   );
 }
 
+/** Remounts when the stored value changes so the DOM never drifts from state. */
+function InlineText(props: Parameters<typeof InlineTextInner>[0]) {
+  return <InlineTextInner key={props.value} {...props} />;
+}
+
 /**
- * Read-only 16:9 rendering of the current slide. Sizes use container query
- * units so the same markup stays proportional from the editor pane to a full
- * projector preview. It updates on every keystroke.
+ * 16:9 rendering of the current slide. Sizes use container query units so the
+ * same markup stays proportional from the editor pane to a full projector
+ * preview. It updates on every edit; pass `editing` for direct canvas editing.
  */
-export function SlidePreview({ slide, theme, pendingImage }: SlidePreviewProps) {
+export function SlidePreview({
+  slide,
+  theme,
+  pendingImage,
+  editing,
+}: SlidePreviewProps) {
   const bullets = slide.bullets.filter((point) => point.trim());
   const titleIsTitle = slide.layout === "Title";
   const titleLength = slide.title.trim().length;
@@ -135,7 +202,24 @@ export function SlidePreview({ slide, theme, pendingImage }: SlidePreviewProps) 
               backgroundColor: theme.accent,
             }}
           />
-          <span className="break-words">{point}</span>
+          {editing && items === bullets ? (
+            <InlineText
+              value={point}
+              label={`Bullet ${index + 1}`}
+              allowEmpty
+              onCommit={(text) =>
+                editing.onBulletsChange(
+                  bullets
+                    .map((bullet, bulletIndex) =>
+                      bulletIndex === index ? text : bullet,
+                    )
+                    .filter((bullet) => bullet.trim()),
+                )
+              }
+            />
+          ) : (
+            <span className="break-words">{point}</span>
+          )}
         </li>
       ))}
     </ul>
@@ -456,7 +540,15 @@ export function SlidePreview({ slide, theme, pendingImage }: SlidePreviewProps) 
                 letterSpacing: titleIsTitle ? "0.01em" : 0,
               }}
             >
-              {slide.title.trim() || "Untitled slide"}
+              {editing ? (
+                <InlineText
+                  value={slide.title}
+                  label="Slide title"
+                  onCommit={editing.onTitleChange}
+                />
+              ) : (
+                slide.title.trim() || "Untitled slide"
+              )}
             </h3>
             {theme.headerStyle === "rule" ? (
               <div

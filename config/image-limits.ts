@@ -11,3 +11,9 @@ export const MAX_PROJECT_IMAGE_BYTES = nonNegativeIntEnv(
 );
 /** Vercel serverless request bodies are capped near 4.5 MB; stay below it. */
 export const MAX_IMAGE_UPLOAD_BYTES = 4 * 1024 * 1024;
+
+/** Google image searches (SerpApi) per user per day. Cached repeats do not count. */
+export const MAX_SERP_SEARCHES_PER_DAY = nonNegativeIntEnv(
+  "MAX_SERP_SEARCHES_PER_DAY",
+  20,
+);

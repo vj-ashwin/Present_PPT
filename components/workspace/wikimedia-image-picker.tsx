@@ -24,8 +24,8 @@ interface WikimediaImagePickerProps {
   currentImage?: WikimediaImage | null;
 }
 
-type PickerTab = "wikimedia" | "url" | "stock";
-type SearchField = "wikimedia" | "stock";
+type PickerTab = "wikimedia" | "url" | "stock" | "google";
+type SearchField = "wikimedia" | "stock" | "google";
 type ExternalStatus = "idle" | "loading" | "ok" | "error";
 
 const DISPLAY_LIMIT = 12;
@@ -210,6 +210,13 @@ export function WikimediaImagePicker({
   const [stockError, setStockError] = useState<string | null>(null);
   const [stockSearched, setStockSearched] = useState(false);
 
+  // Google Images (SerpApi), shown only when the server has a key
+  const [googleEnabled, setGoogleEnabled] = useState(false);
+  const [googleResults, setGoogleResults] = useState<WikimediaImage[]>([]);
+  const [googleLoading, setGoogleLoading] = useState(false);
+  const [googleError, setGoogleError] = useState<string | null>(null);
+  const [googleSearched, setGoogleSearched] = useState(false);
+
   // Pasted external URL
   const [externalUrl, setExternalUrl] = useState("");
   const [externalCaption, setExternalCaption] = useState("");
@@ -305,6 +312,35 @@ export function WikimediaImagePicker({
     [handleAuthFailure, projectId, rememberSearch],
   );
 
+  const fetchGoogle = useCallback(
+    async (searchQuery: string) => {
+      const trimmed = searchQuery.trim();
+      if (!trimmed) return;
+
+      setGoogleLoading(true);
+      setGoogleError(null);
+
+      try {
+        const response = await apiFetch(
+          `/api/projects/${projectId}/visuals?action=search-google&q=${encodeURIComponent(trimmed)}&limit=12`,
+        );
+        const data = (await response.json()) as { results?: { images?: WikimediaImage[] } };
+        setGoogleResults(dedupeImages(data.results?.images ?? []));
+        setGoogleSearched(true);
+        setSearchQuery(trimmed);
+        rememberSearch(trimmed);
+      } catch (err) {
+        if (handleAuthFailure(err)) return;
+        setGoogleError(
+          err instanceof Error ? err.message : "Failed to search Google Images",
+        );
+      } finally {
+        setGoogleLoading(false);
+      }
+    },
+    [handleAuthFailure, projectId, rememberSearch],
+  );
+
   // Check optional stock keys and auto-run the suggested keyword search once.
   useEffect(() => {
     let cancelled = false;
@@ -314,9 +350,13 @@ export function WikimediaImagePicker({
         const response = await apiFetch(
           `/api/projects/${projectId}/visuals?action=image-sources`,
         );
-        const data = (await response.json()) as { stock?: StockAvailability };
+        const data = (await response.json()) as {
+          stock?: StockAvailability;
+          google?: boolean;
+        };
         if (!cancelled) {
           setStockAvailability(data.stock ?? { pexels: false, pixabay: false });
+          setGoogleEnabled(Boolean(data.google));
         }
       } catch (err) {
         if (!cancelled && !handleAuthFailure(err)) {
@@ -359,6 +399,20 @@ export function WikimediaImagePicker({
     void fetchStock(trimmed);
   };
 
+  const runGoogleSearch = (value: string) => {
+    const trimmed = value.trim();
+    if (!trimmed) return;
+    setSearchQuery(trimmed);
+    setIsEditingQuery(false);
+    setFocusedSearchField(null);
+    void fetchGoogle(trimmed);
+  };
+
+  const handleGoogleSearch = (event: React.FormEvent) => {
+    event.preventDefault();
+    runGoogleSearch(searchQuery);
+  };
+
   const handleWikimediaSearch = (event: React.FormEvent) => {
     event.preventDefault();
     runWikimediaSearch(searchQuery);
@@ -377,6 +431,8 @@ export function WikimediaImagePicker({
   const handleSuggestionPick = (value: string) => {
     if (activeTab === "stock") {
       runStockSearch(value);
+    } else if (activeTab === "google") {
+      runGoogleSearch(value);
     } else {
       runWikimediaSearch(value);
     }
@@ -578,6 +634,25 @@ export function WikimediaImagePicker({
             }`}
           >
             Stock photos
+          </button>
+        )}
+        {googleEnabled && (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "google"}
+            onClick={() => {
+              setActiveTab("google");
+              setFocusedSearchField(null);
+              setIsEditingQuery(false);
+            }}
+            className={`px-3 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
+              activeTab === "google"
+                ? "border-blue-700 text-blue-700"
+                : "border-transparent text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            Google Images
           </button>
         )}
       </div>
@@ -863,6 +938,72 @@ export function WikimediaImagePicker({
               emptyState("Search free stock photography for clean high-resolution images.")}
           </div>
         )}
+
+        {activeTab === "google" && googleEnabled && (
+          <div className="space-y-4">
+            <form onSubmit={handleGoogleSearch} className="flex gap-2">
+              <div className="relative flex-1">
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setIsEditingQuery(true);
+                  }}
+                  onFocus={() => {
+                    setFocusedSearchField("google");
+                    setIsEditingQuery(false);
+                  }}
+                  onBlur={(e) => handleSearchBlur(e, "google")}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") setFocusedSearchField(null);
+                  }}
+                  placeholder="Search Google Images, e.g. 'OTEC plant diagram'"
+                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                  disabled={googleLoading}
+                  role="combobox"
+                  aria-autocomplete="list"
+                  aria-controls="image-search-suggestions"
+                  aria-expanded={
+                    focusedSearchField === "google" && hasSuggestions
+                  }
+                />
+                {focusedSearchField === "google" && hasSuggestions && (
+                  <SearchSuggestionsDropdown
+                    recent={recentMatches}
+                    suggestions={keywordMatches}
+                    onPick={handleSuggestionPick}
+                  />
+                )}
+              </div>
+              <button
+                type="submit"
+                disabled={googleLoading || !searchQuery.trim()}
+                className="rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
+              >
+                {googleLoading ? <Spinner className="h-4 w-4" /> : "Search"}
+              </button>
+            </form>
+            <p className="text-xs text-slate-500">
+              Results come from Google Images and are third-party. Check you may reuse an image before attaching it; it is copied into your project storage when you attach it.
+            </p>
+            {googleError && <p className="text-sm text-red-600">{googleError}</p>}
+
+            {googleResults.length > 0 && renderGrid(googleResults)}
+
+            {googleLoading && googleResults.length === 0 && (
+              <div className="flex justify-center py-8">
+                <Spinner className="h-6 w-6" />
+              </div>
+            )}
+
+            {!googleLoading && googleSearched && googleResults.length === 0 && !googleError &&
+              emptyState("No Google images found. Try different keywords.")}
+
+            {!googleSearched && googleResults.length === 0 &&
+              emptyState("Search Google Images for diagrams, photos, and illustrations.")}
+          </div>
+        )}
       </div>
 
       {/* Selected summary */}
@@ -930,7 +1071,9 @@ export function WikimediaImagePicker({
       </div>
 
       <div className="px-4 pb-3 text-xs text-slate-500">
-        {activeTab === "stock"
+        {activeTab === "google"
+          ? "Google Images results are third-party: verify reuse rights. The source site is kept as attribution."
+          : activeTab === "stock"
           ? "Stock photos keep their provider license and photographer credit."
           : "Wikimedia images store license and attribution with the slide. External URLs store your credit."}
       </div>

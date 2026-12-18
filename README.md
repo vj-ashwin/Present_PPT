@@ -481,3 +481,7 @@ Both `Plan.md` and `Prompt.md` are the source of truth and must not be edited.
 ## Supabase Storage (slide images)
 
 Slide images are stored in a Supabase Storage bucket. Run `supabase/setup.sql` once in the Supabase SQL editor, then set `SUPABASE_URL` and `SUPABASE_SECRET_KEY` (server-only, never `NEXT_PUBLIC_`) and optionally `SUPABASE_STORAGE_BUCKET` (default `present-ppt-assets`). The GitHub workflow `.github/workflows/supabase-keepalive.yml` pings the `keepalive` table every 3 days; add the `SUPABASE_URL` and `SUPABASE_ANON_KEY` repository secrets.
+
+## Phase 9E: Google Images search and PPT Editor
+
+Set `SERP_API_KEY` (server-only) to enable the **Google Images** tab in the image picker, next to Wikimedia, Paste image URL and Stock photos. Each real search counts against `MAX_SERP_SEARCHES_PER_DAY` (default 20 per user); cached repeats are free and AI quotas are never touched. A picked result is imported into Supabase Storage with a "verify reuse rights" label. The workspace has four tabs: Intake, Outline, PPT Draft and PPT Editor (canvas editing, undo/redo, autosave, citation inspection, Export PPTX).
