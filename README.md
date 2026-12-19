@@ -209,6 +209,18 @@ chunk. Retrieval ranks each embedding provider separately and merges with Recipr
 file source stores a SHA-256 `fileHash`; a duplicate upload is refused, and an unfinished one resumes.
 API errors share one shape: `{ code, message, retryable }` (`error` mirrors `message`).
 
+### Provider key cascade (Phase 10)
+
+Server keys are used in order: T1 (`GEMINI_API_KEY`, `NVIDIA_API_KEY`) for everyone, then T2
+(`User_Gemini_Api_Key`, `NVIDIA_User_API_KEY`) for users and admins, then T3 (`Admin_Gemini_Api_Key`,
+`NVIDIA_Admin_API_KEY`) for verified admins only. A tier that returns a quota error (429) is skipped for
+about a minute (state in `usage_global/key_tiers`); an invalid key is skipped for 10 minutes and flagged
+in Settings (admins). Users who save their own key use only that key and are unlimited. Everyone else
+gets a daily allowance of 3 decks by default (`DAILY_PPT_LIMIT`, never above 5). Env names are
+case-sensitive; set them identically in Vercel. Use a separate Google Cloud project or NVIDIA account
+per tier, otherwise tiers share one quota; a key equal to an earlier tier's is ignored.
+`npm run check:models` probes each tier separately.
+
 ### Source adapter contract
 
 ```ts

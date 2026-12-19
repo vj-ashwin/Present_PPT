@@ -25,6 +25,13 @@ interface SettingsResponse {
   maskedGeminiKey?: string | null;
   hasNvidiaKey?: boolean;
   maskedNvidiaKey?: string | null;
+  keyTiers?: Array<{
+    tier: "T1" | "T2" | "T3";
+    provider: "gemini" | "nvidia";
+    configured: boolean;
+    cooldownSeconds: number;
+    reason: "exhausted" | "invalid-key" | null;
+  }>;
   profile: {
     uid: string;
     name: string | null;
@@ -325,6 +332,18 @@ export default function SettingsPage() {
                 </a>
               </div>
             ) : null}
+            {settings.quota.role === "Free Tier" &&
+            settings.quota.limits &&
+            !isFreeTierFullyDisabled(settings.quota.limits) ? (
+              <p className="mt-2 text-sm text-slate-600">
+                {settings.quota.remaining.pptCount} of{" "}
+                {settings.quota.limits.pptCount} decks left today.{" "}
+                <a href="#api-keys" className="font-medium underline underline-offset-4">
+                  Add your own API key
+                </a>{" "}
+                for unlimited use.
+              </p>
+            ) : null}
             <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3">
               <RemainingMeter quota={settings.quota} action="ppt" />
               <RemainingMeter quota={settings.quota} action="outline" />
@@ -333,6 +352,41 @@ export default function SettingsPage() {
               <RemainingMeter quota={settings.quota} action="aiCall" />
             </div>
           </section>
+
+          {settings.role === "admin" && settings.keyTiers ? (
+            <section aria-labelledby="key-tiers-heading">
+              <h2 id="key-tiers-heading" className="text-base font-semibold text-slate-900">
+                Server key tiers
+              </h2>
+              <p className="mt-1 text-xs text-slate-600">
+                Requests use T1, then T2; only admins reach T3. Keys are never shown.
+              </p>
+              <table className="mt-3 w-full text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200 text-left text-xs text-slate-600">
+                    <th className="py-1 font-medium">Tier</th>
+                    <th className="py-1 font-medium">Provider</th>
+                    <th className="py-1 font-medium">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {settings.keyTiers.map((row) => (
+                    <tr key={`${row.tier}-${row.provider}`} className="border-b border-slate-100">
+                      <td className="py-1.5">{row.tier}</td>
+                      <td className="py-1.5">{row.provider === "gemini" ? "Gemini" : "NVIDIA"}</td>
+                      <td className="py-1.5">
+                        {!row.configured
+                          ? "Not configured"
+                          : row.cooldownSeconds > 0
+                            ? `${row.reason === "invalid-key" ? "Key rejected" : "Quota used"}; retry in ${row.cooldownSeconds}s`
+                            : "Available"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+          ) : null}
 
           <section id="api-keys">
             <h2 className="text-base font-semibold text-slate-900">API keys</h2>

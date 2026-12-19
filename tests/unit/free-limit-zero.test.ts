@@ -114,7 +114,10 @@ beforeEach(() => {
   savedEnv = {};
   for (const key of ENV_KEYS) {
     savedEnv[key] = process.env[key];
-    delete process.env[key];
+    // These tests exercise the zero-limit shutdown; the shipped defaults are
+    // positive, so zero is set explicitly.
+    if (key === "GLOBAL_DAILY_AI_CALL_CAP") delete process.env[key];
+    else process.env[key] = "0";
   }
   vi.resetModules();
 });
@@ -159,16 +162,24 @@ const ADMIN_TOKEN = {
 } as never;
 
 describe("free-tier daily limit configuration", () => {
-  it("defaults every free daily limit to 0 and keeps the global cap at 1000", async () => {
+  it("defaults to a 3-deck free allowance and keeps the global cap at 1000", async () => {
+    for (const key of ENV_KEYS) delete process.env[key];
+    vi.resetModules();
     const limits = await import("@/config/limits");
 
-    expect(limits.DAILY_PPT_LIMIT).toBe(0);
-    expect(limits.DAILY_OUTLINE_LIMIT).toBe(0);
-    expect(limits.DAILY_SOURCE_LIMIT).toBe(0);
-    expect(limits.DAILY_SLIDE_REGENERATIONS).toBe(0);
+    expect(limits.DAILY_PPT_LIMIT).toBe(3);
+    expect(limits.DAILY_OUTLINE_LIMIT).toBe(6);
+    expect(limits.DAILY_SOURCE_LIMIT).toBe(10);
+    expect(limits.DAILY_SLIDE_REGENERATIONS).toBe(10);
     expect(limits.DAILY_AI_CALLS_PER_USER).toBe(0);
     expect(limits.GLOBAL_DAILY_AI_CALL_CAP).toBe(1000);
-    expect(limits.getDailyLimitValues()).toEqual(ZERO_LIMITS);
+  });
+
+  it("never allows more than 5 free decks per day", async () => {
+    process.env.DAILY_PPT_LIMIT = "50";
+    vi.resetModules();
+    const limits = await import("@/config/limits");
+    expect(limits.DAILY_PPT_LIMIT).toBe(5);
   });
 
   it("reads positive env overrides and treats an explicit 0 as blocked", async () => {
@@ -201,7 +212,7 @@ describe("free-tier daily limit configuration", () => {
     "1e3",
     "Infinity",
     "9007199254740992",
-  ])("falls back to 0 for an invalid free-limit env value (%j)", async (raw) => {
+  ])("falls back to the default for an invalid free-limit env value (%j)", async (raw) => {
     for (const key of ENV_KEYS.slice(0, 5)) {
       process.env[key] = raw;
     }
@@ -209,7 +220,13 @@ describe("free-tier daily limit configuration", () => {
 
     const limits = await import("@/config/limits");
 
-    expect(limits.getDailyLimitValues()).toEqual(ZERO_LIMITS);
+    expect(limits.getDailyLimitValues()).toEqual({
+      pptCount: 3,
+      outlineCount: 6,
+      sourceCount: 10,
+      regenCount: 10,
+      aiCalls: 0,
+    });
   });
 });
 

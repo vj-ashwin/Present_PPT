@@ -2,7 +2,7 @@ export const PROVIDERS_BUSY_CODE = "PROVIDERS_BUSY";
 export const INVALID_API_KEY_CODE = "INVALID_API_KEY";
 
 export const PROVIDERS_BUSY_MESSAGE =
-  "The AI service is busy right now. Your daily outline credit was not used. Please try again in a minute.";
+  "The AI service is busy right now. Your daily outline credit was not used. Please try again in a minute. Adding your own API key in Settings avoids the shared limits.";
 
 export class ProvidersUnavailableError extends Error {
   readonly code = PROVIDERS_BUSY_CODE;

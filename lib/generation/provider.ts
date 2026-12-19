@@ -69,6 +69,14 @@ import {
 } from "@/lib/generation/provider-retry";
 import { extractJsonObject } from "@/lib/generation/json-extract";
 import {
+  allowedTiers,
+  cooldownSeconds,
+  getTierKeys,
+  isVerifiedAdminUid,
+  markTierUnavailable,
+  type KeyTier,
+} from "@/lib/generation/key-tiers";
+import {
   GeminiProvider,
   GEMINI_ATTEMPT_TIMEOUT_MS,
 } from "@/lib/generation/providers/gemini";
@@ -91,12 +99,6 @@ export type {
 const MAX_RETRIES_PER_MODEL = 2;
 const RETRY_BASE_DELAY_MS = 500;
 
-function readEnv(name: string): string | undefined {
-  const value = process.env[name]?.trim();
-  if (!value) return undefined;
-  return value.replace(/^["']|["']$/g, "");
-}
-
 function providerLabel(provider: GenerationProviderName): string {
   return provider === "gemini" ? "Gemini" : "NVIDIA NIM";
 }
@@ -111,6 +113,8 @@ function normalizeCallOptions(
 interface ModelCandidate extends GenerationModelConfig {
   apiKey: string;
   ownKey: boolean;
+  /** Which server key tier this key belongs to; undefined for own keys. */
+  tier?: KeyTier;
 }
 
 interface ResolvedCandidates {
@@ -123,28 +127,49 @@ async function resolveModelCandidates(uid?: string): Promise<ResolvedCandidates>
   const config = getGenerationConfig();
   const byok = uid ? await loadByokKeys(uid) : {};
   const byokActive = Boolean(byok.geminiApiKey || byok.nvidiaApiKey);
-  const serverGeminiKey = readEnv("GEMINI_API_KEY");
-  const serverNvidiaKey = readEnv("NVIDIA_API_KEY");
   const candidates: ModelCandidate[] = [];
 
-  for (const entry of config.models) {
-    if (entry.provider === "gemini") {
-      const apiKey = byokActive ? byok.geminiApiKey : serverGeminiKey;
-      if (apiKey) {
-        candidates.push({ ...entry, apiKey, ownKey: byokActive });
+  if (byokActive) {
+    // Own keys are used alone: never a server tier, never a provider the user
+    // did not supply.
+    for (const entry of config.models) {
+      const apiKey =
+        entry.provider === "gemini" ? byok.geminiApiKey : byok.nvidiaApiKey;
+      if (apiKey) candidates.push({ ...entry, apiKey, ownKey: true });
+    }
+    if (candidates.length === 0) {
+      throw new Error(
+        "Your saved API keys do not include a key for the configured generation provider. Update your keys in Settings.",
+      );
+    }
+    return { candidates, byokActive, config };
+  }
+
+  // Server keys: T1, then T2, then (verified admins only) T3. The role is
+  // re-read from the account record, not taken from the caller.
+  const isAdmin = uid ? await isVerifiedAdminUid(uid) : false;
+  let configured = 0;
+  let shortestWait = Number.POSITIVE_INFINITY;
+
+  for (const tier of allowedTiers(isAdmin)) {
+    const keys = getTierKeys(tier);
+    for (const entry of config.models) {
+      const apiKey = keys[entry.provider];
+      if (!apiKey) continue;
+      configured += 1;
+      const wait = await cooldownSeconds(tier, entry.provider);
+      if (wait > 0) {
+        shortestWait = Math.min(shortestWait, wait);
+        continue;
       }
-    } else {
-      const apiKey = byokActive ? byok.nvidiaApiKey : serverNvidiaKey;
-      if (apiKey) {
-        candidates.push({ ...entry, apiKey, ownKey: byokActive });
-      }
+      candidates.push({ ...entry, apiKey, ownKey: false, tier });
     }
   }
 
   if (candidates.length === 0) {
-    if (byokActive) {
-      throw new Error(
-        "Your saved API keys do not include a key for the configured generation provider. Update your keys in Settings.",
+    if (configured > 0) {
+      throw new ProvidersUnavailableError(
+        Number.isFinite(shortestWait) ? shortestWait : DEFAULT_RETRY_AFTER_SECONDS,
       );
     }
     throw new Error(
@@ -154,7 +179,6 @@ async function resolveModelCandidates(uid?: string): Promise<ResolvedCandidates>
 
   return { candidates, byokActive, config };
 }
-
 function logProviderFailure(entry: {
   provider: GenerationProviderName;
   model: string;
@@ -163,6 +187,7 @@ function logProviderFailure(entry: {
   attempt: number;
   requestId?: string;
   kind: ProviderFailureKind;
+  tier?: KeyTier;
 }): void {
   console.warn(
     JSON.stringify({
@@ -174,12 +199,9 @@ function logProviderFailure(entry: {
       attempt: entry.attempt,
       requestId: entry.requestId ?? null,
       kind: entry.kind,
+      tier: entry.tier ?? "own",
     }),
   );
-}
-
-function providerLabelFromCandidate(candidate: ModelCandidate): string {
-  return providerLabel(candidate.provider);
 }
 
 /**
@@ -204,10 +226,16 @@ export async function generateWithFallback(
   let attemptedAny = false;
   let firstFailure: string | undefined;
   let maxRetryAfterSeconds = 0;
+  let invalidServerKeys = 0;
+  let lastInvalidLabel = "The provider";
+  // Tier/provider pairs found exhausted or invalid during this call.
+  const skippedKeys = new Set<string>();
 
   for (let index = 0; index < candidates.length; index += 1) {
     const candidate = candidates[index];
     if (!candidate) continue;
+    const keyId = candidate.tier ? `${candidate.tier}_${candidate.provider}` : null;
+    if (keyId && skippedKeys.has(keyId)) continue;
 
     const loopNow = Date.now();
     const globalRemaining = deadlineAt - loopNow;
@@ -282,6 +310,7 @@ export async function generateWithFallback(
           attempt: attemptNumber,
           requestId: options.requestId,
           kind: failure.kind,
+          tier: candidate.tier,
         });
 
         const summary = `${candidate.provider} ${candidate.model} (${failure.code})`;
@@ -292,9 +321,14 @@ export async function generateWithFallback(
           if (candidate.ownKey) {
             throw new InvalidProviderKeyError(providerLabel(candidate.provider));
           }
-          throw new Error(
-            `${providerLabelFromCandidate(candidate)} rejected the server API key. Check the server configuration.`,
-          );
+          // A bad server key must not stop the cascade: skip it and move on.
+          invalidServerKeys += 1;
+          lastInvalidLabel = providerLabel(candidate.provider);
+          if (candidate.tier && keyId) {
+            skippedKeys.add(keyId);
+            await markTierUnavailable(candidate.tier, candidate.provider, "invalid-key");
+          }
+          break;
         }
 
         if (failure.kind === "model-missing") {
@@ -308,11 +342,27 @@ export async function generateWithFallback(
         }
 
         anyRetryableFailure = true;
+
+        // A 429 that survives the retries means this tier is spent: remember it
+        // for other requests and let the next tier take over.
+        const spent = failure.status === 429 && candidate.tier && keyId;
+        const markSpent = async () => {
+          if (!spent || !candidate.tier || !keyId) return;
+          skippedKeys.add(keyId);
+          await markTierUnavailable(
+            candidate.tier,
+            candidate.provider,
+            "exhausted",
+            failure.retryAfterSeconds ?? undefined,
+          );
+        };
+
         if (failure.retryAfterSeconds && failure.retryAfterSeconds > maxRetryAfterSeconds) {
           maxRetryAfterSeconds = failure.retryAfterSeconds;
         }
 
         if (attemptIndex >= MAX_RETRIES_PER_MODEL) {
+          await markSpent();
           break;
         }
 
@@ -324,12 +374,23 @@ export async function generateWithFallback(
         const afterFailureNow = Date.now();
         const remainingAfter = Math.min(modelDeadlineAt, deadlineAt) - afterFailureNow;
         if (remainingAfter - delayMs < MIN_GENERATION_ATTEMPT_BUDGET_MS) {
+          await markSpent();
           break;
         }
 
         await sleep(delayMs);
       }
     }
+  }
+
+  if (
+    invalidServerKeys > 0 &&
+    !anyRetryableFailure &&
+    failures.length === invalidServerKeys
+  ) {
+    throw new Error(
+      `${lastInvalidLabel} rejected the server API key. Check the server configuration.`,
+    );
   }
 
   if (anyRetryableFailure || failures.length > 0) {

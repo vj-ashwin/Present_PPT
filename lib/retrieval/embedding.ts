@@ -7,6 +7,14 @@ import type {
 } from "@/lib/projects/types";
 import { planEmbeddingBatches } from "@/lib/retrieval/batching";
 import { loadByokKeys } from "@/lib/auth/byok";
+import {
+  allowedTiers,
+  cooldownSeconds,
+  getTierKeys,
+  isVerifiedAdminUid,
+  markTierUnavailable,
+  type KeyTier,
+} from "@/lib/generation/key-tiers";
 
 const DEFAULT_GEMINI_EMBEDDING_MODEL = "gemini-embedding-001";
 const GEMINI_EMBEDDING_DIMENSIONS = 768;
@@ -68,38 +76,64 @@ export function getNvidiaEmbeddingModel(): string {
   return readEnv("NVIDIA_EMBEDDING_MODEL") ?? DEFAULT_NVIDIA_EMBEDDING_MODEL;
 }
 
-async function resolveEmbeddingKeys(uid?: string): Promise<{
+interface EmbeddingKeySet {
   geminiKey?: string;
   nvidiaKey?: string;
   byokActive: boolean;
-}> {
-  if (!uid) {
-    return {
-      geminiKey: readEnv("GEMINI_API_KEY"),
-      nvidiaKey: readEnv("NVIDIA_API_KEY"),
-      byokActive: false,
-    };
-  }
-
-  const byok = await loadByokKeys(uid);
-  const byokActive = Boolean(byok.geminiApiKey || byok.nvidiaApiKey);
-  if (byokActive) {
-    // Own-key users are strictly isolated to the keys they saved. They never
-    // fall back to the owner's server keys or to a provider they did not supply.
-    return {
-      geminiKey: byok.geminiApiKey,
-      nvidiaKey: byok.nvidiaApiKey,
-      byokActive: true,
-    };
-  }
-
-  return {
-    geminiKey: readEnv("GEMINI_API_KEY"),
-    nvidiaKey: readEnv("NVIDIA_API_KEY"),
-    byokActive: false,
-  };
+  /** Server key tier, or undefined for the user's own keys. */
+  tier?: KeyTier;
 }
 
+/**
+ * Key sets in the order they should be tried. Own-key users get exactly their
+ * own keys. Everyone else gets T1, then T2, then T3 for verified admins; a
+ * tier whose keys are cooling down after a quota error is left out.
+ */
+async function resolveEmbeddingKeySets(uid?: string): Promise<EmbeddingKeySet[]> {
+  if (uid) {
+    const byok = await loadByokKeys(uid);
+    if (byok.geminiApiKey || byok.nvidiaApiKey) {
+      // Own-key users are strictly isolated to the keys they saved. They never
+      // fall back to the server keys or to a provider they did not supply.
+      return [
+        {
+          geminiKey: byok.geminiApiKey,
+          nvidiaKey: byok.nvidiaApiKey,
+          byokActive: true,
+        },
+      ];
+    }
+  }
+
+  const isAdmin = uid ? await isVerifiedAdminUid(uid) : false;
+  const sets: EmbeddingKeySet[] = [];
+  for (const tier of allowedTiers(isAdmin)) {
+    const keys = getTierKeys(tier);
+    const geminiKey =
+      keys.gemini && (await cooldownSeconds(tier, "gemini")) === 0
+        ? keys.gemini
+        : undefined;
+    const nvidiaKey =
+      keys.nvidia && (await cooldownSeconds(tier, "nvidia")) === 0
+        ? keys.nvidia
+        : undefined;
+    if (geminiKey || nvidiaKey) {
+      sets.push({ geminiKey, nvidiaKey, byokActive: false, tier });
+    }
+  }
+  return sets;
+}
+
+function isTierExhaustedError(error: unknown): boolean {
+  const message = errorText(error);
+  return /quota|RESOURCE_EXHAUSTED|\b429\b|rate.?limit/i.test(message);
+}
+
+async function markSetExhausted(set: EmbeddingKeySet): Promise<void> {
+  if (!set.tier) return;
+  if (set.geminiKey) await markTierUnavailable(set.tier, "gemini", "exhausted");
+  if (set.nvidiaKey) await markTierUnavailable(set.tier, "nvidia", "exhausted");
+}
 function missingEmbeddingKeyMessage(
   provider: "gemini" | "nvidia",
   byokActive: boolean,
@@ -388,7 +422,34 @@ export async function embedTexts(
     throw new Error("A source chunk was empty; no chunks were saved.");
   }
 
-  const keys = await resolveEmbeddingKeys(uid);
+  const keySets = await resolveEmbeddingKeySets(uid);
+  if (keySets.length === 0) {
+    throw new Error(
+      "The shared AI capacity is busy right now. Try again in a minute, or add your own API key in Settings.",
+    );
+  }
+
+  let lastError: unknown;
+  for (let index = 0; index < keySets.length; index += 1) {
+    const keySet = keySets[index];
+    if (!keySet) continue;
+    try {
+      return await embedWithKeys(cleaned, texts.length, options, keySet);
+    } catch (error) {
+      lastError = error;
+      if (!keySet.tier || !isTierExhaustedError(error)) throw error;
+      await markSetExhausted(keySet);
+    }
+  }
+  throw lastError;
+}
+
+async function embedWithKeys(
+  cleaned: string[],
+  expectedCount: number,
+  options: EmbedTextsOptions,
+  keys: EmbeddingKeySet,
+): Promise<EmbeddedText[]> {
   const geminiKey = keys.geminiKey;
   const nvidiaKey = keys.nvidiaKey;
   const hasGeminiKey = Boolean(geminiKey);
@@ -460,7 +521,7 @@ export async function embedTexts(
     });
   }
 
-  if (results.length !== texts.length) {
+  if (results.length !== expectedCount) {
     throw new Error(
       "The embedding providers returned a different number of embeddings than chunks. No chunks were saved.",
     );
@@ -482,8 +543,40 @@ export async function embedQuery(
     throw new Error("Query text is empty; cannot embed.");
   }
 
-  const keys = await resolveEmbeddingKeys(uid);
+  const allSets = await resolveEmbeddingKeySets(uid);
+  const keySets = allSets.filter((set) =>
+    provider === "nvidia" ? Boolean(set.nvidiaKey) : Boolean(set.geminiKey),
+  );
+  if (keySets.length === 0) {
+    throw new Error(
+      allSets.length === 0
+        ? "The shared AI capacity is busy right now. Try again in a minute, or add your own API key in Settings."
+        : missingEmbeddingKeyMessage(provider, allSets[0]?.byokActive ?? false),
+    );
+  }
 
+  let lastError: unknown;
+  for (const keySet of keySets) {
+    try {
+      return await embedQueryWithKeys(trimmed, provider, keySet);
+    } catch (error) {
+      lastError = error;
+      if (!keySet.tier || !isTierExhaustedError(error)) throw error;
+      if (provider === "nvidia" && keySet.nvidiaKey) {
+        await markTierUnavailable(keySet.tier, "nvidia", "exhausted");
+      } else if (keySet.geminiKey) {
+        await markTierUnavailable(keySet.tier, "gemini", "exhausted");
+      }
+    }
+  }
+  throw lastError;
+}
+
+async function embedQueryWithKeys(
+  trimmed: string,
+  provider: EmbeddingProvider,
+  keys: EmbeddingKeySet,
+): Promise<QueryEmbedding> {
   if (provider === "nvidia") {
     if (!keys.nvidiaKey) {
       throw new Error(missingEmbeddingKeyMessage("nvidia", keys.byokActive));

@@ -92,30 +92,43 @@ async function main() {
     return;
   }
 
-  const geminiKey = readKey("GEMINI_API_KEY");
-  const nvidiaKey = readKey("NVIDIA_API_KEY");
   const nvidiaBaseUrl = getNvidiaBaseUrl();
   let failed = false;
 
-  for (const entry of models) {
-    let result;
-    if (entry.provider === "gemini") {
-      result = geminiKey
-        ? await probeGemini(geminiKey, entry.model)
-        : { ok: false, detail: "missing GEMINI_API_KEY" };
-    } else {
-      result = nvidiaKey
-        ? await probeNvidia(nvidiaKey, entry.model, nvidiaBaseUrl)
-        : { ok: false, detail: "missing NVIDIA_API_KEY" };
+  // Same env names as lib/generation/key-tiers.ts. A tier with no keys is
+  // reported as skipped, not failed, because T2/T3 are optional.
+  const tiers = [
+    { tier: "T1", gemini: "GEMINI_API_KEY", nvidia: "NVIDIA_API_KEY" },
+    { tier: "T2", gemini: "User_Gemini_Api_Key", nvidia: "NVIDIA_User_API_KEY" },
+    { tier: "T3", gemini: "Admin_Gemini_Api_Key", nvidia: "NVIDIA_Admin_API_KEY" },
+  ];
+
+  for (const { tier, gemini, nvidia } of tiers) {
+    const geminiKey = readKey(gemini);
+    const nvidiaKey = readKey(nvidia);
+    if (!geminiKey && !nvidiaKey) {
+      console.log(`SKIP ${tier} (no keys configured)`);
+      continue;
     }
 
-    const suffix = result.ok ? "" : ` (${result.detail})`;
-    console.log(
-      `${result.ok ? "OK" : "FAIL"} ${entry.provider} ${entry.model}${suffix}`,
-    );
-    if (!result.ok) failed = true;
-  }
+    for (const entry of models) {
+      const key = entry.provider === "gemini" ? geminiKey : nvidiaKey;
+      if (!key) {
+        console.log(`SKIP ${tier} ${entry.provider} ${entry.model} (no key)`);
+        continue;
+      }
+      const result =
+        entry.provider === "gemini"
+          ? await probeGemini(key, entry.model)
+          : await probeNvidia(key, entry.model, nvidiaBaseUrl);
 
+      const suffix = result.ok ? "" : ` (${result.detail})`;
+      console.log(
+        `${result.ok ? "OK" : "FAIL"} ${tier} ${entry.provider} ${entry.model}${suffix}`,
+      );
+      if (!result.ok) failed = true;
+    }
+  }
   if (failed) process.exitCode = 1;
 }
 

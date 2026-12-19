@@ -21,21 +21,28 @@ export function nonNegativeIntEnv(name: string, fallback: number): number {
   return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : fallback;
 }
 
-export const DAILY_PPT_LIMIT = nonNegativeIntEnv(
-  "DAILY_PPT_LIMIT",
-  FREE_TIER_LIMIT_DEFAULT,
+/**
+ * Users on the site's shared keys get a small daily allowance: 3 decks by
+ * default, never more than 5. Admins and users with their own key are
+ * unlimited and are not governed by these numbers. An explicit 0 still turns
+ * the action off for free users.
+ */
+export const DEFAULT_FREE_PPT_LIMIT = 3;
+export const MAX_FREE_PPT_LIMIT = 5;
+
+export function clampFreePptLimit(value: number): number {
+  return Math.min(MAX_FREE_PPT_LIMIT, Math.max(0, value));
+}
+
+export const DAILY_PPT_LIMIT = clampFreePptLimit(
+  nonNegativeIntEnv("DAILY_PPT_LIMIT", DEFAULT_FREE_PPT_LIMIT),
 );
-export const DAILY_OUTLINE_LIMIT = nonNegativeIntEnv(
-  "DAILY_OUTLINE_LIMIT",
-  FREE_TIER_LIMIT_DEFAULT,
-);
-export const DAILY_SOURCE_LIMIT = nonNegativeIntEnv(
-  "DAILY_SOURCE_LIMIT",
-  FREE_TIER_LIMIT_DEFAULT,
-);
+// Enough supporting actions to finish the allowed decks.
+export const DAILY_OUTLINE_LIMIT = nonNegativeIntEnv("DAILY_OUTLINE_LIMIT", 6);
+export const DAILY_SOURCE_LIMIT = nonNegativeIntEnv("DAILY_SOURCE_LIMIT", 10);
 export const DAILY_SLIDE_REGENERATIONS = nonNegativeIntEnv(
   "DAILY_SLIDE_REGENERATIONS",
-  FREE_TIER_LIMIT_DEFAULT,
+  10,
 );
 export const DAILY_AI_CALLS_PER_USER = nonNegativeIntEnv(
   "DAILY_AI_CALLS_PER_USER",

@@ -20,6 +20,13 @@ vi.mock("@google/genai", () => ({
   },
 }));
 
+vi.mock("@/lib/generation/key-tiers", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/generation/key-tiers")>()),
+  isVerifiedAdminUid: async () => false,
+  cooldownSeconds: async () => 0,
+  markTierUnavailable: async () => undefined,
+}));
+
 vi.mock("@/lib/auth/byok", () => ({
   loadByokKeys: mocks.loadByokKeys,
   hasByokKey: vi.fn(async () => false),
