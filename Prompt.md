@@ -427,29 +427,143 @@ Read AGENTS.md, Plan.md and Prompt.md first. Check the branch; keep output compa
 3. PPT Editor: edit text, bullets, layout, image and diagram in the page, undo/redo, autosave,
    citation inspection, and Export PPTX from the same tab. Preview and export share one layout
    engine so they match.
-4. Tests: search provider mock, cap enforcement, import safety, editor state, export parity.
-5. Run typecheck, lint, test, build. Commit locally: "feat(phase-9e): add image search and PPT editor".
+4. Site icon: add the project icon via `app/icon.png` (or `icon.svg`) and `app/apple-icon.png` so the
+   browser tab and title bar show it; legible at 16x16, one accent colour, same mark in the header.
+   Check it in Edge and Chrome.
+5. Tests: search provider mock, cap enforcement, import safety, editor state, export parity.
+6. Run typecheck, lint, test, build. Commit locally: "feat(phase-9e): add image search and PPT editor".
    STOP and wait for my approval before pushing.
 
-## Prompt - Phase 9F: Professional UI polish (webpage and PPT)
+## Prompt - Phase 9F: UI/PPTX Polish & Import Theme Fix
 
-Do not start until 9E is approved.
+Read AGENTS.md and Plan.md "Phase 9F" (9F.1-9F.4) first. Do not start until 9E is approved. Work on
+a feature branch; keep output compact. Do not add dependencies without asking.
 
-1. Webpage: consistent spacing and type scale, one accent colour, less clutter, clear empty, loading
-   and error states, light and dark verified.
-2. PPT: cleaner templates, consistent margins, auto-fit text, aligned columns, contained images,
-   no overlaps.
-3. Acceptance: review preview and exported .pptx for every layout with long text, images and
-   diagrams; no overflow or misalignment.
-4. Run typecheck, lint, test, build. Commit locally: "feat(phase-9f): polish webpage and PPT design".
-   STOP and wait for my approval before pushing.
+1. **Import Theme fix** (`lib/design/pptx-theme.ts`, `components/workspace/slides-tab.tsx`,
+   `components/workspace/slide-preview.tsx`):
+   - Find the theme through `ppt/presentation.xml` → first slide master → `slideMaster1.xml.rels` →
+     theme. Do not pick the theme by sorted file name.
+   - When the scheme is the stock Office scheme, get the colours from the actual slides: the
+     `p:bg` fill in slide 1, then its layout, then the master; the most common large-shape
+     `srgbClr` fills; the title run colour; and `a:latin` typefaces in slides 1-5. Infer
+     `headerStyle` (bar/side/rule) from thin edge rectangles.
+   - Name the theme after the file unless `<a:theme name>` is not "Office Theme".
+   - If no custom colours are found, show a visible warning and do not apply the theme.
+   - Show swatches and font names before applying, with Apply / Cancel buttons. Put the
+     error/notice next to the theme controls.
+   - Remove `theme.name` from the preview footer, or add the same footer to the export.
+   - Add `tests/unit/pptx-theme.test.ts` (jsdom environment for this file). Cover: round-trip of
+     a deck exported by `buildPptxBuffer` in each built-in theme (colour ΔE ≤ 5, font names
+     match), stock Office warning, theme10 vs theme2 relationship lookup, corrupt zip, and no theme.
+2. **PPTX export** (`lib/export/pptx.ts`, `lib/design/slide-themes.ts`):
+   - Normalise every colour without `#` (lines ~394, 408, 522, 532).
+   - Use the single font `Consolas` for equations.
+   - Fix the breadcrumb/title overlap (title y 0.80, h 0.60; rule y 1.45).
+   - Give tables a dynamic `rowH`, a 12-14 pt font and a continuation slide when they overflow.
+   - Replace the failed-image placeholder with a full-width text reflow plus an export warning.
+   - Add a slide master per theme with a title placeholder and slide number.
+   - Apply the `fitFontSize` estimate to titles, subtitles, callouts and cover cards (14 pt
+     minimum for body text).
+   - Derive the border colour from the theme.
+   - Use a fixed grid for the cover slide.
+   - Agenda items: text colour, normal weight, accent number chip.
+   - Reserve space for the equation before sizing cards and visuals.
+   - Show source titles in speaker-note citations.
+   - Rasterise Mermaid diagrams at 2×.
+   - Add attribution under images.
+   - Move the shared layout geometry into one module used by both preview and export.
+3. **Web UI** (`app/globals.css`, `components/workspace/*`, `components/ui/*`, `app/**/page.tsx`):
+   - Add semantic colour tokens and cover the missing dark-mode classes (blue-100/200/300,
+     amber-100, red-100/300, emerald-200, emerald-50/100 text). Remove the white text that
+     `.bg-blue-700` forces.
+   - Shared `<Alert>`, `<Button>` (primary/secondary/ghost/destructive) and status-chip components.
+   - Type and spacing scale per Plan 9F.2 #5.
+   - Wider theme select with swatches, plus a focusable Import button.
+   - Minimum editor width, right pane collapses automatically below 1280px, sticky mobile pane
+     switcher.
+   - Slide list: selected outline and ↑/↓ keyboard navigation.
+   - Empty and locked states get action buttons.
+   - Splitters get `role="separator"` and keyboard resize.
+   - Respect `prefers-reduced-motion`.
+   - Confirmation modals with focus trap.
+   - Label contrast of at least 4.5:1.
+   - Keep the AGENTS.md §6 design language: no gradients, emoji or decorative animation.
+4. **Verify:**
+   - `npm run typecheck`, `npm run lint`, `npm run test`, `npm run build`.
+   - Playwright: screenshot `/`, `/signin`, `/dashboard`, `/settings` and `/projects/[id]` (Intake,
+     Outline, Slides; panes open and closed) in Light, Dark and System at 375, 768, 1280 and
+     1920px. Import a .pptx exported by this app and check that the theme is applied in the
+     preview and survives a reload. Import a stock Office .pptx and check the warning.
+   - Manual: export a deck covering every layout, long text, a 7-row table, an image, a failed
+     image, a Mermaid diagram and an equation. Open it in PowerPoint and check: no repair prompt,
+     no overlaps or overflow, the title shows in Outline view, and it matches the preview.
+5. Commit locally: "Phase 9F completed" only after my approval. STOP, summarise, and wait for my
+   approval before pushing.
 
 
-Phase 10A: Public site foundation (legal pages, guides, SEO, ads.txt)
+## Prompt - Phase 11: Admin panel (users, usage, logs, controls)
 
-Run only after Phase 9 is approved and pushed, and after the custom domain is connected.
+Run only after Phase 10 is tested, approved and pushed. Branch: `phase-11` (never `main`).
+Read the "Phase 11 - Admin panel" section of Plan.md first; it is the detailed spec.
 
-Implement Phase 10A: a public, crawlable content layer for Google AdSense eligibility.
+Implement Phase 11 in three steps. Stop after each step, summarise, and wait for my approval.
+
+STEP 11A - Data, logging and enforcement (no UI yet)
+1. Server-only collections: `admin_users/{uid}` (status, block reason/until, limit overrides,
+   own-key-only flag, running totals, lastActiveAt), `activity_logs/{id}` (uid, event, outcome, tier,
+   provider, model, durationMs, errorCode, projectId, createdAt, expiresAt) and `admin_audit/{id}`,
+   plus `admin_settings/global` (logRetentionDays, default 30). `expiresAt` = createdAt +
+   logRetentionDays at write time. Add Firestore rules that deny all client access to them, with tests.
+2. Log one event per user action outcome (sign-in, source added/failed/removed, outline, deck,
+   regenerate, export, quota blocked, provider failure, key-tier switch). Never log content,
+   prompts, tokens or keys; reuse the existing redaction.
+3. Update `admin_users/{uid}` totals inside the existing quota transaction (no extra reads).
+4. `assertUserAllowed(uid, action)`: runs before quota reservation and before any provider call in
+   every AI and ingestion route; ~30 s cache. Export, viewing and manual editing stay allowed for
+   blocked users (they make no AI call). Blocked users get
+   `{ code: "USER_BLOCKED", message, retryable: false }`. Per-user limit overrides plug into
+   `reserveQuota`; "own key only" removes T1-T3 from the Phase 10 cascade for that user.
+5. Tests: blocked, temporary block (active/expired), own-key-only, custom limits, log redaction.
+
+STEP 11B - Read-only admin panel
+1. `/admin` page and an "Admin" navbar link shown only when the server reports a verified admin.
+   Every `/api/admin/*` route re-verifies (ID token, email_verified, admin list) and returns 404 to
+   anyone else.
+2. Tabs: Overview (today's totals, failures, key-tier status moved here from Settings), Users
+   (paginated 25 per page, search by email, filter by role/status, sort by usage), User detail drawer
+   (30-day usage, overrides, block state, has-own-key yes/no, project titles with per-project counts,
+   recent events),
+   Logs (filters: user, event, outcome, date), Audit.
+3. Metadata, project titles and counts only: no document text, prompts, slide content or API keys.
+   Update the privacy policy text to say admins can see project titles and usage.
+4. Loading, empty, error and success states; design language from AGENTS.md section 6.
+
+STEP 11C - Controls
+1. Per user: block AI usage, temporary block (1 h / 1 day / 7 days / custom), suspend account
+   (Firebase Auth disabled + revoke tokens), sign out everywhere, custom daily limits, own-key-only,
+   grant extra credits for today, reset today's usage, remove saved API key, delete user data,
+   remove user (data + Auth account).
+2. Global: pause free generation, runtime free limits, global daily cap, maintenance banner,
+   clear a key-tier cooldown, email/domain denylist, log retention (7 / 30 / 90 / custom days,
+   default 30) with an "apply to existing logs" action.
+3. Every control: reason required, `admin_audit` entry with before/after, clear message to the
+   affected user. Destructive actions use the existing ConfirmDialog with type-the-email
+   confirmation and run as resumable batches. Refuse actions on self or another admin.
+4. Tests for every `/api/admin/*` route (admin allowed, non-admin 404, unverified 404), self/admin
+   protection, audit entries, and that delete removes every subcollection including `embeddings`.
+
+FOR EVERY STEP
+- No new dependencies without asking. Spark plan: paginate, use summary docs, one log write per
+  action, admin-set retention enforced via TTL or one daily Vercel cron (ask before adding the cron).
+- Run typecheck, lint, test and build. Update README (admin collections, retention, env).
+- Commit locally as "Phase 11 completed" only after my approval of step 11C; STOP and wait for my
+  approval before pushing.
+
+Phase 12A: Public site foundation (legal pages, guides, SEO, ads.txt)
+
+Run only after Phase 11 is approved and pushed, and after the custom domain is connected.
+
+Implement Phase 12A: a public, crawlable content layer for Google AdSense eligibility.
 Do NOT add any ad code in this phase. Keep output compact.
 
 RULES (AdSense policy): no ads or ad scripts on /signin, /settings, /projects/*, admin, modals,
@@ -484,11 +598,11 @@ or loading/export screens. Public pages only, and only content-rich ones.
 8. Run typecheck, lint, test, build. Commit locally:
    "feat(public): add legal pages, guides, sitemap, robots and ads.txt scaffolding".
    STOP and wait for my approval before `git push`.
-Prompt 5 - Phase 10C: AdSlot, consent and role-aware ad rules
+Prompt 5 - Phase 12C: AdSlot, consent and role-aware ad rules
 
 Run after you have written the guides, set up Google's Privacy & messaging (consent) in your AdSense account, and want to submit.
 
-Implement Phase 10C: policy-safe ad placement. Keep output compact.
+Implement Phase 12C: policy-safe ad placement. Keep output compact.
 
 CONFIG: `src/config/ads.ts` with ADS_ALLOWED_ROUTE_PATTERNS = ["/guides/*", "/gallery/*"],
 MIN_WORDS_FOR_ADS = 600, slot ids from env. Env vars: NEXT_PUBLIC_ADSENSE_CLIENT_ID,

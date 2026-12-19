@@ -69,10 +69,7 @@ Before writing any code, read:
    documented APIs and the provided fallbacks only.
 10. **Leave the repo runnable.** After every phase, `npm run dev`, `npm run build`, and
     `npm run lint` must pass, and the phase's own flow must be manually testable.
-11. **Push only after approval.** When the user confirms a phase is tested and approved, commit and
-    push the verified work. Use `Phase N completed` for the phase's approval commit. For follow-up
-    fixes to an already-approved phase, use `Phase N bug fixed`. Never use random or auto-generated
-    commit names.
+11. **Push only after approval.** Never push until the user explicitly approves local testing and the push. When the user confirms a phase is tested and approved, commit and push the verified work. Use `Phase N completed` for the phase's approval commit. For follow-up fixes to an already-approved phase, use `Phase N bug fixed`. Never use random or auto-generated commit names. For unapproved feature work, use a non-production feature branch and do not push until the user separately approves both local testing and the push.
 12. **Use `Prompt.md` as the phase-by-phase coding prompt.** Before starting any phase, read the
     corresponding Phase section in `Prompt.md` and use it as the authoritative specification for
     that phase's implementation. The `Plan.md` provides architectural context and UI architecture
