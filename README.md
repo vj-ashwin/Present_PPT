@@ -227,10 +227,8 @@ Server-only collections (no client rules, so the catch-all deny applies): `admin
 state, per-user limit overrides, own-key-only flag, running totals, `lastActiveAt`) with a `daily/{date}`
 subcollection of per-day counts, `activity_logs/{id}`, `admin_audit/{id}` and `admin_settings/global`
 (`logRetentionDays`, default 30; `pauseFreeGeneration`). Logs store short codes and ids only, never
-content, prompts, tokens or keys, and carry `expiresAt = createdAt + retention`. The TTL policy on
-`activity_logs.expiresAt` lives in `firestore.indexes.json`; deploy it with
-`npx firebase-tools deploy --only firestore:indexes` (Firestore deletes expired logs within about 24-72 hours,
-and TTL deletions count toward the Spark delete quota).
+content, prompts, tokens or keys, and carry `expiresAt = createdAt + retention`. Spark has no TTL (the policy API needs billing), so expired logs are purged in batches of 200 when an admin opens the overview. Deploy the log indexes in
+`firestore.indexes.json` with `npx firebase-tools deploy --only firestore:indexes --project <your-project-id>`.
 `reserveQuota` and `assertFreeActionEnabled` run `assertUserAllowed` before any reservation or provider
 call: blocked users get `USER_BLOCKED`, own-key-only users `OWN_KEY_REQUIRED`, and users on shared keys
 `FREE_GENERATION_PAUSED` while the global pause is on. Admins are never restricted. Viewing, editing and

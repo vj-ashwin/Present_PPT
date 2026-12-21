@@ -1,4 +1,3 @@
-import { getTierStatuses } from "@/lib/generation/key-tiers";
 import { NextResponse, type NextRequest } from "next/server";
 import {
   ApiError,
@@ -108,7 +107,6 @@ export async function GET(request: NextRequest) {
           configured: quota.limits,
         },
         // Per-tier key status is shown to admins only; it never includes a key.
-        ...(role === "admin" ? { keyTiers: await getTierStatuses() } : {}),
         hasGeminiKey: Boolean(geminiApiKey),
         maskedGeminiKey: geminiApiKey ? maskApiKey(geminiApiKey) : null,
         hasNvidiaKey: Boolean(nvidiaApiKey),

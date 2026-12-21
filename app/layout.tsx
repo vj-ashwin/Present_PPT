@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { AdminLink } from "@/components/ui/admin-link";
 import { AuthButton } from "@/components/ui/auth-button";
 import { BrandMark } from "@/components/ui/brand-mark";
 import { QuotaChip } from "@/components/ui/quota-chip";
@@ -51,6 +52,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               </div>
               <div className="flex shrink-0 items-center gap-2">
                 <QuotaChip />
+                <AdminLink />
                 <SettingsLink />
                 <AuthButton />
               </div>

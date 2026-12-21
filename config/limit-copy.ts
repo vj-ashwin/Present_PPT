@@ -90,6 +90,8 @@ export function formatPublicFreeTierCopy(limits: Partial<LimitCounters>): string
   const unavailable: string[] = [];
 
   for (const action of QUOTA_ACTIONS) {
+    // AI calls are an internal safeguard, not a limit users plan around.
+    if (action === "aiCall") continue;
     const field = QUOTA_ACTION_FIELD[action];
     const value = counterValue(limits, field);
     if (value === 0) {

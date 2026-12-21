@@ -70,7 +70,7 @@ function createFakeDb(initial: Record<string, DocData>) {
         const existing = docs.get(write.path) ?? {};
         docs.set(write.path, { ...existing, ...write.data });
         // Admin-panel summaries are asserted in admin-access tests, not here.
-          if (!write.path.includes("admin_users")) writes.push(write);
+          if (!/admin_(users|daily)/.test(write.path)) writes.push(write);
       }
       return result;
     },

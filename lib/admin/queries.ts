@@ -1,0 +1,369 @@
+import "server-only";
+
+import type { UserRecord } from "firebase-admin/auth";
+import { Timestamp } from "firebase-admin/firestore";
+import { isAdminEmail } from "@/config/admins";
+import { purgeExpiredLogs } from "@/lib/admin/logs";
+import { getAdminSettings } from "@/lib/admin/settings";
+import type {
+  AuditListData,
+  DailyUsageRow,
+  LogListData,
+  LogRow,
+  OverviewData,
+  ProjectRow,
+  UsageTotals,
+  UserDetailData,
+  UserListData,
+  UserRole,
+  UserRow,
+  UserStatus,
+} from "@/lib/admin/types";
+import { istDateKey, nextIstMidnight } from "@/lib/auth/quota";
+import { ApiError } from "@/lib/firebase/api-auth";
+import { getAdminAuth, getAdminDb } from "@/lib/firebase/admin";
+import { getTierStatuses } from "@/lib/generation/key-tiers";
+import { toNullableIsoString } from "@/lib/projects/dto";
+
+const PAGE_SIZE = 25;
+const LOG_PAGE_SIZE = 50;
+const HISTORY_DAYS = 30;
+const PROJECT_LIMIT = 25;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+type Data = Record<string, unknown>;
+
+function num(value: unknown): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
+}
+
+export function totalsFrom(data: Data | undefined): UsageTotals {
+  return {
+    pptCount: num(data?.pptCount),
+    outlineCount: num(data?.outlineCount),
+    sourceCount: num(data?.sourceCount),
+    regenCount: num(data?.regenCount),
+    aiCalls: num(data?.aiCalls),
+  };
+}
+
+const emptyTotals = (): UsageTotals => totalsFrom(undefined);
+
+function startOfIstDay(now = new Date()): Date {
+  return new Date(nextIstMidnight(now).getTime() - DAY_MS);
+}
+
+function dateKeysBack(days: number, now = new Date()): string[] {
+  return Array.from({ length: days }, (_, index) =>
+    istDateKey(new Date(now.getTime() - index * DAY_MS)),
+  );
+}
+
+/** A missing log index must not take the whole overview down. */
+function logCountFailure(error: unknown): null {
+  console.error(
+    JSON.stringify({
+      event: "admin_log_count_failed",
+      message: error instanceof Error ? error.name : "unknown",
+    }),
+  );
+  return null;
+}
+
+export async function getOverview(now = new Date()): Promise<OverviewData> {
+  const db = getAdminDb();
+  const date = istDateKey(now);
+  const since = Timestamp.fromDate(startOfIstDay(now));
+  void purgeExpiredLogs();
+
+  const [daily, active, tracked, failures, blocked, tiers, settings] =
+    await Promise.all([
+      db.collection("admin_daily").doc(date).get(),
+      db.collection("admin_users").where("lastActiveAt", ">=", since).count().get(),
+      db.collection("admin_users").count().get(),
+      db
+        .collection("activity_logs")
+        .where("outcome", "==", "failed")
+        .where("createdAt", ">=", since)
+        .count()
+        .get()
+        .catch(logCountFailure),
+      db
+        .collection("activity_logs")
+        .where("outcome", "==", "blocked")
+        .where("createdAt", ">=", since)
+        .count()
+        .get()
+        .catch(logCountFailure),
+      getTierStatuses(),
+      getAdminSettings(),
+    ]);
+
+  return {
+    date,
+    today: totalsFrom(daily.data()),
+    activeUsersToday: active.data().count,
+    trackedUsers: tracked.data().count,
+    failuresToday: failures?.data().count ?? null,
+    blockedToday: blocked?.data().count ?? null,
+    tiers,
+    settings,
+  };
+}
+
+function roleOf(record: UserRecord, hasKey: boolean): UserRole {
+  if (record.emailVerified && isAdminEmail(record.email)) return "admin";
+  return hasKey ? "own-key" : "free";
+}
+
+function statusOf(record: UserRecord, control: Data | undefined, nowMs: number): UserStatus {
+  if (record.disabled) return "suspended";
+  if (control?.blocked === true) {
+    const until = typeof control.blockedUntilMs === "number" ? control.blockedUntilMs : null;
+    if (until === null || until > nowMs) return "blocked";
+  }
+  return "active";
+}
+
+function hasOwnKeyData(data: Data | undefined): boolean {
+  return Boolean(data?.geminiApiKey || data?.nvidiaApiKey);
+}
+
+async function buildRows(records: UserRecord[], now = new Date()): Promise<UserRow[]> {
+  if (records.length === 0) return [];
+  const db = getAdminDb();
+  const date = istDateKey(now);
+
+  const controlRefs = records.map((r) => db.collection("admin_users").doc(r.uid));
+  const dailyRefs = records.map((r) =>
+    db.collection("admin_users").doc(r.uid).collection("daily").doc(date),
+  );
+  const keyRefs = records.map((r) =>
+    db.collection("users").doc(r.uid).collection("settings").doc("credentials"),
+  );
+  const [controls, dailies, keys] = await Promise.all([
+    db.getAll(...controlRefs),
+    db.getAll(...dailyRefs),
+    db.getAll(...keyRefs),
+  ]);
+
+  return records.map((record, index) => {
+    const control = controls[index]?.data();
+    return {
+      uid: record.uid,
+      name: record.displayName ?? null,
+      email: record.email ?? null,
+      role: roleOf(record, hasOwnKeyData(keys[index]?.data())),
+      status: statusOf(record, control, now.getTime()),
+      createdAt: record.metadata.creationTime
+        ? new Date(record.metadata.creationTime).toISOString()
+        : null,
+      lastSignInAt: record.metadata.lastSignInTime
+        ? new Date(record.metadata.lastSignInTime).toISOString()
+        : null,
+      lastActiveAt: toNullableIsoString(control?.lastActiveAt),
+      today: totalsFrom(dailies[index]?.data()),
+      lifetime: totalsFrom(control?.totals as Data | undefined),
+    };
+  });
+}
+
+export async function listUsers(options: {
+  pageToken?: string;
+  query?: string;
+}): Promise<UserListData> {
+  const auth = getAdminAuth();
+  const query = options.query?.trim().toLowerCase();
+
+  if (query) {
+    // Firebase Auth has no prefix search, so a search is an exact email lookup.
+    try {
+      const record = await auth.getUserByEmail(query);
+      return { users: await buildRows([record]), nextPageToken: null };
+    } catch {
+      return { users: [], nextPageToken: null };
+    }
+  }
+
+  const result = await auth.listUsers(PAGE_SIZE, options.pageToken || undefined);
+  return {
+    users: await buildRows(result.users),
+    nextPageToken: result.pageToken ?? null,
+  };
+}
+
+function logRowFrom(id: string, data: Data): LogRow {
+  const str = (value: unknown) => (typeof value === "string" ? value : null);
+  return {
+    id,
+    uid: str(data.uid),
+    event: str(data.event) ?? "unknown",
+    outcome: str(data.outcome) ?? "unknown",
+    action: str(data.action),
+    tier: str(data.tier),
+    provider: str(data.provider),
+    model: str(data.model),
+    durationMs: typeof data.durationMs === "number" ? data.durationMs : null,
+    errorCode: str(data.errorCode),
+    projectId: str(data.projectId),
+    createdAt: toNullableIsoString(data.createdAt),
+  };
+}
+
+export async function getUserDetail(uid: string, now = new Date()): Promise<UserDetailData> {
+  let record: UserRecord;
+  try {
+    record = await getAdminAuth().getUser(uid);
+  } catch {
+    throw new ApiError("User not found.", 404);
+  }
+
+  const db = getAdminDb();
+  const [rows, controlSnap, keySnap, historySnaps, projectSnap, eventsSnap] =
+    await Promise.all([
+      buildRows([record], now),
+      db.collection("admin_users").doc(uid).get(),
+      db.collection("users").doc(uid).collection("settings").doc("credentials").get(),
+      db.getAll(
+        ...dateKeysBack(HISTORY_DAYS, now).map((key) =>
+          db.collection("admin_users").doc(uid).collection("daily").doc(key),
+        ),
+      ),
+      db
+        .collection("users")
+        .doc(uid)
+        .collection("projects")
+        .orderBy("updatedAt", "desc")
+        .limit(PROJECT_LIMIT)
+        .get(),
+      db
+        .collection("activity_logs")
+        .where("uid", "==", uid)
+        .orderBy("createdAt", "desc")
+        .limit(20)
+        .get(),
+    ]);
+
+  const user = rows[0];
+  if (!user) throw new ApiError("User not found.", 404);
+
+  const control = (controlSnap.data() ?? {}) as Data;
+  const history: DailyUsageRow[] = historySnaps
+    .map((snap, index) => ({
+      date: dateKeysBack(HISTORY_DAYS, now)[index] ?? "",
+      ...totalsFrom(snap.data()),
+    }))
+    .filter((row) => Object.values(row).some((value) => typeof value === "number" && value > 0));
+
+  const projects: ProjectRow[] = await Promise.all(
+    projectSnap.docs.map(async (doc) => {
+      const data = doc.data();
+      const sources = await doc.ref.collection("sources").count().get();
+      return {
+        id: doc.id,
+        title: typeof data.title === "string" ? data.title : "Untitled project",
+        subject: typeof data.subject === "string" ? data.subject : "",
+        sourceCount: sources.data().count,
+        createdAt: toNullableIsoString(data.createdAt),
+        updatedAt: toNullableIsoString(data.updatedAt ?? data.createdAt),
+      };
+    }),
+  );
+
+  const limits = (control.limits ?? {}) as Data;
+  const extra = (control.extraToday ?? {}) as Data;
+  const pick = (source: Data) =>
+    Object.fromEntries(
+      (["ppt", "outline", "source", "regen"] as const)
+        .filter((key) => typeof source[key] === "number")
+        .map((key) => [key, source[key] as number]),
+    );
+
+  return {
+    user,
+    control: {
+      blocked: user.status === "blocked",
+      blockReason: typeof control.blockReason === "string" ? control.blockReason : null,
+      blockedUntil:
+        typeof control.blockedUntilMs === "number"
+          ? new Date(control.blockedUntilMs).toISOString()
+          : null,
+      ownKeyOnly: control.ownKeyOnly === true,
+      limits: pick(limits),
+      extraToday: extra.date === istDateKey(now) ? pick(extra) : {},
+    },
+    hasOwnKey: hasOwnKeyData(keySnap.data()),
+    history,
+    projects,
+    recentEvents: eventsSnap.docs.map((doc) => logRowFrom(doc.id, doc.data())),
+  };
+}
+
+export async function listLogs(filters: {
+  uid?: string;
+  event?: string;
+  outcome?: string;
+  fromMs?: number;
+  cursor?: number;
+}): Promise<LogListData> {
+  let query: FirebaseFirestore.Query = getAdminDb().collection("activity_logs");
+
+  // One equality filter keeps the query on a single composite index; the rest
+  // are applied to the fetched page.
+  if (filters.uid) query = query.where("uid", "==", filters.uid);
+  else if (filters.event) query = query.where("event", "==", filters.event);
+  else if (filters.outcome) query = query.where("outcome", "==", filters.outcome);
+
+  query = query.orderBy("createdAt", "desc");
+  if (filters.fromMs) query = query.where("createdAt", ">=", Timestamp.fromMillis(filters.fromMs));
+  if (filters.cursor) query = query.startAfter(Timestamp.fromMillis(filters.cursor));
+
+  const snapshot = await query.limit(LOG_PAGE_SIZE).get();
+  let logs = snapshot.docs.map((doc) => logRowFrom(doc.id, doc.data()));
+  if (filters.uid && filters.event) logs = logs.filter((row) => row.event === filters.event);
+  if ((filters.uid || filters.event) && filters.outcome) {
+    logs = logs.filter((row) => row.outcome === filters.outcome);
+  }
+
+  const last = snapshot.docs.at(-1)?.data().createdAt as { toMillis?: () => number } | undefined;
+  return {
+    logs,
+    nextCursor:
+      snapshot.docs.length === LOG_PAGE_SIZE && last?.toMillis
+        ? String(last.toMillis())
+        : null,
+  };
+}
+
+export async function listAudit(cursor?: number): Promise<AuditListData> {
+  let query = getAdminDb()
+    .collection("admin_audit")
+    .orderBy("createdAt", "desc") as FirebaseFirestore.Query;
+  if (cursor) query = query.startAfter(Timestamp.fromMillis(cursor));
+  const snapshot = await query.limit(LOG_PAGE_SIZE).get();
+  const str = (value: unknown) => (typeof value === "string" ? value : null);
+
+  const last = snapshot.docs.at(-1)?.data().createdAt as { toMillis?: () => number } | undefined;
+  return {
+    entries: snapshot.docs.map((doc) => {
+      const data = doc.data();
+      return {
+        id: doc.id,
+        adminUid: str(data.adminUid) ?? "",
+        adminEmail: str(data.adminEmail),
+        action: str(data.action) ?? "unknown",
+        targetUid: str(data.targetUid),
+        targetEmail: str(data.targetEmail),
+        reason: str(data.reason),
+        createdAt: toNullableIsoString(data.createdAt),
+      };
+    }),
+    nextCursor:
+      snapshot.docs.length === LOG_PAGE_SIZE && last?.toMillis
+        ? String(last.toMillis())
+        : null,
+  };
+}
+
+export { emptyTotals };

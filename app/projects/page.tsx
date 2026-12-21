@@ -167,11 +167,11 @@ export default function ProjectsPage() {
           </Link>
         </div>
       ) : (
-        <ul className="mt-8 divide-y divide-slate-200 rounded-lg border border-slate-300">
+        <ul className="mt-8 space-y-3">
           {projects.map((project) => (
             <li
               key={project.id}
-              className="flex min-h-[5.5rem] items-center justify-between gap-4 px-4 py-4"
+              className="flex min-h-[5.5rem] items-center justify-between gap-4 rounded-lg border border-slate-300 bg-white px-4 py-4"
             >
               <div className="min-w-0">
                 <Link
@@ -185,10 +185,10 @@ export default function ProjectsPage() {
                   minutes · created {formatDate(project.createdAt)}
                 </p>
               </div>
-              <div className="flex shrink-0 items-center gap-4">
+              <div className="flex shrink-0 items-center gap-2">
                 <Link
                   href={`/projects/${project.id}`}
-                  className="text-sm font-medium text-blue-700 underline-offset-4 hover:underline"
+                  className={buttonClassName("secondary", "sm")}
                 >
                   Open
                 </Link>
@@ -196,7 +196,7 @@ export default function ProjectsPage() {
                   type="button"
                   onClick={() => void handleDelete(project)}
                   disabled={deletingId !== null}
-                  className="inline-flex items-center gap-2 text-sm font-medium text-red-700 underline underline-offset-4 hover:text-red-800 disabled:cursor-not-allowed disabled:text-slate-600"
+                  className={buttonClassName("destructive", "sm")}
                 >
                   {deletingId === project.id ? (
                     <>

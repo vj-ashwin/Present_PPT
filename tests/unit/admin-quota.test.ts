@@ -1,4 +1,4 @@
-﻿import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const hoisted = vi.hoisted(() => ({
   runTransaction: vi.fn(),
@@ -79,6 +79,6 @@ describe("reserveQuota with admin controls", () => {
     const result = await reserveQuota("a1", admin, "ppt");
     expect(result.status).toBe("bypassed");
     expect(hoisted.runTransaction).not.toHaveBeenCalled();
-    expect(hoisted.batchSet).toHaveBeenCalledTimes(2);
+    expect(hoisted.batchSet).toHaveBeenCalledTimes(3);
   });
 });

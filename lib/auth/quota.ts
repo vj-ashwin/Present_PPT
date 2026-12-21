@@ -319,6 +319,11 @@ export async function reserveQuota(
       { merge: true },
     );
     transaction.set(
+      db.collection("admin_daily").doc(date),
+      { date, [field]: FieldValue.increment(1) },
+      { merge: true },
+    );
+    transaction.set(
       legacyRef,
       { ...updates, date, uid, [field]: FieldValue.increment(1) },
       { merge: true },
@@ -370,6 +375,11 @@ async function recordBypassedUsage(
       { date, [countField(action)]: FieldValue.increment(1) },
       { merge: true },
     );
+    batch.set(
+      db.collection("admin_daily").doc(date),
+      { date, [countField(action)]: FieldValue.increment(1) },
+      { merge: true },
+    );
     await batch.commit();
   } catch {
     // Usage summaries are diagnostics; they must never fail a request.
@@ -416,6 +426,11 @@ async function refundQuotaCounters(
       );
       transaction.set(
         db.collection("admin_users").doc(uid).collection("daily").doc(date),
+        { date, [field]: FieldValue.increment(-1) },
+        { merge: true },
+      );
+      transaction.set(
+        db.collection("admin_daily").doc(date),
         { date, [field]: FieldValue.increment(-1) },
         { merge: true },
       );

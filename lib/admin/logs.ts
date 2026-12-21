@@ -1,4 +1,4 @@
-﻿import "server-only";
+import "server-only";
 
 import { Timestamp } from "firebase-admin/firestore";
 import {
@@ -56,6 +56,35 @@ export async function logActivity(input: ActivityInput): Promise<void> {
     console.error(
       JSON.stringify({
         event: "activity_log_failed",
+        message: error instanceof Error ? error.name : "unknown",
+      }),
+    );
+  }
+}
+
+const PURGE_BATCH = 200;
+
+/**
+ * Spark has no Firestore TTL (the policy API needs billing), so expired logs
+ * are removed here, a bounded batch at a time, whenever an admin opens the
+ * overview.
+ */
+export async function purgeExpiredLogs(): Promise<void> {
+  try {
+    const db = getAdminDb();
+    const expired = await db
+      .collection("activity_logs")
+      .where("expiresAt", "<=", Timestamp.now())
+      .limit(PURGE_BATCH)
+      .get();
+    if (expired.empty) return;
+    const batch = db.batch();
+    expired.docs.forEach((doc) => batch.delete(doc.ref));
+    await batch.commit();
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: "activity_log_purge_failed",
         message: error instanceof Error ? error.name : "unknown",
       }),
     );

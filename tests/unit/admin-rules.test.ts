@@ -17,17 +17,14 @@ describe("admin collections are server-only", () => {
   });
 });
 
-describe("activity log retention", () => {
-  it("defines a TTL policy on activity_logs.expiresAt", () => {
+describe("activity log indexes", () => {
+  it("defines the composite indexes the admin Logs tab queries", () => {
     const config = JSON.parse(readFileSync("firestore.indexes.json", "utf8")) as {
-      fieldOverrides: Array<{ collectionGroup: string; fieldPath: string; ttl?: boolean }>;
+      indexes: Array<{ collectionGroup: string; fields: Array<{ fieldPath: string }> }>;
     };
-    expect(config.fieldOverrides).toContainEqual(
-      expect.objectContaining({
-        collectionGroup: "activity_logs",
-        fieldPath: "expiresAt",
-        ttl: true,
-      }),
-    );
+    const keys = config.indexes
+      .filter((index) => index.collectionGroup === "activity_logs")
+      .map((index) => index.fields[0]?.fieldPath);
+    expect(keys).toEqual(expect.arrayContaining(["uid", "event", "outcome"]));
   });
 });

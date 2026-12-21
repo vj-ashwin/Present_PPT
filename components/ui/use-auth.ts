@@ -4,6 +4,7 @@ import {
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   signOut as firebaseSignOut,
   type User,
 } from "firebase/auth";
@@ -119,13 +120,27 @@ export function useAuth(): UseAuthResult {
         return;
       }
 
+      // Browsers and in-app webviews that block the popup can still sign in
+      // through a full-page redirect; Firebase resumes the session on return.
+      if (code === "auth/popup-blocked") {
+        try {
+          await signInWithRedirect(getFirebaseAuth(), new GoogleAuthProvider());
+          return;
+        } catch {
+          setError(
+            "Your browser blocked the Google sign-in window. Allow pop-ups for this site and try again.",
+          );
+          return;
+        }
+      }
+
       const message =
         authError instanceof Error ? authError.message : "Google sign-in failed.";
       setError(message);
 
       // Closing the popup is a normal user action; show the message instead
       // of creating an unhandled promise rejection.
-      if (code === "auth/popup-closed-by-user" || code === "auth/popup-blocked") {
+      if (code === "auth/popup-closed-by-user") {
         return;
       }
 

@@ -30,7 +30,7 @@ export default function DashboardPage() {
       <div className="mt-8 grid gap-4 sm:grid-cols-2">
         <Link
           href="/projects/new"
-          className="rounded-lg border border-slate-300 p-5 transition-colors hover:bg-slate-50"
+          className="rounded-lg border border-slate-300 bg-white p-5 shadow-sm transition-colors hover:border-blue-600 hover:bg-slate-50"
         >
           <h2 className="font-semibold text-slate-900">Create a project</h2>
           <p className="mt-2 text-sm text-slate-600">
@@ -39,7 +39,7 @@ export default function DashboardPage() {
         </Link>
         <Link
           href="/projects"
-          className="rounded-lg border border-slate-300 p-5 transition-colors hover:bg-slate-50"
+          className="rounded-lg border border-slate-300 bg-white p-5 shadow-sm transition-colors hover:border-blue-600 hover:bg-slate-50"
         >
           <h2 className="font-semibold text-slate-900">Open your projects</h2>
           <p className="mt-2 text-sm text-slate-600">

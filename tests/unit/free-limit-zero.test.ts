@@ -450,7 +450,7 @@ describe("zero-safe quota display helpers", () => {
     expect(publicCopy).toContain("1 PPT deck");
     expect(publicCopy).toContain("2 sources");
     expect(publicCopy).toContain(
-      "Unavailable: outline, slide regeneration, AI call.",
+      "Unavailable: outline, slide regeneration.",
     );
     expect(publicCopy).toContain(
       "Add your own Gemini or NVIDIA API key in Settings for unlimited generation.",
