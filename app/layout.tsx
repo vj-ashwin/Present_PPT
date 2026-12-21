@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { Suspense } from "react";
 import { AdminLink } from "@/components/ui/admin-link";
 import { AuthButton } from "@/components/ui/auth-button";
 import { BrandMark } from "@/components/ui/brand-mark";
@@ -59,7 +60,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               </div>
             </div>
           </header>
-          <MaintenanceBanner />
+          <Suspense fallback={null}>
+            <MaintenanceBanner />
+          </Suspense>
           <main>{children}</main>
         </ThemeProvider>
       </body>
