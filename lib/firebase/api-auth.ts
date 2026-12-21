@@ -1,4 +1,5 @@
 import { errorBody } from "@/lib/api/error-body";
+import { isUserBlockedError } from "@/lib/admin/access";
 import "server-only";
 
 import { NextResponse, type NextRequest } from "next/server";
@@ -134,6 +135,17 @@ export function errorResponse(error: unknown, fallbackStatus = 500): NextRespons
         resetAt: quotaError.resetAt,
       }),
       { status: 429 },
+    );
+  }
+
+  if (isUserBlockedError(error)) {
+    return NextResponse.json(
+      errorBody(403, error.message, {
+        code: error.code,
+        retryable: false,
+        ...(error.until ? { until: error.until } : {}),
+      }),
+      { status: 403 },
     );
   }
 

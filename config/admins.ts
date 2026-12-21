@@ -24,3 +24,8 @@ export function isAdminEmail(email?: string | null): boolean {
   const normalized = email?.trim().toLowerCase();
   return Boolean(normalized && verifiedAdminEmails.includes(normalized));
 }
+
+/** First configured admin, shown to blocked users as a contact address. */
+export function primaryAdminEmail(): string | null {
+  return verifiedAdminEmails[0] ?? null;
+}

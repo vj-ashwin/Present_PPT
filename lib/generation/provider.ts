@@ -68,6 +68,7 @@ import {
   sleep,
 } from "@/lib/generation/provider-retry";
 import { extractJsonObject } from "@/lib/generation/json-extract";
+import { assertNotOwnKeyOnly } from "@/lib/admin/access";
 import {
   allowedTiers,
   cooldownSeconds,
@@ -148,6 +149,7 @@ async function resolveModelCandidates(uid?: string): Promise<ResolvedCandidates>
   // Server keys: T1, then T2, then (verified admins only) T3. The role is
   // re-read from the account record, not taken from the caller.
   const isAdmin = uid ? await isVerifiedAdminUid(uid) : false;
+  if (uid && !isAdmin) await assertNotOwnKeyOnly(uid);
   let configured = 0;
   let shortestWait = Number.POSITIVE_INFINITY;
 

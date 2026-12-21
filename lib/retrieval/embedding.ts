@@ -7,6 +7,7 @@ import type {
 } from "@/lib/projects/types";
 import { planEmbeddingBatches } from "@/lib/retrieval/batching";
 import { loadByokKeys } from "@/lib/auth/byok";
+import { assertNotOwnKeyOnly } from "@/lib/admin/access";
 import {
   allowedTiers,
   cooldownSeconds,
@@ -106,6 +107,7 @@ async function resolveEmbeddingKeySets(uid?: string): Promise<EmbeddingKeySet[]>
   }
 
   const isAdmin = uid ? await isVerifiedAdminUid(uid) : false;
+  if (uid && !isAdmin) await assertNotOwnKeyOnly(uid);
   const sets: EmbeddingKeySet[] = [];
   for (const tier of allowedTiers(isAdmin)) {
     const keys = getTierKeys(tier);

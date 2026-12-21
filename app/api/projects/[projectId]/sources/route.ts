@@ -1,4 +1,5 @@
 import { errorBody } from "@/lib/api/error-body";
+import { logActivity } from "@/lib/admin/logs";
 import { NextResponse, type NextRequest } from "next/server";
 import { invalidateAllChunkCaches } from "@/lib/retrieval/vector";
 import {
@@ -1532,6 +1533,7 @@ async function deleteHandler(request: NextRequest, context: RouteContext) {
     stage = "source";
     await sourceRef.delete();
 
+    void logActivity({ uid, event: "source_removed", outcome: "ok", projectId });
     return NextResponse.json({ ok: true });
   } catch (error) {
     if (error instanceof BulkDeleteError) {

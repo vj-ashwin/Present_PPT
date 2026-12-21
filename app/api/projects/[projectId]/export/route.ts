@@ -1,3 +1,4 @@
+import { logActivity } from "@/lib/admin/logs";
 import { NextResponse, type NextRequest } from "next/server";
 import { ApiError, errorResponse, requireUserId } from "@/lib/firebase/api-auth";
 import { getAdminDb } from "@/lib/firebase/admin";
@@ -176,6 +177,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
         archivedPath = null;
       }
     }
+
+    void logActivity({ uid, event: "export", outcome: "ok", projectId });
 
     return new NextResponse(arrayBuffer, {
       status: 200,

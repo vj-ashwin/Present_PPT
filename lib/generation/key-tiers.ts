@@ -1,7 +1,8 @@
-﻿import "server-only";
+import "server-only";
 
 import { FieldValue } from "firebase-admin/firestore";
 import { isAdminEmail } from "@/config/admins";
+import { logActivity } from "@/lib/admin/logs";
 import { getAdminAuth, getAdminDb } from "@/lib/firebase/admin";
 
 export type KeyTier = "T1" | "T2" | "T3";
@@ -149,6 +150,14 @@ export async function markTierUnavailable(
   console.warn(
     JSON.stringify({ event: "key_tier_unavailable", tier, provider, reason, seconds: wait }),
   );
+  void logActivity({
+    uid: null,
+    event: "tier_unavailable",
+    outcome: "failed",
+    tier,
+    provider,
+    errorCode: reason === "invalid-key" ? "INVALID_KEY" : "QUOTA_EXHAUSTED",
+  });
   try {
     await getAdminDb()
       .collection(STATE_PATH[0])

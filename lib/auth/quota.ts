@@ -16,6 +16,9 @@ import { FREE_LIMIT_ZERO_MESSAGE } from "@/config/limit-copy";
 import { isAdminEmail } from "@/config/admins";
 import { getAdminDb } from "@/lib/firebase/admin";
 import { hasByokKey } from "@/lib/auth/byok";
+import { assertUserAllowed, getAdminUserDoc, isUserBlockedError } from "@/lib/admin/access";
+import { logActivity } from "@/lib/admin/logs";
+import { effectiveLimit, type AdminUserDoc } from "@/lib/admin/policy";
 
 export type QuotaAction = "ppt" | "outline" | "source" | "regen" | "aiCall";
 
@@ -110,6 +113,17 @@ function limitForAction(action: QuotaAction): number {
   return DAILY_AI_CALLS_PER_USER;
 }
 
+/** Daily limit for this user: admin override and today's extra credits included. */
+function userLimitForAction(
+  action: QuotaAction,
+  doc: AdminUserDoc | null,
+  dateKey: string,
+): number {
+  const base = limitForAction(action);
+  if (action === "aiCall") return base;
+  return effectiveLimit(base, action, doc, dateKey);
+}
+
 function countField(action: QuotaAction): keyof UsageCounts {
   if (action === "ppt") return "pptCount";
   if (action === "outline") return "outlineCount";
@@ -147,29 +161,24 @@ export async function getQuotaStatus(
   const usage = usageFromData(snapshot.data());
   const isAdmin = verifiedAdminFromToken(token);
   const isByok = !isAdmin && await hasByokKey(uid);
-
-  const remaining = {
-    pptCount: isAdmin || isByok ? -1 : Math.max(0, DAILY_PPT_LIMIT - usage.pptCount),
-    outlineCount: isAdmin || isByok
-      ? -1
-      : Math.max(0, DAILY_OUTLINE_LIMIT - usage.outlineCount),
-    sourceCount: isAdmin || isByok
-      ? -1
-      : Math.max(0, DAILY_SOURCE_LIMIT - usage.sourceCount),
-    regenCount: isAdmin || isByok
-      ? -1
-      : Math.max(0, DAILY_SLIDE_REGENERATIONS - usage.regenCount),
-    aiCalls: isAdmin || isByok
-      ? -1
-      : Math.max(0, DAILY_AI_CALLS_PER_USER - usage.aiCalls),
-  };
+  const adminDoc = isAdmin || isByok ? null : await getAdminUserDoc(uid);
 
   const limits: UsageCounts = {
-    pptCount: DAILY_PPT_LIMIT,
-    outlineCount: DAILY_OUTLINE_LIMIT,
-    sourceCount: DAILY_SOURCE_LIMIT,
-    regenCount: DAILY_SLIDE_REGENERATIONS,
+    pptCount: userLimitForAction("ppt", adminDoc, date),
+    outlineCount: userLimitForAction("outline", adminDoc, date),
+    sourceCount: userLimitForAction("source", adminDoc, date),
+    regenCount: userLimitForAction("regen", adminDoc, date),
     aiCalls: DAILY_AI_CALLS_PER_USER,
+  };
+
+  const left = (limit: number, used: number) =>
+    isAdmin || isByok ? -1 : Math.max(0, limit - used);
+  const remaining = {
+    pptCount: left(limits.pptCount, usage.pptCount),
+    outlineCount: left(limits.outlineCount, usage.outlineCount),
+    sourceCount: left(limits.sourceCount, usage.sourceCount),
+    regenCount: left(limits.regenCount, usage.regenCount),
+    aiCalls: left(limits.aiCalls, usage.aiCalls),
   };
 
   return {
@@ -195,9 +204,12 @@ export async function assertFreeActionEnabled(
   token: DecodedIdToken,
   action: QuotaAction,
 ): Promise<void> {
-  if (verifiedAdminFromToken(token)) return;
-  if (await hasByokKey(uid)) return;
-  if (limitForAction(action) <= 0) {
+  const isAdmin = verifiedAdminFromToken(token);
+  const hasOwnKey = !isAdmin && (await hasByokKey(uid));
+  await assertUserAllowed(uid, { isAdmin, hasOwnKey });
+  if (isAdmin || hasOwnKey) return;
+  const doc = await getAdminUserDoc(uid);
+  if (userLimitForAction(action, doc, istDateKey()) <= 0) {
     throw new FreeLimitZeroError(action);
   }
 }
@@ -215,17 +227,41 @@ export async function reserveQuota(
   const isAdmin = verifiedAdminFromToken(token);
   const isByok = !isAdmin && await hasByokKey(uid);
 
-  if (isAdmin || isByok) {
-    return { usage: usageFromData(undefined), status: "bypassed" };
-  }
-
-  // A configured limit of 0 disables the action for free users entirely. Throw
-  // before touching Firestore or letting any route reach a provider call.
-  if (limitForAction(action) <= 0) {
-    throw new FreeLimitZeroError(action);
+  // Block, own-key-only and pause rules run before any reservation or provider
+  // call. Admins are exempt, so they can not lock themselves out.
+  try {
+    await assertUserAllowed(uid, { isAdmin, hasOwnKey: isByok });
+  } catch (error) {
+    if (isUserBlockedError(error)) {
+      void logActivity({
+        uid,
+        event: "action_blocked",
+        outcome: "blocked",
+        action,
+        errorCode: error.code,
+      });
+    }
+    throw error;
   }
 
   const date = istDateKey(now);
+
+  if (isAdmin || isByok) {
+    await recordBypassedUsage(uid, action, date);
+    void logActivity({ uid, event: "action_started", outcome: "ok", action, tier: isAdmin ? "admin" : "own" });
+    return { usage: usageFromData(undefined), status: "bypassed" };
+  }
+
+  const adminDoc = await getAdminUserDoc(uid);
+  const limit = userLimitForAction(action, adminDoc, date);
+
+  // A limit of 0 disables the action for this user entirely. Throw before
+  // touching Firestore or letting any route reach a provider call.
+  if (limit <= 0) {
+    void logActivity({ uid, event: "action_blocked", outcome: "blocked", action, errorCode: "FREE_LIMIT_ZERO" });
+    throw new FreeLimitZeroError(action);
+  }
+
   const db = getAdminDb();
   const nestedRef = db.collection("users").doc(uid).collection("usage").doc(date);
   const field = countField(action);
@@ -243,9 +279,9 @@ export async function reserveQuota(
     const current = usageFromData(nestedSnapshot.data());
 
     if (!isAdmin && !isByok) {
-      const limit = limitForAction(action);
       const count = countForUsage(current, action);
       if (count >= limit) {
+        void logActivity({ uid, event: "action_blocked", outcome: "blocked", action, errorCode: "QUOTA_EXCEEDED" });
         throw new QuotaExceededError(
           action,
           `Daily ${QUOTA_LABELS[action]} limit reached. Resets at midnight IST. Add your own API key for no daily limit.`,
@@ -271,6 +307,17 @@ export async function reserveQuota(
     };
 
     transaction.set(nestedRef, { ...updates, date, uid }, { merge: true });
+    // Admin-panel summaries ride in the same transaction: no extra reads.
+    transaction.set(
+      db.collection("admin_users").doc(uid),
+      adminTotalsUpdate(action, 1),
+      { merge: true },
+    );
+    transaction.set(
+      db.collection("admin_users").doc(uid).collection("daily").doc(date),
+      { date, [field]: FieldValue.increment(1) },
+      { merge: true },
+    );
     transaction.set(
       legacyRef,
       { ...updates, date, uid, [field]: FieldValue.increment(1) },
@@ -295,13 +342,54 @@ export async function reserveQuota(
     };
   });
 
+  void logActivity({ uid, event: "action_started", outcome: "ok", action, tier: "shared" });
   return { usage, status: isAdmin || isByok ? "bypassed" : "reserved" };
 }
 
+function adminTotalsUpdate(action: QuotaAction, delta: 1 | -1) {
+  return {
+    totals: { [countField(action)]: FieldValue.increment(delta) },
+    lastActiveAt: FieldValue.serverTimestamp(),
+  };
+}
+
+/** Admins and own-key users skip limits but still appear in usage summaries. */
+async function recordBypassedUsage(
+  uid: string,
+  action: QuotaAction,
+  date: string,
+): Promise<void> {
+  try {
+    const db = getAdminDb();
+    const batch = db.batch();
+    batch.set(db.collection("admin_users").doc(uid), adminTotalsUpdate(action, 1), {
+      merge: true,
+    });
+    batch.set(
+      db.collection("admin_users").doc(uid).collection("daily").doc(date),
+      { date, [countField(action)]: FieldValue.increment(1) },
+      { merge: true },
+    );
+    await batch.commit();
+  } catch {
+    // Usage summaries are diagnostics; they must never fail a request.
+  }
+}
+
+/** A refund means the action failed after being reserved, so it is logged as a failure. */
 export async function refundQuota(
   uid: string,
   action: QuotaAction,
   now = new Date(),
+): Promise<void> {
+  await refundQuotaCounters(uid, action, now);
+  void logActivity({ uid, event: "action_failed", outcome: "failed", action });
+}
+
+async function refundQuotaCounters(
+  uid: string,
+  action: QuotaAction,
+  now: Date,
 ): Promise<void> {
   const date = istDateKey(now);
   const field = countField(action);
@@ -321,6 +409,16 @@ export async function refundQuota(
     // drive a counter negative.
     const nestedCount = readCounter(nestedSnapshot?.data(), field);
     if (nestedCount > 0) {
+      transaction.set(
+        db.collection("admin_users").doc(uid),
+        adminTotalsUpdate(action, -1),
+        { merge: true },
+      );
+      transaction.set(
+        db.collection("admin_users").doc(uid).collection("daily").doc(date),
+        { date, [field]: FieldValue.increment(-1) },
+        { merge: true },
+      );
       transaction.set(
         nestedRef,
         {
