@@ -235,6 +235,22 @@ call: blocked users get `USER_BLOCKED`, own-key-only users `OWN_KEY_REQUIRED`, a
 exporting existing decks do not call it, so they keep working for blocked users. The admin panel itself
 (Phase 11B/11C) is not built yet.
 
+### Admin panel (Phase 11)
+
+`/admin` (verified admin emails only; everyone else gets 404) has Overview, Users, Logs and Audit tabs. It shows
+metadata only: project titles and counts, usage and activity, never document text, prompts, slides or keys.
+
+Controls, each needing a reason and writing one `admin_audit` entry with before/after: per user, block (until
+unblocked, 1 h, 1 day, 7 days or custom), suspend (Auth disabled and tokens revoked), sign out everywhere, custom
+daily limits, own-key-only, extra credits for today, reset today's usage, remove saved API key, delete user data
+and remove user (type-the-email confirmation; `recursiveDelete` removes every nested collection and slide images,
+and re-running a partial delete resumes it). Global: pause free generation, runtime free limits and global AI-call
+cap, maintenance banner (`GET /api/maintenance`), clear a key cooldown, email/domain denylist, and log retention
+(7 / 30 / 90 / custom days) with an "apply to existing logs" action that runs in batches of 300. Admins can not act
+on themselves or other admins. Blocked, suspended and denied users still sign in and export existing decks; AI,
+ingestion and regeneration actions return `USER_BLOCKED`. Settings live in `admin_settings/global`; a change can
+take up to 30 seconds to reach every server instance because of a short cache.
+
 ### Source adapter contract
 
 ```ts

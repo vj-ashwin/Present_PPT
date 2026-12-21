@@ -18,6 +18,7 @@ import { getAdminDb } from "@/lib/firebase/admin";
 import { hasByokKey } from "@/lib/auth/byok";
 import { assertUserAllowed, getAdminUserDoc, isUserBlockedError } from "@/lib/admin/access";
 import { logActivity } from "@/lib/admin/logs";
+import { getAdminSettings, type AdminSettings } from "@/lib/admin/settings";
 import { effectiveLimit, type AdminUserDoc } from "@/lib/admin/policy";
 
 export type QuotaAction = "ppt" | "outline" | "source" | "regen" | "aiCall";
@@ -105,12 +106,14 @@ export function verifiedAdminFromToken(token: DecodedIdToken): boolean {
   );
 }
 
-function limitForAction(action: QuotaAction): number {
+function limitForAction(action: QuotaAction, settings: AdminSettings): number {
+  if (action === "aiCall") return DAILY_AI_CALLS_PER_USER;
+  const runtime = settings.limits[action];
+  if (typeof runtime === "number") return runtime;
   if (action === "ppt") return DAILY_PPT_LIMIT;
   if (action === "outline") return DAILY_OUTLINE_LIMIT;
   if (action === "source") return DAILY_SOURCE_LIMIT;
-  if (action === "regen") return DAILY_SLIDE_REGENERATIONS;
-  return DAILY_AI_CALLS_PER_USER;
+  return DAILY_SLIDE_REGENERATIONS;
 }
 
 /** Daily limit for this user: admin override and today's extra credits included. */
@@ -118,8 +121,9 @@ function userLimitForAction(
   action: QuotaAction,
   doc: AdminUserDoc | null,
   dateKey: string,
+  settings: AdminSettings,
 ): number {
-  const base = limitForAction(action);
+  const base = limitForAction(action, settings);
   if (action === "aiCall") return base;
   return effectiveLimit(base, action, doc, dateKey);
 }
@@ -162,12 +166,13 @@ export async function getQuotaStatus(
   const isAdmin = verifiedAdminFromToken(token);
   const isByok = !isAdmin && await hasByokKey(uid);
   const adminDoc = isAdmin || isByok ? null : await getAdminUserDoc(uid);
+  const settings = await getAdminSettings();
 
   const limits: UsageCounts = {
-    pptCount: userLimitForAction("ppt", adminDoc, date),
-    outlineCount: userLimitForAction("outline", adminDoc, date),
-    sourceCount: userLimitForAction("source", adminDoc, date),
-    regenCount: userLimitForAction("regen", adminDoc, date),
+    pptCount: userLimitForAction("ppt", adminDoc, date, settings),
+    outlineCount: userLimitForAction("outline", adminDoc, date, settings),
+    sourceCount: userLimitForAction("source", adminDoc, date, settings),
+    regenCount: userLimitForAction("regen", adminDoc, date, settings),
     aiCalls: DAILY_AI_CALLS_PER_USER,
   };
 
@@ -206,10 +211,11 @@ export async function assertFreeActionEnabled(
 ): Promise<void> {
   const isAdmin = verifiedAdminFromToken(token);
   const hasOwnKey = !isAdmin && (await hasByokKey(uid));
-  await assertUserAllowed(uid, { isAdmin, hasOwnKey });
+  await assertUserAllowed(uid, { isAdmin, hasOwnKey, email: token.email });
   if (isAdmin || hasOwnKey) return;
   const doc = await getAdminUserDoc(uid);
-  if (userLimitForAction(action, doc, istDateKey()) <= 0) {
+  const settings = await getAdminSettings();
+  if (userLimitForAction(action, doc, istDateKey(), settings) <= 0) {
     throw new FreeLimitZeroError(action);
   }
 }
@@ -230,7 +236,7 @@ export async function reserveQuota(
   // Block, own-key-only and pause rules run before any reservation or provider
   // call. Admins are exempt, so they can not lock themselves out.
   try {
-    await assertUserAllowed(uid, { isAdmin, hasOwnKey: isByok });
+    await assertUserAllowed(uid, { isAdmin, hasOwnKey: isByok, email: token.email });
   } catch (error) {
     if (isUserBlockedError(error)) {
       void logActivity({
@@ -253,7 +259,9 @@ export async function reserveQuota(
   }
 
   const adminDoc = await getAdminUserDoc(uid);
-  const limit = userLimitForAction(action, adminDoc, date);
+  const settings = await getAdminSettings();
+  const limit = userLimitForAction(action, adminDoc, date, settings);
+  const globalCap = settings.globalDailyCap ?? GLOBAL_DAILY_AI_CALL_CAP;
 
   // A limit of 0 disables the action for this user entirely. Throw before
   // touching Firestore or letting any route reach a provider call.
@@ -289,9 +297,9 @@ export async function reserveQuota(
         );
       }
 
-      if (action === "aiCall" && GLOBAL_DAILY_AI_CALL_CAP > 0) {
+      if (action === "aiCall" && globalCap > 0) {
         const globalCalls = Number(globalSnapshot?.data()?.aiCalls ?? 0) || 0;
-        if (globalCalls >= GLOBAL_DAILY_AI_CALL_CAP) {
+        if (globalCalls >= globalCap) {
           throw new QuotaExceededError(
             action,
             "Daily capacity reached. Try again after midnight IST or add your own API key.",

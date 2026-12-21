@@ -1,4 +1,4 @@
-﻿import { vi } from "vitest";
+import { vi } from "vitest";
 
 // Unit tests must never reach a real Firestore. Admin-panel hooks (activity
 // logs, per-user block records) are no-ops by default; tests for those modules
@@ -20,3 +20,15 @@ vi.mock("@/lib/admin/access", async () => {
     assertNotOwnKeyOnly: vi.fn(async () => undefined),
   };
 });
+
+vi.mock("@/lib/admin/settings", () => ({
+  getAdminSettings: vi.fn(async () => ({
+    logRetentionDays: 30,
+    pauseFreeGeneration: false,
+    maintenanceMessage: null,
+    limits: {},
+    globalDailyCap: null,
+    denylist: [],
+  })),
+  invalidateAdminSettings: vi.fn(),
+}));

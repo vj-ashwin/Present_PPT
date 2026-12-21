@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Alert } from "@/components/ui/alert";
+import { GlobalControls } from "@/components/admin/global-controls";
+import { UserControls } from "@/components/admin/user-controls";
 import { LoadingState } from "@/components/ui/loading-state";
 import { useRequireAuth } from "@/components/ui/use-auth";
 import { ApiClientError, apiFetch } from "@/lib/api/client";
@@ -58,9 +60,10 @@ function useAdminData<T>(path: string | null) {
 
   const current = result && result.key === key ? result : null;
   return {
-    data: current?.data ?? null,
+    // Keep showing the previous data while a reload runs so open forms and notices survive.
+    data: current ? current.data : (result?.data ?? null),
     error: current?.error ?? null,
-    loading: key !== null && current === null,
+    loading: key !== null && current === null && result === null,
     reload: useCallback(() => setVersion((v) => v + 1), []),
   };
 }
@@ -161,11 +164,11 @@ function Overview() {
               </tbody>
             </table>
           </section>
-          <section className="text-sm text-slate-700">
-            <h2 className="text-base font-semibold text-slate-900">Settings</h2>
-            <p className="mt-1">Log retention: {data.settings.logRetentionDays} days.</p>
-            <p>Free generation: {data.settings.pauseFreeGeneration ? "paused" : "running"}.</p>
-          </section>
+          <GlobalControls
+            settings={data.settings}
+            tiers={data.tiers}
+            onChanged={reload}
+          />
         </>
       ) : null}
     </div>
@@ -191,6 +194,13 @@ function UserDetail({ uid, onBack }: { uid: string; onBack: () => void }) {
             <p className="text-sm text-slate-700">
               {data.user.email} - {data.user.role} - {data.user.status}
             </p>
+            {data.user.restrictions.length > 0 ? (
+              <ul className="mt-1 list-inside list-disc text-sm text-slate-700">
+                {data.user.restrictions.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            ) : null}
             <p className="text-xs text-slate-600">
               Joined {fmtDate(data.user.createdAt)}; last sign-in {fmtDate(data.user.lastSignInAt)};
               last active {fmtDate(data.user.lastActiveAt)}
@@ -200,6 +210,11 @@ function UserDetail({ uid, onBack }: { uid: string; onBack: () => void }) {
               {data.control.blockReason ? ` Block reason: ${data.control.blockReason}.` : ""}
             </p>
           </section>
+          <UserControls
+            detail={data}
+            onChanged={reload}
+            onRemoved={onBack}
+          />
           <section>
             <h3 className="text-sm font-semibold text-slate-900">Daily usage (last 30 days)</h3>
             {data.history.length === 0 ? (
@@ -361,7 +376,12 @@ function Users() {
                     </button>
                   </td>
                   <td className="py-1.5 pr-3">{user.role}</td>
-                  <td className="py-1.5 pr-3">{user.status}</td>
+                  <td className="py-1.5 pr-3">
+                    <span className={user.status === "active" ? "" : "font-medium"}>{user.status}</span>
+                    {user.restrictions.map((item) => (
+                      <span key={item} className="block text-xs text-slate-600">{item}</span>
+                    ))}
+                  </td>
                   <UsageCells totals={user.today} />
                   <td className="py-1.5">{fmtDate(user.lastActiveAt ?? user.lastSignInAt)}</td>
                 </tr>
@@ -512,6 +532,12 @@ function Audit() {
                 {fmtDate(entry.createdAt)}
                 {entry.reason ? ` - ${entry.reason}` : ""}
               </p>
+              {entry.before || entry.after ? (
+                <p className="break-all font-mono text-xs text-slate-600">
+                  {entry.before ? `before ${JSON.stringify(entry.before)} ` : ""}
+                  {entry.after ? `after ${JSON.stringify(entry.after)}` : ""}
+                </p>
+              ) : null}
             </li>
           ))}
         </ul>

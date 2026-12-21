@@ -1,6 +1,7 @@
 /** Shapes shared by the admin API routes and the admin panel. */
 export type UserRole = "admin" | "own-key" | "free";
-export type UserStatus = "active" | "blocked" | "suspended";
+/** "restricted" means AI use is stopped for a reason other than a block or suspension. */
+export type UserStatus = "active" | "restricted" | "blocked" | "suspended";
 
 export interface UsageTotals {
   pptCount: number;
@@ -30,6 +31,9 @@ export interface OverviewData {
     logRetentionDays: number;
     pauseFreeGeneration: boolean;
     maintenanceMessage: string | null;
+    limits: Partial<Record<"ppt" | "outline" | "source" | "regen", number>>;
+    globalDailyCap: number | null;
+    denylist: string[];
   };
 }
 
@@ -39,6 +43,8 @@ export interface UserRow {
   email: string | null;
   role: UserRole;
   status: UserStatus;
+  /** Plain-language reasons the user is limited, e.g. "Blocked until 12/22". */
+  restrictions: string[];
   createdAt: string | null;
   lastSignInAt: string | null;
   lastActiveAt: string | null;
@@ -108,6 +114,8 @@ export interface AuditRow {
   targetUid: string | null;
   targetEmail: string | null;
   reason: string | null;
+  before: Record<string, unknown> | null;
+  after: Record<string, unknown> | null;
   createdAt: string | null;
 }
 

@@ -3,6 +3,7 @@ import Link from "next/link";
 import { AdminLink } from "@/components/ui/admin-link";
 import { AuthButton } from "@/components/ui/auth-button";
 import { BrandMark } from "@/components/ui/brand-mark";
+import { MaintenanceBanner } from "@/components/ui/maintenance-banner";
 import { QuotaChip } from "@/components/ui/quota-chip";
 import { SettingsLink } from "@/components/ui/settings-link";
 import { ThemeProvider } from "@/lib/theme/theme-provider";
@@ -58,6 +59,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               </div>
             </div>
           </header>
+          <MaintenanceBanner />
           <main>{children}</main>
         </ThemeProvider>
       </body>

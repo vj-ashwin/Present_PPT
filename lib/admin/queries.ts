@@ -4,7 +4,8 @@ import type { UserRecord } from "firebase-admin/auth";
 import { Timestamp } from "firebase-admin/firestore";
 import { isAdminEmail } from "@/config/admins";
 import { purgeExpiredLogs } from "@/lib/admin/logs";
-import { getAdminSettings } from "@/lib/admin/settings";
+import { isEmailDenied } from "@/lib/admin/policy";
+import { getAdminSettings, type AdminSettings } from "@/lib/admin/settings";
 import type {
   AuditListData,
   DailyUsageRow,
@@ -130,8 +131,48 @@ function hasOwnKeyData(data: Data | undefined): boolean {
   return Boolean(data?.geminiApiKey || data?.nvidiaApiKey);
 }
 
+function describeRestrictions(
+  record: UserRecord,
+  control: Data | undefined,
+  hasKey: boolean,
+  settings: AdminSettings,
+  nowMs: number,
+): { status: UserStatus; restrictions: string[] } {
+  const restrictions: string[] = [];
+  let status = statusOf(record, control, nowMs);
+  const isAdmin = roleOf(record, hasKey) === "admin";
+  if (isAdmin) return { status: "active", restrictions };
+
+  if (status === "suspended") restrictions.push("Account suspended");
+  if (status === "blocked") {
+    const until = typeof control?.blockedUntilMs === "number" ? control.blockedUntilMs : null;
+    const reason = typeof control?.blockReason === "string" ? `: ${control.blockReason}` : "";
+    restrictions.push(
+      until === null
+        ? `Blocked until unblocked${reason}`
+        : `Blocked until ${new Date(until).toLocaleString()}${reason}`,
+    );
+  }
+  if (isEmailDenied(record.email, settings.denylist)) {
+    restrictions.push("On the denylist");
+    if (status === "active") status = "restricted";
+  }
+  if (control?.ownKeyOnly === true) {
+    restrictions.push(hasKey ? "Own key only (has a key)" : "Own key required (none saved)");
+    if (!hasKey && status === "active") status = "restricted";
+  }
+  if (settings.pauseFreeGeneration && !hasKey) {
+    restrictions.push("Free generation paused (global)");
+    if (status === "active") status = "restricted";
+  }
+  const limits = (control?.limits ?? {}) as Data;
+  if (Object.keys(limits).length > 0) restrictions.push("Custom daily limits");
+  return { status, restrictions };
+}
+
 async function buildRows(records: UserRecord[], now = new Date()): Promise<UserRow[]> {
   if (records.length === 0) return [];
+  const settings = await getAdminSettings();
   const db = getAdminDb();
   const date = istDateKey(now);
 
@@ -150,12 +191,15 @@ async function buildRows(records: UserRecord[], now = new Date()): Promise<UserR
 
   return records.map((record, index) => {
     const control = controls[index]?.data();
+    const hasKey = hasOwnKeyData(keys[index]?.data());
+    const { status, restrictions } = describeRestrictions(record, control, hasKey, settings, now.getTime());
     return {
       uid: record.uid,
       name: record.displayName ?? null,
       email: record.email ?? null,
-      role: roleOf(record, hasOwnKeyData(keys[index]?.data())),
-      status: statusOf(record, control, now.getTime()),
+      role: roleOf(record, hasKey),
+      status,
+      restrictions,
       createdAt: record.metadata.creationTime
         ? new Date(record.metadata.creationTime).toISOString()
         : null,
@@ -343,6 +387,8 @@ export async function listAudit(cursor?: number): Promise<AuditListData> {
   if (cursor) query = query.startAfter(Timestamp.fromMillis(cursor));
   const snapshot = await query.limit(LOG_PAGE_SIZE).get();
   const str = (value: unknown) => (typeof value === "string" ? value : null);
+  const obj = (value: unknown) =>
+    value && typeof value === "object" ? (value as Record<string, unknown>) : null;
 
   const last = snapshot.docs.at(-1)?.data().createdAt as { toMillis?: () => number } | undefined;
   return {
@@ -356,6 +402,8 @@ export async function listAudit(cursor?: number): Promise<AuditListData> {
         targetUid: str(data.targetUid),
         targetEmail: str(data.targetEmail),
         reason: str(data.reason),
+        before: obj(data.before),
+        after: obj(data.after),
         createdAt: toNullableIsoString(data.createdAt),
       };
     }),

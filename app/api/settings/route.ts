@@ -1,3 +1,4 @@
+import { getAccessNotice } from "@/lib/admin/access";
 import { NextResponse, type NextRequest } from "next/server";
 import {
   ApiError,
@@ -118,6 +119,11 @@ export async function GET(request: NextRequest) {
           emailVerified: token.email_verified === true,
         },
         quota,
+        accessNotice: await getAccessNotice(token.uid, {
+          isAdmin: role === "admin",
+          hasOwnKey: role === "byok",
+          email: token.email,
+        }),
       },
       { headers: { "Cache-Control": "no-store" } },
     );

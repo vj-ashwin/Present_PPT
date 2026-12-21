@@ -6,6 +6,7 @@ import {
   OWN_KEY_REQUIRED_CODE,
   USER_BLOCKED_CODE,
   evaluateAccess,
+  isEmailDenied,
   type AccessCode,
   type AdminUserDoc,
 } from "@/lib/admin/policy";
@@ -27,7 +28,8 @@ export function isUserBlockedError(error: unknown): error is UserBlockedError {
   return error instanceof UserBlockedError;
 }
 
-const CACHE_MS = 30_000;
+// Short on purpose: an admin block must reach every server instance quickly.
+const CACHE_MS = 5_000;
 const cache = new Map<string, { at: number; doc: AdminUserDoc | null }>();
 
 export function invalidateAdminUserCache(uid?: string): void {
@@ -74,7 +76,7 @@ function messageFor(code: AccessCode, reason?: string | null): string {
  */
 export async function assertUserAllowed(
   uid: string,
-  context: { isAdmin: boolean; hasOwnKey: boolean },
+  context: { isAdmin: boolean; hasOwnKey: boolean; email?: string | null },
 ): Promise<void> {
   if (context.isAdmin) return;
 
@@ -84,7 +86,12 @@ export async function assertUserAllowed(
   ]);
   const decision = evaluateAccess(
     doc,
-    { ...context, pauseFreeGeneration: settings.pauseFreeGeneration },
+    {
+      isAdmin: context.isAdmin,
+      hasOwnKey: context.hasOwnKey,
+      pauseFreeGeneration: settings.pauseFreeGeneration,
+      denied: isEmailDenied(context.email, settings.denylist),
+    },
     Date.now(),
   );
   if (!decision.allowed && decision.code) {
@@ -93,6 +100,20 @@ export async function assertUserAllowed(
       messageFor(decision.code, decision.reason),
       decision.until ?? null,
     );
+  }
+}
+
+/** The message a user would get if they tried an AI action now, or null. */
+export async function getAccessNotice(
+  uid: string,
+  context: { isAdmin: boolean; hasOwnKey: boolean; email?: string | null },
+): Promise<string | null> {
+  try {
+    await assertUserAllowed(uid, context);
+    return null;
+  } catch (error) {
+    if (isUserBlockedError(error)) return error.message;
+    return null;
   }
 }
 

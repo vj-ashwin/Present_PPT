@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Pure admin-policy helpers: what a per-user record means for access and
  * limits. No server imports, so they are safe in tests and shared by routes.
  */
@@ -37,6 +37,8 @@ export interface AccessContext {
   hasOwnKey: boolean;
   /** Global kill switch for users on the shared keys. */
   pauseFreeGeneration: boolean;
+  /** The account email matches the admin denylist. */
+  denied?: boolean;
 }
 
 /** Admins are never restricted, so an admin can not lock themselves out. */
@@ -46,6 +48,19 @@ export function evaluateAccess(
   nowMs: number,
 ): AccessDecision {
   if (context.isAdmin) return { allowed: true };
+
+  if (context.denied) {
+    return {
+      allowed: false,
+      code: USER_BLOCKED_CODE,
+      reason: "this account is not permitted to use the service",
+      until: null,
+    };
+  }
+
+  if (doc?.suspended) {
+    return { allowed: false, code: USER_BLOCKED_CODE, reason: "account suspended", until: null };
+  }
 
   if (doc?.blocked) {
     const until = doc.blockedUntilMs ?? null;
@@ -115,4 +130,22 @@ export function safeLogCode(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim().slice(0, 60);
   return /^[A-Za-z0-9_.:-]+$/.test(trimmed) ? trimmed : null;
+}
+
+/**
+ * Denylist entries are a full email ("a@b.com"), a domain ("b.com") or an
+ * "@b.com" suffix. Matching is case-insensitive.
+ */
+export function isEmailDenied(
+  email: string | null | undefined,
+  denylist: readonly string[],
+): boolean {
+  const value = email?.trim().toLowerCase();
+  if (!value || denylist.length === 0) return false;
+  const domain = value.slice(value.lastIndexOf("@") + 1);
+  return denylist.some((raw) => {
+    const entry = raw.trim().toLowerCase().replace(/^@/, "");
+    if (!entry) return false;
+    return entry.includes("@") ? entry === value : entry === domain;
+  });
 }

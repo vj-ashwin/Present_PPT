@@ -9,6 +9,9 @@ export interface ConfirmDialogProps {
   description: string;
   confirmLabel: string;
   busy?: boolean;
+  /** Extra content under the description, e.g. a type-to-confirm field. */
+  children?: React.ReactNode;
+  confirmDisabled?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -25,6 +28,8 @@ export function ConfirmDialog({
   description,
   confirmLabel,
   busy = false,
+  children,
+  confirmDisabled = false,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
@@ -82,11 +87,12 @@ export function ConfirmDialog({
         <p id={descriptionId} className="mt-2 text-sm text-slate-700">
           {description}
         </p>
+        {children}
         <div className="mt-5 flex justify-end gap-2">
           <Button variant="secondary" onClick={onCancel} disabled={busy}>
             Cancel
           </Button>
-          <Button variant="destructive" onClick={onConfirm} loading={busy}>
+          <Button variant="destructive" onClick={onConfirm} loading={busy} disabled={confirmDisabled}>
             {confirmLabel}
           </Button>
         </div>

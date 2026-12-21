@@ -168,6 +168,20 @@ export async function markTierUnavailable(
   }
 }
 
+/** Admin override: lets a tier be tried again before its cooldown ends. */
+export async function clearTierCooldown(
+  tier: KeyTier,
+  provider: KeyProvider,
+): Promise<void> {
+  const key = stateKey(tier, provider);
+  delete localState[key];
+  cache = null;
+  await getAdminDb()
+    .collection(STATE_PATH[0])
+    .doc(STATE_PATH[1])
+    .set({ [key]: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+}
+
 export async function getTierStatuses(): Promise<
   Array<{
     tier: KeyTier;

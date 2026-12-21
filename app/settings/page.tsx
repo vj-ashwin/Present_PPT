@@ -5,6 +5,7 @@ import { Monitor, Moon, Sun } from "lucide-react";
 import { ApiClientError, apiFetch } from "@/lib/api/client";
 import { useTheme } from "@/lib/theme/theme-provider";
 import type { ThemePreference } from "@/lib/theme/theme";
+import { Alert } from "@/components/ui/alert";
 import { LoadingState } from "@/components/ui/loading-state";
 import { useRequireAuth } from "@/components/ui/use-auth";
 import {
@@ -21,6 +22,7 @@ import {
 
 interface SettingsResponse {
   role?: "admin" | "byok" | "free";
+  accessNotice?: string | null;
   hasGeminiKey?: boolean;
   maskedGeminiKey?: string | null;
   hasNvidiaKey?: boolean;
@@ -303,6 +305,8 @@ export default function SettingsPage() {
               </button>
             </div>
           </section>
+
+          {settings.accessNotice ? <Alert tone="warning">{settings.accessNotice}</Alert> : null}
 
           <section>
             <div className="flex items-end justify-between gap-4">
