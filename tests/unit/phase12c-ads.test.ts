@@ -5,6 +5,7 @@ import { AdSlot } from "@/components/public/ad-slot";
 import { GuideBody } from "@/components/public/guide-body";
 import { isProductionDeployment } from "@/config/ads";
 import { shouldShowAds, type AdDecisionInput } from "@/lib/ads/should-show-ads";
+import { toViewer } from "@/lib/ads/viewer";
 
 vi.mock("next/navigation", () => ({
   usePathname: () => "/guides/a",
@@ -14,7 +15,6 @@ vi.mock("next/navigation", () => ({
 const eligible: AdDecisionInput = {
   pathname: "/guides/a",
   isAdmin: false,
-  hasOwnKey: false,
   isProduction: true,
   consentReady: true,
   pageReviewed: true,
@@ -52,7 +52,6 @@ describe("shouldShowAds", () => {
 
   it.each<[string, Partial<AdDecisionInput>]>([
     ["an admin", { isAdmin: true }],
-    ["an own-key user", { hasOwnKey: true }],
     ["a non-production build", { isProduction: false }],
     ["unresolved consent", { consentReady: false }],
     ["an unreviewed page", { pageReviewed: false }],
@@ -71,6 +70,16 @@ describe("ad placement", () => {
     expect(isProductionDeployment()).toBe(false);
     vi.stubEnv("VERCEL_ENV", "production");
     expect(isProductionDeployment()).toBe(true);
+  });
+
+  it("hides ads from an admin's account", () => {
+    const viewer = toViewer({ quota: { role: "Admin" } });
+    expect(viewer.isAdmin).toBe(true);
+    expect(shouldShowAds({ ...eligible, ...viewer })).toBe(false);
+  });
+
+  it.each(["BYOK", "Free Tier"] as const)("shows ads to a %s account", (role) => {
+    expect(shouldShowAds({ ...eligible, ...toViewer({ quota: { role } }) })).toBe(true);
   });
 
   it("renders nothing while ads are disabled", () => {

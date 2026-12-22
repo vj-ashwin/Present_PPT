@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { LEGAL } from "@/config/legal";
 
 export const SITE_NAME = "Present_PPT";
 
@@ -12,9 +13,9 @@ export function getSiteUrl(): string {
   return configured.replace(/\/+$/, "");
 }
 
-export function getContactEmail(): string | null {
+export function getContactEmail(): string {
   const parsed = z.email().safeParse(process.env.CONTACT_EMAIL?.trim());
-  return parsed.success ? parsed.data : null;
+  return parsed.success ? parsed.data : LEGAL.contactEmail;
 }
 
 export function getAdsenseAccount(): string | null {

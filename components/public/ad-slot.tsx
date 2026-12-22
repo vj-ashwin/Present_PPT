@@ -5,11 +5,9 @@ import { useEffect, useRef, useState } from "react";
 import { useAuth } from "@/components/ui/use-auth";
 import { getAdsConfig } from "@/config/ads";
 import { loadAdSense } from "@/lib/ads/load-adsense";
-import { shouldShowAds, type AdDecisionInput } from "@/lib/ads/should-show-ads";
+import { shouldShowAds } from "@/lib/ads/should-show-ads";
+import { toViewer, type Viewer } from "@/lib/ads/viewer";
 import { apiFetch } from "@/lib/api/client";
-import type { QuotaSnapshot } from "@/lib/limits/quota-display";
-
-type Viewer = Pick<AdDecisionInput, "isAdmin" | "hasOwnKey">;
 
 /** Null until known, and stays null if a signed-in user's role cannot be read. */
 function useViewer(needed: boolean): Viewer | null {
@@ -22,18 +20,8 @@ function useViewer(needed: boolean): Viewer | null {
     let cancelled = false;
     void apiFetch("/api/settings")
       .then(async (response) => {
-        const body = (await response.json()) as {
-          quota: QuotaSnapshot;
-          hasGeminiKey?: boolean;
-          hasNvidiaKey?: boolean;
-        };
-        if (cancelled) return;
-        setAccount({
-          uid,
-          isAdmin: body.quota.role === "Admin",
-          hasOwnKey:
-            body.quota.role === "BYOK" || Boolean(body.hasGeminiKey || body.hasNvidiaKey),
-        });
+        const body = (await response.json()) as Parameters<typeof toViewer>[0];
+        if (!cancelled) setAccount({ uid, ...toViewer(body) });
       })
       .catch(() => {
         // Unknown role: showing no ad is the safe outcome.
@@ -44,7 +32,7 @@ function useViewer(needed: boolean): Viewer | null {
   }, [needed, uid]);
 
   if (loading) return null;
-  if (!uid) return { isAdmin: false, hasOwnKey: false };
+  if (!uid) return { isAdmin: false };
   return account?.uid === uid ? account : null;
 }
 
@@ -72,7 +60,6 @@ export function AdSlot({
   const pageEligible = shouldShowAds({
     ...page,
     isAdmin: false,
-    hasOwnKey: false,
     consentReady: true,
   });
   const viewer = useViewer(pageEligible);

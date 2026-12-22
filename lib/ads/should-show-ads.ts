@@ -3,7 +3,6 @@ import { ADS_ALLOWED_ROUTE_PATTERNS, MIN_WORDS_FOR_ADS } from "@/config/ads";
 export interface AdDecisionInput {
   pathname: string;
   isAdmin: boolean;
-  hasOwnKey: boolean;
   isProduction: boolean;
   consentReady: boolean;
   pageReviewed: boolean;
@@ -26,7 +25,6 @@ export function shouldShowAds(input: AdDecisionInput): boolean {
     input.pageReviewed &&
     input.wordCount >= MIN_WORDS_FOR_ADS &&
     !input.isAdmin &&
-    !input.hasOwnKey &&
     input.isProduction &&
     input.adsEnabled &&
     input.clientIdSet &&

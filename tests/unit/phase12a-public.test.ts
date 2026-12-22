@@ -58,6 +58,11 @@ describe("public content", () => {
     expect(getGalleryDeck("draft", root)).toBeNull();
   });
 
+  it("shows drafts only when asked", () => {
+    expect(listGuides(root, true).map((entry) => entry.slug).sort()).toEqual(["draft", "published"]);
+    expect(getGalleryDeck("draft", root, true)?.reviewed).toBe(false);
+  });
+
   it("rewrites every unpublished slug so it returns 404", () => {
     const [guides] = unpublishedRewrites(root);
     const pattern = new RegExp(`^${guides.source.replace(/:slug\((.*)\)$/, "($1)")}$`);

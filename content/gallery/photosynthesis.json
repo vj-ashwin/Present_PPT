@@ -1,0 +1,33 @@
+{
+  "title": "Photosynthesis: light into chemical energy",
+  "description": "A short sample lecture for school biology: where photosynthesis happens, its two stages and what limits its rate.",
+  "date": "2026-12-22",
+  "reviewed": false,
+  "slides": [
+    {
+      "title": "Plants make their own food",
+      "bullets": ["Uses light, carbon dioxide and water", "Produces glucose and releases oxygen", "6CO2 + 6H2O gives C6H12O6 + 6O2"],
+      "notes": "Ask where the mass of a large tree comes from before showing the equation."
+    },
+    {
+      "title": "It happens in chloroplasts",
+      "bullets": ["Chlorophyll absorbs mainly red and blue", "Thylakoids hold the pigments", "Stroma surrounds the thylakoids"],
+      "notes": "Leaves look green because green light is reflected or transmitted more."
+    },
+    {
+      "title": "Light-dependent reactions",
+      "bullets": ["Take place in thylakoid membranes", "Split water and release oxygen", "Produce ATP and NADPH"],
+      "notes": "Stress that the released oxygen comes from water."
+    },
+    {
+      "title": "Calvin cycle",
+      "bullets": ["Takes place in the stroma", "Fixes carbon dioxide", "Uses ATP and NADPH to build sugar"],
+      "notes": "It does not use light directly but depends on the products of the light reactions."
+    },
+    {
+      "title": "What limits the rate?",
+      "bullets": ["Light intensity", "Carbon dioxide concentration", "Temperature"],
+      "notes": "Show a rate against light intensity graph and ask why it levels off."
+    }
+  ]
+}

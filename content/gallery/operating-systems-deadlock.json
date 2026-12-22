@@ -1,0 +1,33 @@
+{
+  "title": "Operating systems: understanding deadlock",
+  "description": "A short sample lecture for undergraduate computer science: the four conditions, an example and ways to handle deadlock.",
+  "date": "2026-12-22",
+  "reviewed": false,
+  "slides": [
+    {
+      "title": "What is a deadlock?",
+      "bullets": ["A set of processes, all blocked", "Each waits for a resource another holds", "None can continue without outside action"],
+      "notes": "Start with two cars meeting on a one-lane bridge, each waiting for the other to reverse."
+    },
+    {
+      "title": "Four conditions must hold together",
+      "bullets": ["Mutual exclusion", "Hold and wait", "No preemption", "Circular wait"],
+      "notes": "These are necessary conditions. Preventing any one of them prevents deadlock."
+    },
+    {
+      "title": "Example: two locks",
+      "bullets": ["P1 holds A and requests B", "P2 holds B and requests A", "The waiting forms a cycle"],
+      "notes": "Ask students to identify each of the four conditions in this example."
+    },
+    {
+      "title": "Ways to handle deadlock",
+      "bullets": ["Prevention: break one condition", "Avoidance: stay in safe states", "Detection and recovery", "Ignore it when very rare"],
+      "notes": "The Banker's algorithm is the standard textbook example of avoidance."
+    },
+    {
+      "title": "Exam question",
+      "bullets": ["State the four necessary conditions", "Show how lock ordering prevents deadlock"],
+      "notes": "A fixed global order for acquiring locks rules out circular wait."
+    }
+  ]
+}

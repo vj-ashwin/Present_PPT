@@ -494,7 +494,7 @@ Public, crawlable pages: `/`, `/about`, `/contact`, `/privacy-policy`, `/terms`,
 | Variable | Scope | Purpose |
 | --- | --- | --- |
 | `NEXT_PUBLIC_SITE_URL` | client | Canonical origin for metadata and the sitemap |
-| `CONTACT_EMAIL` | server | Address shown on the contact and legal pages |
+| `CONTACT_EMAIL` | server | Optional override of the address on the contact and legal pages |
 | `NEXT_PUBLIC_ADSENSE_ACCOUNT` | client | Optional `google-adsense-account` meta tag on public pages |
 
 These values are read at build time, so redeploy after changing them.
@@ -505,18 +505,19 @@ These values are read at build time, so redeploy after changing them.
   digits and hyphens. MDX runs as code, so only commit files you trust.
 - Publishing takes effect on the next deploy. In production, unpublished and unknown addresses
   return 404; `npm run dev` shows the not-found page with status 200.
+- `npm run dev` also shows unreviewed drafts, marked "Draft". Production never does.
 - A guide needs 600 words before it can be ad-eligible.
 - `public/ads.txt` holds the AdSense publisher id (`pub-6044073472740865`). Its value for
   `NEXT_PUBLIC_ADSENSE_ACCOUNT` is `ca-pub-6044073472740865`.
-- **TODO:** fill the `[PLACEHOLDERS]` on the privacy and terms pages and have them reviewed by a
-  professional before publishing.
+- Operator details for the legal pages are in `config/legal.ts`; `CONTACT_EMAIL` overrides the address.
+- **TODO:** have the privacy and terms drafts reviewed by a professional before publishing.
 
 ### Ads (Phase 12C)
 
 Ads are off unless `NEXT_PUBLIC_ADS_ENABLED=true`. One manual unit can appear on a reviewed guide or
 gallery deck of at least 600 words. Guides need two `##` headings (the unit goes before the middle
-one) and decks need two slides. Admins, users with their own API key, development builds and Vercel
-preview deployments get no ads and no AdSense script.
+one) and decks need two slides. Only admin accounts are exempt: users with their own API key see ads like
+everyone else. Development builds and Vercel preview deployments get no ads and no AdSense script.
 
 | Variable | Purpose |
 | --- | --- |

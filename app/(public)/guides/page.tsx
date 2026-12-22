@@ -1,5 +1,5 @@
 import { EntryList, PageShell } from "@/components/public/page-shell";
-import { listGuides } from "@/lib/public/content";
+import { listGuides, showDrafts } from "@/lib/public/content";
 import { publicMetadata } from "@/lib/public/metadata";
 
 export const metadata = publicMetadata({
@@ -13,7 +13,11 @@ export default function GuidesPage() {
     <PageShell title="Guides">
       <EntryList
         empty="No guides have been published yet."
-        entries={listGuides().map((guide) => ({ ...guide, href: `/guides/${guide.slug}` }))}
+        entries={listGuides(undefined, showDrafts()).map((guide) => ({
+          ...guide,
+          date: guide.reviewed ? guide.date : `Draft · ${guide.date}`,
+          href: `/guides/${guide.slug}`,
+        }))}
       />
     </PageShell>
   );

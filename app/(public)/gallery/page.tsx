@@ -1,5 +1,5 @@
 import { EntryList, PageShell } from "@/components/public/page-shell";
-import { listGalleryDecks } from "@/lib/public/content";
+import { listGalleryDecks, showDrafts } from "@/lib/public/content";
 import { publicMetadata } from "@/lib/public/metadata";
 
 export const metadata = publicMetadata({
@@ -13,7 +13,11 @@ export default function GalleryPage() {
     <PageShell title="Sample decks">
       <EntryList
         empty="No sample decks have been published yet."
-        entries={listGalleryDecks().map((deck) => ({ ...deck, href: `/gallery/${deck.slug}` }))}
+        entries={listGalleryDecks(undefined, showDrafts()).map((deck) => ({
+          ...deck,
+          date: deck.reviewed ? deck.date : `Draft · ${deck.date}`,
+          href: `/gallery/${deck.slug}`,
+        }))}
       />
     </PageShell>
   );

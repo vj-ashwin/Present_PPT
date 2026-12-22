@@ -3,25 +3,25 @@ import { notFound } from "next/navigation";
 import { AdSlot } from "@/components/public/ad-slot";
 import { PageShell } from "@/components/public/page-shell";
 import { getAdsConfig, isProductionDeployment } from "@/config/ads";
-import { countWords, getGalleryDeck, listGalleryDecks } from "@/lib/public/content";
+import { countWords, getGalleryDeck, listGalleryDecks, showDrafts } from "@/lib/public/content";
 import { publicMetadata } from "@/lib/public/metadata";
 
 type Props = { params: Promise<{ slug: string }> };
 
 export function generateStaticParams() {
-  const slugs = listGalleryDecks().map(({ slug }) => ({ slug }));
+  const slugs = listGalleryDecks(undefined, showDrafts()).map(({ slug }) => ({ slug }));
   // Cache Components rejects an empty list; the placeholder resolves to a 404.
   return slugs.length > 0 ? slugs : [{ slug: "_none" }];
 }
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
-  const deck = getGalleryDeck((await params).slug);
+  const deck = getGalleryDeck((await params).slug, undefined, showDrafts());
   if (!deck) return {};
   return publicMetadata({ ...deck, path: `/gallery/${deck.slug}` });
 }
 
 export default async function GalleryDeckPage({ params }: Props) {
-  const deck = getGalleryDeck((await params).slug);
+  const deck = getGalleryDeck((await params).slug, undefined, showDrafts());
   if (!deck) notFound();
   const slot = getAdsConfig().slots.gallery;
   const wordCount = countWords(
@@ -29,7 +29,7 @@ export default async function GalleryDeckPage({ params }: Props) {
   );
   const adAfter = deck.slides.length > 1 ? Math.floor(deck.slides.length / 2) - 1 : -1;
   return (
-    <PageShell title={deck.title} intro={deck.description}>
+    <PageShell title={deck.title} intro={deck.reviewed ? deck.description : `Draft, visible only in development. ${deck.description}`}>
       <ol className="space-y-6">
         {deck.slides.map((slide, index) => (
           <li key={index}>

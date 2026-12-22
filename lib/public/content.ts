@@ -45,11 +45,18 @@ function contentDir(kind: "guides" | "gallery", root: string): string {
   return path.join(root, "content", kind);
 }
 
+/** Lets the operator read unreviewed drafts under 
+pm run dev only. */
+export function showDrafts(): boolean {
+  return process.env.NODE_ENV === "development";
+}
+
 // Synchronous reads let Cache Components prerender these pages.
-function readReviewed<T extends { reviewed: boolean; date: string }>(
+function readEntries<T extends { reviewed: boolean; date: string }>(
   dir: string,
   extension: string,
   parse: (source: string, slug: string) => T,
+  includeDrafts: boolean,
 ): T[] {
   if (!existsSync(dir)) return [];
   return readdirSync(dir)
@@ -57,30 +64,37 @@ function readReviewed<T extends { reviewed: boolean; date: string }>(
     .map((name) => ({ name, slug: name.slice(0, -extension.length) }))
     .filter(({ slug }) => SLUG_PATTERN.test(slug))
     .map(({ name, slug }) => parse(readFileSync(path.join(dir, name), "utf8"), slug))
-    .filter((entry) => entry.reviewed)
+    .filter((entry) => includeDrafts || entry.reviewed)
     .sort((a, b) => b.date.localeCompare(a.date));
 }
 
-export function listGuides(root: string = process.cwd()): Guide[] {
-  return readReviewed(contentDir("guides", root), ".mdx", (source, slug) => {
+export function listGuides(root: string = process.cwd(), includeDrafts = false): Guide[] {
+  return readEntries(contentDir("guides", root), ".mdx", (source, slug) => {
     const { data, content } = matter(source);
     return { ...guideFrontmatterSchema.parse(data), slug, body: content };
-  });
+  }, includeDrafts);
 }
 
-export function getGuide(slug: string, root?: string): Guide | null {
-  return listGuides(root).find((guide) => guide.slug === slug) ?? null;
+export function getGuide(slug: string, root?: string, includeDrafts = false): Guide | null {
+  return listGuides(root, includeDrafts).find((guide) => guide.slug === slug) ?? null;
 }
 
-export function listGalleryDecks(root: string = process.cwd()): GalleryDeck[] {
-  return readReviewed(contentDir("gallery", root), ".json", (source, slug) => ({
+export function listGalleryDecks(
+  root: string = process.cwd(),
+  includeDrafts = false,
+): GalleryDeck[] {
+  return readEntries(contentDir("gallery", root), ".json", (source, slug) => ({
     ...galleryDeckSchema.parse(JSON.parse(source)),
     slug,
-  }));
+  }), includeDrafts);
 }
 
-export function getGalleryDeck(slug: string, root?: string): GalleryDeck | null {
-  return listGalleryDecks(root).find((deck) => deck.slug === slug) ?? null;
+export function getGalleryDeck(
+  slug: string,
+  root?: string,
+  includeDrafts = false,
+): GalleryDeck | null {
+  return listGalleryDecks(root, includeDrafts).find((deck) => deck.slug === slug) ?? null;
 }
 
 export function countWords(markdown: string): number {
