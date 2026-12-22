@@ -512,9 +512,24 @@ These values are read at build time, so redeploy after changing them.
 - Operator details for the legal pages are in `config/legal.ts`; `CONTACT_EMAIL` overrides the address.
 - **TODO:** have the privacy and terms drafts reviewed by a professional before publishing.
 
-### Ads (Phase 12C)
+### Ads: EthicalAds
 
-Ads are off unless `NEXT_PUBLIC_ADS_ENABLED=true`. One manual unit can appear on a reviewed guide or
+`components/ads/EthicalAd.tsx` shows one text ad on `/dashboard`, `/guides/<slug>` and
+`/gallery/<slug>` once `NEXT_PUBLIC_ETHICALADS_PUBLISHER_ID` is set (locally in `.env.local`, live
+in Vercel, then redeploy). Without it, nothing renders and no script loads. Admins see no ads.
+There is no Content Security Policy, so no header changes are needed.
+
+EthicalAds is invite-only, aimed at developer sites and asks for 50,000+ monthly pageviews. Apply at
+https://www.ethicalads.io/publishers/. Their rules: one ad per page, above the fold, outside the
+main content.
+
+### Ads: Google AdSense (dormant)
+
+Kept switched off in case EthicalAds declines. `public/ads.txt` keeps the AdSense site verification.
+The privacy page describes AdSense, not EthicalAds: update the privacy and terms pages before setting an
+EthicalAds publisher id.
+
+AdSense is off unless `NEXT_PUBLIC_ADS_ENABLED=true` and no EthicalAds id is set. One manual unit can appear on a reviewed guide or
 gallery deck of at least 600 words. Guides need two `##` headings (the unit goes before the middle
 one) and decks need two slides. Only admin accounts are exempt: users with their own API key see ads like
 everyone else. Development builds and Vercel preview deployments get no ads and no AdSense script.

@@ -349,3 +349,8 @@ html[data-theme="dark"] .slide-theme-isolated .hover\:bg-emerald-800:hover {
     animation-iteration-count: infinite !important;
   }
 }
+
+/* Line the EthicalAds box up with the page text. */
+html aside [data-ea-publisher].loaded .ea-content {
+  margin-inline: 0;
+}

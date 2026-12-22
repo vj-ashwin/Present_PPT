@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { EthicalAd } from "@/components/ads/EthicalAd";
 import { LoadingState } from "@/components/ui/loading-state";
 import { useRequireAuth } from "@/components/ui/use-auth";
 
@@ -47,6 +48,7 @@ export default function DashboardPage() {
           </p>
         </Link>
       </div>
+      <EthicalAd className="mt-8 max-w-md" />
     </main>
   );
 }
