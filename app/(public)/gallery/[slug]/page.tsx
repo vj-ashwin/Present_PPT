@@ -1,7 +1,9 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { AdSlot } from "@/components/public/ad-slot";
 import { PageShell } from "@/components/public/page-shell";
-import { getGalleryDeck, listGalleryDecks } from "@/lib/public/content";
+import { getAdsConfig, isProductionDeployment } from "@/config/ads";
+import { countWords, getGalleryDeck, listGalleryDecks } from "@/lib/public/content";
 import { publicMetadata } from "@/lib/public/metadata";
 
 type Props = { params: Promise<{ slug: string }> };
@@ -21,20 +23,35 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 export default async function GalleryDeckPage({ params }: Props) {
   const deck = getGalleryDeck((await params).slug);
   if (!deck) notFound();
+  const slot = getAdsConfig().slots.gallery;
+  const wordCount = countWords(
+    deck.slides.flatMap((slide) => [slide.title, ...slide.bullets, slide.notes ?? ""]).join(" "),
+  );
+  const adAfter = deck.slides.length > 1 ? Math.floor(deck.slides.length / 2) - 1 : -1;
   return (
     <PageShell title={deck.title} intro={deck.description}>
       <ol className="space-y-6">
         {deck.slides.map((slide, index) => (
-          <li key={index} className="border border-slate-200 p-6">
-            <h2 className="text-lg font-semibold text-slate-900">{slide.title}</h2>
-            {slide.bullets.length > 0 ? (
-              <ul className="mt-3 list-disc pl-5 text-slate-700">
-                {slide.bullets.map((bullet, bulletIndex) => (
-                  <li key={bulletIndex}>{bullet}</li>
-                ))}
-              </ul>
+          <li key={index}>
+            <div className="border border-slate-200 p-6">
+              <h2 className="text-lg font-semibold text-slate-900">{slide.title}</h2>
+              {slide.bullets.length > 0 ? (
+                <ul className="mt-3 list-disc pl-5 text-slate-700">
+                  {slide.bullets.map((bullet, bulletIndex) => (
+                    <li key={bulletIndex}>{bullet}</li>
+                  ))}
+                </ul>
+              ) : null}
+              {slide.notes ? <p className="mt-4 text-sm text-slate-600">{slide.notes}</p> : null}
+            </div>
+            {slot && index === adAfter ? (
+              <AdSlot
+                slot={slot}
+                pageReviewed={deck.reviewed}
+                wordCount={wordCount}
+                isProduction={isProductionDeployment()}
+              />
             ) : null}
-            {slide.notes ? <p className="mt-4 text-sm text-slate-600">{slide.notes}</p> : null}
           </li>
         ))}
       </ol>

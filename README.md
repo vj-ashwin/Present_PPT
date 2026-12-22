@@ -489,8 +489,7 @@ site values below are safe in the browser.
 ### Public site (Phase 12A)
 
 Public, crawlable pages: `/`, `/about`, `/contact`, `/privacy-policy`, `/terms`, `/guides` and
-`/gallery`, plus `sitemap.xml`, `robots.txt` and `ads.txt`. App routes are `noindex`. No ad code is
-included yet.
+`/gallery`, plus `sitemap.xml`, `robots.txt` and `ads.txt`. App routes are `noindex`.
 
 | Variable | Scope | Purpose |
 | --- | --- | --- |
@@ -511,6 +510,31 @@ These values are read at build time, so redeploy after changing them.
   `NEXT_PUBLIC_ADSENSE_ACCOUNT` is `ca-pub-6044073472740865`.
 - **TODO:** fill the `[PLACEHOLDERS]` on the privacy and terms pages and have them reviewed by a
   professional before publishing.
+
+### Ads (Phase 12C)
+
+Ads are off unless `NEXT_PUBLIC_ADS_ENABLED=true`. One manual unit can appear on a reviewed guide or
+gallery deck of at least 600 words. Guides need two `##` headings (the unit goes before the middle
+one) and decks need two slides. Admins, users with their own API key, development builds and Vercel
+preview deployments get no ads and no AdSense script.
+
+| Variable | Purpose |
+| --- | --- |
+| `NEXT_PUBLIC_ADS_ENABLED` | `true` turns ads on |
+| `NEXT_PUBLIC_ADSENSE_CLIENT_ID` | `ca-pub-6044073472740865` |
+| `NEXT_PUBLIC_ADSENSE_SLOT_GUIDE` | Ad unit id for guide pages |
+| `NEXT_PUBLIC_ADSENSE_SLOT_GALLERY` | Ad unit id for gallery pages |
+
+Steps in the AdSense dashboard, before enabling:
+
+1. Wait for the site to be approved.
+2. **Privacy & messaging:** create and publish the European regulations message, with your
+   `/privacy-policy` page as the privacy policy URL. Ads are only requested after this message
+   reports consent, so without it no ads may show.
+3. **Ads > By ad unit:** create two display units and copy their ids into the variables above.
+4. **Keep Auto ads off.** The AdSense script stays in memory when a visitor navigates from a guide
+   to an app page, so Auto ads could place ads there.
+5. Never click your own ads.
 
 ---
 

@@ -19,12 +19,35 @@ const components = {
   ),
 };
 
+type Tree = { children: Array<{ type: string; depth?: number }> };
+
+/** Places one break before the middle second-level heading, never at the top. */
+function remarkAdBreak() {
+  return (tree: Tree) => {
+    const headings = tree.children.flatMap((node, index) =>
+      node.type === "heading" && node.depth === 2 ? [index] : [],
+    );
+    if (headings.length < 2) return;
+    const adBreak = { type: "mdxJsxFlowElement", name: "AdBreak", attributes: [], children: [] };
+    tree.children.splice(headings[Math.floor(headings.length / 2)], 0, adBreak);
+  };
+}
+
 /** MDX is executed as code, so only repository files may be passed here. */
-export async function GuideBody({ source }: { source: string }) {
-  const { default: Content } = await evaluate(source, runtime);
+export async function GuideBody({
+  source,
+  adBreak,
+}: {
+  source: string;
+  adBreak?: React.ReactNode;
+}) {
+  const { default: Content } = await evaluate(source, {
+    ...runtime,
+    remarkPlugins: adBreak ? [remarkAdBreak] : [],
+  });
   return (
     <div className="leading-7 text-slate-700">
-      <Content components={components} />
+      <Content components={{ ...components, AdBreak: () => adBreak }} />
     </div>
   );
 }
