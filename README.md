@@ -483,8 +483,33 @@ between batches and three quota retries (2s, 5s, 10s). If Gemini still returns `
 batches use NVIDIA NIM and each chunk records its provider so query embedding uses the matching
 model.
 
-Never prefix a secret with `NEXT_PUBLIC_`. Only the `NEXT_PUBLIC_FIREBASE_*` values are safe in the
-browser.
+Never prefix a secret with `NEXT_PUBLIC_`. Only the `NEXT_PUBLIC_FIREBASE_*` values and the public
+site values below are safe in the browser.
+
+### Public site (Phase 12A)
+
+Public, crawlable pages: `/`, `/about`, `/contact`, `/privacy-policy`, `/terms`, `/guides` and
+`/gallery`, plus `sitemap.xml`, `robots.txt` and `ads.txt`. App routes are `noindex`. No ad code is
+included yet.
+
+| Variable | Scope | Purpose |
+| --- | --- | --- |
+| `NEXT_PUBLIC_SITE_URL` | client | Canonical origin for metadata and the sitemap |
+| `CONTACT_EMAIL` | server | Address shown on the contact and legal pages |
+| `NEXT_PUBLIC_ADSENSE_ACCOUNT` | client | Optional `google-adsense-account` meta tag on public pages |
+
+These values are read at build time, so redeploy after changing them.
+
+- Guides are `content/guides/<slug>.mdx` with `title`, `description`, `date` and `reviewed`
+  frontmatter. Gallery decks are `content/gallery/<slug>.json` and must be your own decks. Only
+  `reviewed: true` entries are listed, routed or put in the sitemap. Slugs use lowercase letters,
+  digits and hyphens. MDX runs as code, so only commit files you trust.
+- Publishing takes effect on the next deploy. In production, unpublished and unknown addresses
+  return 404; `npm run dev` shows the not-found page with status 200.
+- A guide needs 600 words before it can be ad-eligible.
+- **TODO:** replace `XXXXXXXXXXXXXXXX` in `public/ads.txt` with your AdSense publisher id.
+- **TODO:** fill the `[PLACEHOLDERS]` on the privacy and terms pages and have them reviewed by a
+  professional before publishing.
 
 ---
 

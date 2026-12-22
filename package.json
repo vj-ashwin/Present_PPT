@@ -14,10 +14,12 @@
   },
   "dependencies": {
     "@google/genai": "^3.7.0",
+    "@mdx-js/mdx": "^3.1.1",
     "@mozilla/readability": "^0.6.0",
     "@supabase/supabase-js": "^2.120.1",
     "firebase": "^13.4.0",
     "firebase-admin": "^14.5.1",
+    "gray-matter": "^4.0.3",
     "jose": "^5.9.6",
     "jsdom": "26.1.0",
     "jszip": "^3.10.2",

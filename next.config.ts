@@ -1,10 +1,20 @@
 import type { NextConfig } from "next";
+import { unpublishedRewrites } from "./lib/public/routing";
 
 const nextConfig: NextConfig = {
   cacheComponents: true,
   // The dev-only route badge overlaps the workspace panes.
   devIndicators: false,
   partialPrefetching: true,
+  // Production only: the list is fixed at build time, and in development a
+  // newly published guide must show up without restarting the server.
+  async rewrites() {
+    return {
+      beforeFiles: process.env.NODE_ENV === "production" ? unpublishedRewrites() : [],
+      afterFiles: [],
+      fallback: [],
+    };
+  },
   // AGENTS.md is maintained by hand; do not append generated rules or upgrade notes.
   agentRules: false,
   experimental: {
@@ -27,6 +37,10 @@ const nextConfig: NextConfig = {
   // Use `*` for the dynamic project segment: tracing globs treat
   // `[projectId]` as a character class instead of a literal route segment.
   outputFileTracingIncludes: {
+    // Guide and gallery pages read these files if they render on the server.
+    "/guides/**": ["./content/guides/**/*"],
+    "/gallery/**": ["./content/gallery/**/*"],
+    "/sitemap.xml": ["./content/**/*"],
     "/api/projects/*/sources": [
       "./node_modules/pdfjs-dist/legacy/build/**/*",
       "./node_modules/pdfjs-dist/build/**/*",

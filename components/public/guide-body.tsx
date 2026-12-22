@@ -1,0 +1,30 @@
+import { evaluate } from "@mdx-js/mdx";
+import type { ComponentProps } from "react";
+import * as runtime from "react/jsx-runtime";
+
+const components = {
+  h2: (props: ComponentProps<"h2">) => (
+    <h2 className="mt-10 text-xl font-semibold text-slate-900" {...props} />
+  ),
+  h3: (props: ComponentProps<"h3">) => (
+    <h3 className="mt-6 text-base font-semibold text-slate-900" {...props} />
+  ),
+  p: (props: ComponentProps<"p">) => <p className="mt-4" {...props} />,
+  ul: (props: ComponentProps<"ul">) => <ul className="mt-4 list-disc pl-5" {...props} />,
+  ol: (props: ComponentProps<"ol">) => <ol className="mt-4 list-decimal pl-5" {...props} />,
+  a: (props: ComponentProps<"a">) => <a className="underline underline-offset-4" {...props} />,
+  img: ({ alt, ...props }: ComponentProps<"img">) => (
+    // eslint-disable-next-line @next/next/no-img-element -- guide screenshots have no known size
+    <img className="mt-6 max-w-full border border-slate-200" alt={alt ?? ""} {...props} />
+  ),
+};
+
+/** MDX is executed as code, so only repository files may be passed here. */
+export async function GuideBody({ source }: { source: string }) {
+  const { default: Content } = await evaluate(source, runtime);
+  return (
+    <div className="leading-7 text-slate-700">
+      <Content components={components} />
+    </div>
+  );
+}

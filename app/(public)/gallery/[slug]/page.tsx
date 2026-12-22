@@ -1,0 +1,43 @@
+import type { Metadata } from "next";
+import { notFound } from "next/navigation";
+import { PageShell } from "@/components/public/page-shell";
+import { getGalleryDeck, listGalleryDecks } from "@/lib/public/content";
+import { publicMetadata } from "@/lib/public/metadata";
+
+type Props = { params: Promise<{ slug: string }> };
+
+export function generateStaticParams() {
+  const slugs = listGalleryDecks().map(({ slug }) => ({ slug }));
+  // Cache Components rejects an empty list; the placeholder resolves to a 404.
+  return slugs.length > 0 ? slugs : [{ slug: "_none" }];
+}
+
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
+  const deck = getGalleryDeck((await params).slug);
+  if (!deck) return {};
+  return publicMetadata({ ...deck, path: `/gallery/${deck.slug}` });
+}
+
+export default async function GalleryDeckPage({ params }: Props) {
+  const deck = getGalleryDeck((await params).slug);
+  if (!deck) notFound();
+  return (
+    <PageShell title={deck.title} intro={deck.description}>
+      <ol className="space-y-6">
+        {deck.slides.map((slide, index) => (
+          <li key={index} className="border border-slate-200 p-6">
+            <h2 className="text-lg font-semibold text-slate-900">{slide.title}</h2>
+            {slide.bullets.length > 0 ? (
+              <ul className="mt-3 list-disc pl-5 text-slate-700">
+                {slide.bullets.map((bullet, bulletIndex) => (
+                  <li key={bulletIndex}>{bullet}</li>
+                ))}
+              </ul>
+            ) : null}
+            {slide.notes ? <p className="mt-4 text-sm text-slate-600">{slide.notes}</p> : null}
+          </li>
+        ))}
+      </ol>
+    </PageShell>
+  );
+}
