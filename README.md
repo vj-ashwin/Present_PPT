@@ -507,7 +507,8 @@ These values are read at build time, so redeploy after changing them.
 - Publishing takes effect on the next deploy. In production, unpublished and unknown addresses
   return 404; `npm run dev` shows the not-found page with status 200.
 - A guide needs 600 words before it can be ad-eligible.
-- **TODO:** replace `XXXXXXXXXXXXXXXX` in `public/ads.txt` with your AdSense publisher id.
+- `public/ads.txt` holds the AdSense publisher id (`pub-6044073472740865`). Its value for
+  `NEXT_PUBLIC_ADSENSE_ACCOUNT` is `ca-pub-6044073472740865`.
 - **TODO:** fill the `[PLACEHOLDERS]` on the privacy and terms pages and have them reviewed by a
   professional before publishing.
 
