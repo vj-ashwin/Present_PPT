@@ -1,27 +1,43 @@
 import type { NextConfig } from "next";
 import { unpublishedRewrites } from "./lib/public/routing";
 
-const ENFORCED_CSP = [
+const BASE_CSP = [
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "object-src 'none'",
 ].join("; ");
 
-// Report-only until the browser console stays clean on the live site. Scripts
-// keep 'unsafe-inline': pages are prerendered, so a per-request nonce cannot be
-// added to the inline scripts Next.js writes.
-const REPORT_ONLY_CSP = [
+// Set only by the signed-in browser tests, which run against local emulators.
+const EMULATOR_ORIGINS = [
+  process.env.NEXT_PUBLIC_FIREBASE_AUTH_EMULATOR_HOST,
+  process.env.NEXT_PUBLIC_FIRESTORE_EMULATOR_HOST,
+]
+  .filter(Boolean)
+  .map((host) => `http://${host}`);
+
+// Scripts keep 'unsafe-inline': pages are prerendered, so a per-request nonce
+// cannot be added to the inline scripts Next.js writes.
+const FULL_CSP = [
   "default-src 'self'",
   "script-src 'self' 'unsafe-inline' https://apis.google.com https://media.ethicalads.io",
   "style-src 'self' 'unsafe-inline' https://media.ethicalads.io",
   "img-src 'self' data: blob: https:",
   "font-src 'self' data:",
-  "connect-src 'self' https://*.googleapis.com https://*.supabase.co https://server.ethicalads.io",
+  [
+    "connect-src 'self' https://*.googleapis.com https://*.supabase.co https://server.ethicalads.io",
+    ...EMULATOR_ORIGINS,
+  ].join(" "),
   "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com",
   "worker-src 'self' blob:",
   "form-action 'self'",
-  ENFORCED_CSP,
+  BASE_CSP,
 ].join("; ");
+
+// The development server needs eval and a websocket. AdSense loads scripts from
+// hosts it does not list, so turning it on returns the policy to report-only.
+const PRODUCTION = process.env.NODE_ENV === "production";
+const ENFORCE_FULL_CSP =
+  PRODUCTION && !process.env.NEXT_PUBLIC_ADSENSE_ACCOUNT?.trim();
 
 const SECURITY_HEADERS = [
   { key: "X-Content-Type-Options", value: "nosniff" },
@@ -31,9 +47,12 @@ const SECURITY_HEADERS = [
     key: "Permissions-Policy",
     value: "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
   },
-  { key: "Content-Security-Policy", value: ENFORCED_CSP },
-  ...(process.env.NODE_ENV === "production"
-    ? [{ key: "Content-Security-Policy-Report-Only", value: REPORT_ONLY_CSP }]
+  {
+    key: "Content-Security-Policy",
+    value: ENFORCE_FULL_CSP ? FULL_CSP : BASE_CSP,
+  },
+  ...(PRODUCTION && !ENFORCE_FULL_CSP
+    ? [{ key: "Content-Security-Policy-Report-Only", value: FULL_CSP }]
     : []),
 ];
 

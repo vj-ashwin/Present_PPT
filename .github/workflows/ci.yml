@@ -35,9 +35,27 @@ jobs:
           npx playwright install --with-deps chromium
           npx playwright test -g "header items do not overlap"
 
+  signed-in:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      # firebase-tools 16 needs Java 25 or later for the Firestore emulator.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Signed-in tests against the Firebase emulators
+        run: npm run test:e2e:signed-in
+
   audit:
     runs-on: ubuntu-latest
-    # Reports only: parse5 (through jsdom) has a known advisory with no tested update yet.
+    # Reports only: the patched parse5 is ESM-only, and jsdom cannot load it on Vercel.
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4

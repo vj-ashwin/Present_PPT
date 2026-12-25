@@ -16,7 +16,9 @@ export default defineConfig({
     screenshot: "only-on-failure",
   },
   webServer: {
-    command: "npm run dev",
+    // The signed-in tests run against a production build, so the enforced
+    // Content Security Policy is tested too.
+    command: process.env.FIRESTORE_EMULATOR_HOST ? "npm run start" : "npm run dev",
     url: "http://localhost:3000",
     timeout: 120_000,
     reuseExistingServer: !process.env.CI,

@@ -1,6 +1,10 @@
 import { getApp, getApps, initializeApp, type FirebaseApp, type FirebaseOptions } from "firebase/app";
-import { getAuth, type Auth } from "firebase/auth";
-import { getFirestore, type Firestore } from "firebase/firestore";
+import { connectAuthEmulator, getAuth, type Auth } from "firebase/auth";
+import {
+  connectFirestoreEmulator,
+  getFirestore,
+  type Firestore,
+} from "firebase/firestore";
 import { getStorage, type FirebaseStorage } from "firebase/storage";
 
 function requireEnv(name: string, value: string | undefined): string {
@@ -47,12 +51,36 @@ export function getFirebaseApp(): FirebaseApp {
   return cachedApp;
 }
 
+// Set only by the signed-in browser tests. Next.js inlines these at build time.
+const AUTH_EMULATOR = process.env.NEXT_PUBLIC_FIREBASE_AUTH_EMULATOR_HOST;
+const FIRESTORE_EMULATOR = process.env.NEXT_PUBLIC_FIRESTORE_EMULATOR_HOST;
+
+let cachedAuth: Auth | undefined;
+let cachedDb: Firestore | undefined;
+
 export function getFirebaseAuth(): Auth {
-  return getAuth(getFirebaseApp());
+  if (!cachedAuth) {
+    const auth = getAuth(getFirebaseApp());
+    if (AUTH_EMULATOR) {
+      connectAuthEmulator(auth, `http://${AUTH_EMULATOR}`, {
+        disableWarnings: true,
+      });
+    }
+    cachedAuth = auth;
+  }
+  return cachedAuth;
 }
 
 export function getFirebaseDb(): Firestore {
-  return getFirestore(getFirebaseApp());
+  if (!cachedDb) {
+    const db = getFirestore(getFirebaseApp());
+    if (FIRESTORE_EMULATOR) {
+      const [host = "127.0.0.1", port] = FIRESTORE_EMULATOR.split(":");
+      connectFirestoreEmulator(db, host, Number(port));
+    }
+    cachedDb = db;
+  }
+  return cachedDb;
 }
 
 export function getFirebaseStorage(): FirebaseStorage {

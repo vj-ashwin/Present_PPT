@@ -1,24 +1,16 @@
 "use client";
 
-import { useCallback, useState, useEffect, type FormEvent } from "react";
-import { useRouter } from "next/navigation";
+import { useState, useEffect } from "react";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { LoadingState } from "@/components/ui/loading-state";
-import { Spinner } from "@/components/ui/spinner";
-import { useRequireAuth } from "@/components/ui/use-auth";
-import { ApiClientError, apiFetch } from "@/lib/api/client";
-import {
-  DIRECT_FILE_MAX_BYTES,
-  SOURCE_MAX_FILE_BYTES,
-} from "@/lib/sources/upload-limits";
-import { splitFileForUpload } from "@/lib/sources/client-file-splitter";
 import { hashFile } from "@/lib/sources/file-hash";
+import { AddSourcePanel } from "./add-source-panel";
 import { PaneCollapseButton } from "./layout";
 import { SourceCard } from "./source-card";
-import { useSourceStatus } from "./use-source-status";
-import { QuotaGateNotice } from "./quota-gate-notice";
+import { UploadQueueList } from "./upload-queue-list";
+import { useSources } from "./use-sources";
+import { useUploadQueue } from "./use-upload-queue";
 import {
-  quotaActionButtonLabel,
   quotaActionGate,
   type QuotaSnapshot,
 } from "@/lib/limits/quota-display";
@@ -26,17 +18,6 @@ import type {
   ProjectSummary,
   SourceSummary,
 } from "@/lib/projects/types";
-import {
-  FILE_MIME_TYPES,
-  bytesToArrayBuffer,
-  fileSourceType,
-  formatFileSize,
-  isActiveUploadStage,
-  isSourceBody,
-  uploadStatusText,
-  type UploadQueueItem,
-} from "./source-upload";
-
 
 interface SourcesPaneProps {
   projectId: string;
@@ -55,376 +36,45 @@ export function SourcesPane({
   quota,
   onQuotaRefresh,
 }: SourcesPaneProps) {
-  const router = useRouter();
-  const { user, loading: authLoading } = useRequireAuth();
-
-  const [sources, setSources] = useState<SourceSummary[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [pageError, setPageError] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [pendingAction, setPendingAction] = useState<string | null>(null);
-  const [reloadKey, setReloadKey] = useState(0);
-  const [now, setNow] = useState(() => Date.now());
-
-  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
-  const [fileInputKey, setFileInputKey] = useState(0);
-  const [uploadQueue, setUploadQueue] = useState<UploadQueueItem[]>([]);
-  const [queueRunning, setQueueRunning] = useState(false);
-  const [youTubeUrl, setYouTubeUrl] = useState("");
-  const [articleUrl, setArticleUrl] = useState("");
-  const [addMethod, setAddMethod] = useState<"file" | "youtube" | "article">(
-    "file",
-  );
-  // Keep the add form out of the way once a project has sources; it is a
-  // secondary action, not the main content of the pane.
-  const [addSourceOpen, setAddSourceOpen] = useState(false);
-
-  const sourceGate = quotaActionGate(quota, "source");
-  const addSourceIdleLabel =
-    sources.length === 0 ? "Add your first source" : "Add another source";
-  const addSourceButtonLabel = quotaActionButtonLabel(
-    quota,
-    "source",
-    addSourceIdleLabel,
-  );
-
-  const hasProcessing = sources.some((source) => source.status === "processing");
-  const hasActiveUpload = uploadQueue.some((item) =>
-    isActiveUploadStage(item.stage),
-  );
-  const shouldPoll = hasProcessing || pendingAction !== null;
-
-  const applyLiveSources = useCallback(
-    (next: SourceSummary[]) => {
-      setSources(next);
-      onSourcesChange?.(next);
-    },
-    [onSourcesChange],
-  );
-  const redirectToSignIn = useCallback(
-    () => router.replace("/signin"),
-    [router],
-  );
-  const { warning: liveWarning } = useSourceStatus({
-    enabled: !authLoading && !!user && !!projectId,
-    uid: user?.uid ?? null,
-    projectId,
-    fallbackNeeded: shouldPoll,
-    onSources: applyLiveSources,
-    onAuthLost: redirectToSignIn,
+  const {
+    authLoading,
+    sources,
+    loading,
+    pageError,
+    actionError,
+    setActionError,
+    pendingAction,
+    hasProcessing,
+    liveWarning,
+    reload,
+    upsertSource,
+    sendSourceForm,
+    sendSourceJson,
+    submitSource,
+    removeSource,
+  } = useSources({ projectId, onSourcesChange, onQuotaRefresh });
+  const {
+    uploadQueue,
+    queueRunning,
+    hasActiveUpload,
+    runUploadQueue,
+    clearFinishedUploads,
+  } = useUploadQueue({
+    sendSourceForm,
+    sendSourceJson,
+    upsertSource,
+    onQuotaRefresh,
+    onFinished: reload,
   });
 
+  const [now, setNow] = useState(() => Date.now());
+
+  const sourceGate = quotaActionGate(quota, "source");
   useEffect(() => {
     if (!hasProcessing && !hasActiveUpload) return;
     const interval = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(interval);
   }, [hasProcessing, hasActiveUpload]);
-
-  useEffect(() => {
-    if (authLoading || !user || !projectId) return;
-
-    let cancelled = false;
-
-    const loadProject = async () => {
-      setLoading(true);
-      setPageError(null);
-
-      try {
-        const [projectResponse, sourcesResponse] = await Promise.all([
-          apiFetch(`/api/projects/${projectId}`),
-          apiFetch(`/api/projects/${projectId}/sources`),
-        ]);
-
-        const projectBody = (await projectResponse.json()) as {
-          project?: ProjectSummary;
-        };
-        const sourcesBody = (await sourcesResponse.json()) as {
-          sources?: SourceSummary[];
-        };
-
-        if (cancelled) return;
-
-        if (!projectBody.project) {
-          throw new Error("The project response was incomplete.");
-        }
-
-        setSources(sourcesBody.sources ?? []);
-        onSourcesChange?.(sourcesBody.sources ?? []);
-      } catch (error) {
-        if (cancelled) return;
-
-        if (error instanceof ApiClientError && error.status === 401) {
-          router.replace("/signin");
-          return;
-        }
-
-        setPageError(
-          error instanceof Error
-            ? error.message
-            : "The project could not be loaded.",
-        );
-      } finally {
-        if (!cancelled) {
-          setLoading(false);
-        }
-      }
-    };
-
-    void loadProject();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [authLoading, projectId, reloadKey, router, user, onSourcesChange]);
-
-  const upsertSource = (source: SourceSummary) => {
-    setSources((current) => [
-      source,
-      ...current.filter((item) => item.id !== source.id),
-    ]);
-  };
-
-  const updateUploadItem = (id: string, patch: Partial<UploadQueueItem>) => {
-    setUploadQueue((current) =>
-      current.map((item) => (item.id === id ? { ...item, ...patch } : item)),
-    );
-  };
-
-  const failAction = (error: unknown) => {
-    if (error instanceof ApiClientError) {
-      if (isSourceBody(error.body)) {
-        upsertSource(error.body.source);
-      }
-      if (error.status === 401) {
-        router.replace("/signin");
-      }
-      if (
-        error.code === "FREE_LIMIT_ZERO" ||
-        error.code === "QUOTA_EXCEEDED"
-      ) {
-        onQuotaRefresh?.();
-      }
-    }
-
-    setActionError(
-      error instanceof Error ? error.message : "The source could not be added.",
-    );
-  };
-
-  const sendSourceForm = async (formData: FormData): Promise<SourceSummary> => {
-    const response = await apiFetch(`/api/projects/${projectId}/sources`, {
-      method: "POST",
-      body: formData,
-    });
-    const body = (await response.json()) as { source?: SourceSummary };
-
-    if (!body.source) {
-      throw new Error("The server did not return the processed source.");
-    }
-
-    return body.source;
-  };
-
-  const sendSourceJson = async (
-    payload: Record<string, unknown>,
-  ): Promise<SourceSummary> => {
-    const response = await apiFetch(`/api/projects/${projectId}/sources`, {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
-    const body = (await response.json()) as { source?: SourceSummary };
-
-    if (!body.source) {
-      throw new Error("The server did not return the processed source.");
-    }
-
-    return body.source;
-  };
-
-  const submitSource = async (formData: FormData, pendingName: string) => {
-    setPendingAction(pendingName);
-    setActionError(null);
-
-    try {
-      const source = await sendSourceForm(formData);
-      upsertSource(source);
-      onQuotaRefresh?.();
-      return source;
-    } catch (error) {
-      failAction(error);
-      return null;
-    } finally {
-      setPendingAction(null);
-    }
-  };
-
-  const queueErrorMessage = (error: unknown): string => {
-    if (error instanceof ApiClientError && error.status === 401) {
-      router.replace("/signin");
-    }
-    return error instanceof Error
-      ? error.message
-      : "This file could not be added.";
-  };
-
-  const uploadQueueFile = async (
-    file: File,
-    item: UploadQueueItem,
-  ): Promise<void> => {
-    const type = fileSourceType(file);
-
-    if (!type) {
-      throw new Error("Only PDF, DOCX, and PPTX files are supported.");
-    }
-    if (file.size === 0) {
-      throw new Error("This file is empty.");
-    }
-    if (file.size > SOURCE_MAX_FILE_BYTES) {
-      throw new Error("Files must be 100 MB or smaller.");
-    }
-
-    updateUploadItem(item.id, {
-      startedAt: item.startedAt ?? Date.now(),
-      type,
-      stage: "splitting",
-      error: null,
-    });
-
-    const fileHash = await hashFile(file);
-    const split = await splitFileForUpload(file);
-
-    if (!split.split && file.size <= DIRECT_FILE_MAX_BYTES) {
-      updateUploadItem(item.id, {
-        type,
-        stage: "uploading",
-        totalParts: 1,
-        partsCompleted: 0,
-      });
-
-      const formData = new FormData();
-      formData.append("type", type);
-      formData.append("file", file);
-      if (fileHash) formData.append("fileHash", fileHash);
-
-      const source = await sendSourceForm(formData);
-      upsertSource(source);
-      onQuotaRefresh?.();
-      updateUploadItem(item.id, {
-        type,
-        stage: "done",
-        totalParts: 1,
-        partsCompleted: 1,
-      });
-      return;
-    }
-
-    const totalParts = split.parts.length;
-    updateUploadItem(item.id, {
-      type,
-      totalParts,
-      partsCompleted: 0,
-      stage: "uploading",
-    });
-
-    const parent = await sendSourceJson({
-      action: "init",
-      type,
-      fileName: file.name,
-      fileSize: file.size,
-      totalParts,
-      ...(split.totalPages > 0 ? { totalPages: split.totalPages } : {}),
-      ...(fileHash ? { fileHash } : {}),
-    });
-    upsertSource(parent);
-    // An unfinished upload of this same file comes back with its saved parts.
-    const firstPart = Math.min(parent.partsCompleted, totalParts);
-
-    try {
-      for (let index = firstPart; index < split.parts.length; index += 1) {
-        const part = split.parts[index];
-        if (!part) {
-          throw new Error("The file split produced an empty part.");
-        }
-
-        updateUploadItem(item.id, {
-          stage: "uploading",
-          totalParts,
-          partsCompleted: index,
-        });
-
-        const formData = new FormData();
-        formData.append("parentSourceId", parent.id);
-        formData.append("partIndex", String(index + 1));
-        formData.append("pageOffset", String(part.pageOffset));
-        formData.append(
-          "file",
-          new Blob([bytesToArrayBuffer(part.bytes)], {
-            type: FILE_MIME_TYPES[type],
-          }),
-          // Keep the original file name so DOCX citation URLs and source names
-          // match the document the teacher uploaded, not a temporary part.
-          file.name,
-        );
-
-        const source = await sendSourceForm(formData);
-        upsertSource(source);
-        updateUploadItem(item.id, { partsCompleted: index + 1 });
-      }
-
-      updateUploadItem(item.id, { stage: "finalizing" });
-      const completed = await sendSourceJson({
-        action: "finalize",
-        parentSourceId: parent.id,
-        status: "ready",
-      });
-      upsertSource(completed);
-      onQuotaRefresh?.();
-      updateUploadItem(item.id, {
-        stage: "done",
-        partsCompleted: totalParts,
-      });
-    } catch (error) {
-      const message = queueErrorMessage(error);
-
-      try {
-        await sendSourceJson({
-          action: "finalize",
-          parentSourceId: parent.id,
-          status: "failed",
-          error: message,
-        });
-      } catch (finalizeError) {
-        if (
-          finalizeError instanceof ApiClientError &&
-          isSourceBody(finalizeError.body)
-        ) {
-          upsertSource(finalizeError.body.source);
-        }
-      }
-
-      throw error;
-    }
-  };
-
-  const handleFileSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    setActionError(null);
-
-    if (sourceGate.blocked) {
-      setActionError(sourceGate.message ?? "Adding sources is unavailable.");
-      return;
-    }
-
-    if (selectedFiles.length === 0) {
-      setActionError("Choose at least one PDF, DOCX, or PPTX file.");
-      return;
-    }
-
-    const files = [...selectedFiles];
-    setSelectedFiles([]);
-    setFileInputKey((key) => key + 1);
-    await runUploadQueue(files);
-  };
 
   const handleResumeFile = async (
     event: React.ChangeEvent<HTMLInputElement>,
@@ -447,95 +97,6 @@ export function SourcesPane({
     await runUploadQueue([file]);
   };
 
-  const runUploadQueue = async (files: File[]) => {
-    const queue: UploadQueueItem[] = files.map((file, index) => ({
-      id: `${Date.now()}-${index}-${Math.random().toString(36).slice(2)}`,
-      fileName: file.name,
-      fileSize: file.size,
-      type: fileSourceType(file),
-      fileIndex: index + 1,
-      fileCount: files.length,
-      stage: "waiting",
-      totalParts: null,
-      partsCompleted: 0,
-      startedAt: null,
-      error: null,
-    }));
-
-    setUploadQueue(queue);
-    setQueueRunning(true);
-
-    try {
-      for (let index = 0; index < files.length; index += 1) {
-        const file = files[index];
-        const item = queue[index];
-        if (!file || !item) continue;
-
-        try {
-          await uploadQueueFile(file, item);
-        } catch (error) {
-          const message = queueErrorMessage(error);
-          updateUploadItem(item.id, { stage: "failed", error: message });
-
-          if (error instanceof ApiClientError && isSourceBody(error.body)) {
-            upsertSource(error.body.source);
-          }
-        }
-      }
-    } finally {
-      setQueueRunning(false);
-      setReloadKey((key) => key + 1);
-    }
-  };
-
-  const handleYouTubeSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    setActionError(null);
-
-    if (sourceGate.blocked) {
-      setActionError(sourceGate.message ?? "Adding sources is unavailable.");
-      return;
-    }
-
-    if (!youTubeUrl.trim()) {
-      setActionError("Enter a YouTube lecture URL first.");
-      return;
-    }
-
-    const formData = new FormData();
-    formData.append("type", "youtube");
-    formData.append("url", youTubeUrl.trim());
-
-    const source = await submitSource(formData, "youtube");
-    if (source) {
-      setYouTubeUrl("");
-    }
-  };
-
-  const handleArticleSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    setActionError(null);
-
-    if (sourceGate.blocked) {
-      setActionError(sourceGate.message ?? "Adding sources is unavailable.");
-      return;
-    }
-
-    if (!articleUrl.trim()) {
-      setActionError("Enter an article URL first.");
-      return;
-    }
-
-    const formData = new FormData();
-    formData.append("type", "article");
-    formData.append("url", articleUrl.trim());
-
-    const source = await submitSource(formData, "article");
-    if (source) {
-      setArticleUrl("");
-    }
-  };
-
   const [pendingRemove, setPendingRemove] = useState<{
     source: SourceSummary;
     chunkLabel: string;
@@ -547,25 +108,6 @@ export function SourcesPane({
     }`;
 
     setPendingRemove({ source, chunkLabel });
-  };
-
-  const performRemoveSource = async (source: SourceSummary) => {
-    setPendingRemove(null);
-    const pendingName = `delete-${source.id}`;
-    setPendingAction(pendingName);
-    setActionError(null);
-
-    try {
-      await apiFetch(
-        `/api/projects/${projectId}/sources?sourceId=${encodeURIComponent(source.id)}`,
-        { method: "DELETE" },
-      );
-      setSources((current) => current.filter((item) => item.id !== source.id));
-    } catch (error) {
-      failAction(error);
-    } finally {
-      setPendingAction(null);
-    }
   };
 
   const handleReprocess = async (source: SourceSummary) => {
@@ -586,12 +128,6 @@ export function SourcesPane({
     formData.append("sourceId", source.id);
 
     await submitSource(formData, `retry-${source.id}`);
-  };
-
-  const clearFinishedUploads = () => {
-    setUploadQueue((current) =>
-      current.filter((item) => isActiveUploadStage(item.stage)),
-    );
   };
 
   const busy = pendingAction !== null || queueRunning;
@@ -621,7 +157,11 @@ export function SourcesPane({
         }
         confirmLabel="Remove source"
         onCancel={() => setPendingRemove(null)}
-        onConfirm={() => pendingRemove && void performRemoveSource(pendingRemove.source)}
+        onConfirm={() => {
+          if (!pendingRemove) return;
+          setPendingRemove(null);
+          void removeSource(pendingRemove.source);
+        }}
       />
       <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-200">
         <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
@@ -651,7 +191,7 @@ export function SourcesPane({
           <p>{pageError}</p>
           <button
             type="button"
-            onClick={() => setReloadKey((key) => key + 1)}
+            onClick={reload}
             className="mt-3 font-medium underline underline-offset-4"
           >
             Try again
@@ -670,328 +210,24 @@ export function SourcesPane({
 
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
         <section aria-label="Add sources">
-          {sourceGate.blocked ? (
-            <div className="space-y-2">
-              <button
-                type="button"
-                disabled
-                className="flex w-full cursor-not-allowed items-center justify-center gap-2 rounded-lg border border-slate-200 bg-slate-100 px-3 py-3 text-sm font-medium text-slate-600"
-              >
-                {addSourceButtonLabel}
-              </button>
-              <QuotaGateNotice gate={sourceGate} />
-            </div>
-          ) : addSourceOpen ? (
-            <>
-              <div className="mb-2 flex items-center justify-between gap-2">
-                <h4 className="text-sm font-semibold text-slate-900">
-                  Add a source
-                </h4>
-                <button
-                  type="button"
-                  onClick={() => setAddSourceOpen(false)}
-                  className="text-xs font-medium text-slate-500 transition-colors hover:text-slate-900"
-                >
-                  Close
-                </button>
-              </div>
+          <AddSourcePanel
+            sourceCount={sources.length}
+            quota={quota}
+            sourceGate={sourceGate}
+            busy={busy}
+            queueRunning={queueRunning}
+            pendingAction={pendingAction}
+            onError={setActionError}
+            onUploadFiles={runUploadQueue}
+            onSubmitSource={submitSource}
+          />
 
-              <div className="overflow-hidden rounded-lg border border-slate-300">
-                <div
-                  role="tablist"
-                  aria-label="Source type"
-                  className="grid grid-cols-3 gap-px bg-slate-200"
-                >
-                  {(
-                    [
-                      { id: "file", label: "Document" },
-                      { id: "youtube", label: "YouTube" },
-                      { id: "article", label: "Article" },
-                    ] as const
-                  ).map((method) => (
-                    <button
-                      key={method.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={addMethod === method.id}
-                      onClick={() => setAddMethod(method.id)}
-                      className={`px-2 py-2 text-xs font-medium transition-colors ${
-                        addMethod === method.id
-                          ? "bg-white text-slate-900"
-                          : "bg-slate-50 text-slate-600 hover:bg-white hover:text-slate-900"
-                      }`}
-                    >
-                      {method.label}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="p-3">
-                  <form
-                    onSubmit={handleFileSubmit}
-                    hidden={addMethod !== "file"}
-                    className="space-y-2"
-                  >
-                    <label
-                      htmlFor="document-files"
-                      className="flex cursor-pointer flex-col items-center justify-center gap-1 rounded-md border border-dashed border-slate-300 bg-slate-50 px-3 py-4 text-center transition-colors hover:border-blue-400 hover:bg-blue-50"
-                    >
-                      <span className="text-sm font-medium text-slate-800">
-                        Choose documents
-                      </span>
-                      <span className="text-xs text-slate-500">
-                        PDF, DOCX, or PPTX · up to{" "}
-                        {Math.round(SOURCE_MAX_FILE_BYTES / (1024 * 1024))} MB per
-                        file
-                      </span>
-                    </label>
-                    <input
-                      key={fileInputKey}
-                      id="document-files"
-                      type="file"
-                      multiple
-                      accept=".pdf,.docx,.pptx"
-                      onChange={(event) => {
-                        setSelectedFiles(Array.from(event.target.files ?? []));
-                        setActionError(null);
-                      }}
-                      disabled={busy}
-                      className="sr-only"
-                    />
-                    <p className="text-xs text-slate-500">
-                      Large files are split automatically; pages, slides, and
-                      headings stay available for citations.
-                    </p>
-                    {selectedFiles.length > 0 ? (
-                      <p
-                        className="break-all text-xs text-slate-600"
-                        aria-live="polite"
-                      >
-                        {selectedFiles.length === 1
-                          ? selectedFiles[0]?.name
-                          : `${selectedFiles.length} files selected: ${selectedFiles
-                              .map((file) => file.name)
-                              .join(", ")}`}
-                      </p>
-                    ) : null}
-                    <button
-                      type="submit"
-                      disabled={busy || selectedFiles.length === 0}
-                      className="inline-flex items-center justify-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-600"
-                    >
-                      {queueRunning ? (
-                        <>
-                          <Spinner className="h-3.5 w-3.5" />
-                          Uploading…
-                        </>
-                      ) : selectedFiles.length > 1 ? (
-                        `Upload ${selectedFiles.length} Documents`
-                      ) : (
-                        "Upload Document"
-                      )}
-                    </button>
-                  </form>
-
-                  <form
-                    onSubmit={handleYouTubeSubmit}
-                    hidden={addMethod !== "youtube"}
-                    className="space-y-2"
-                  >
-                    <label htmlFor="youtube-url" className="block text-sm font-medium text-slate-700">
-                      YouTube lecture URL
-                    </label>
-                    <input
-                      id="youtube-url"
-                      type="url"
-                      value={youTubeUrl}
-                      onChange={(event) => {
-                        setYouTubeUrl(event.target.value);
-                        setActionError(null);
-                      }}
-                      placeholder="https://www.youtube.com/watch?v=..."
-                      disabled={busy}
-                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200 disabled:bg-slate-50"
-                    />
-                    <p className="text-xs text-slate-500">
-                      Captions are required. Videos without a transcript fail with a
-                      clear reason.
-                    </p>
-                    <button
-                      type="submit"
-                      disabled={busy || !youTubeUrl.trim()}
-                      className="inline-flex items-center justify-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-600"
-                    >
-                      {pendingAction === "youtube" ? (
-                        <>
-                          <Spinner className="h-3.5 w-3.5" />
-                          Fetching transcript…
-                        </>
-                      ) : (
-                        "Add YouTube Video"
-                      )}
-                    </button>
-                  </form>
-
-                  <form
-                    onSubmit={handleArticleSubmit}
-                    hidden={addMethod !== "article"}
-                    className="space-y-2"
-                  >
-                    <label htmlFor="article-url" className="block text-sm font-medium text-slate-700">
-                      Article URL
-                    </label>
-                    <input
-                      id="article-url"
-                      type="url"
-                      value={articleUrl}
-                      onChange={(event) => {
-                        setArticleUrl(event.target.value);
-                        setActionError(null);
-                      }}
-                      placeholder="https://example.com/article"
-                      disabled={busy}
-                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200 disabled:bg-slate-50"
-                    />
-                    <p className="text-xs text-slate-500">
-                      The readable body is extracted and kept with its title and URL
-                      for citations.
-                    </p>
-                    <button
-                      type="submit"
-                      disabled={busy || !articleUrl.trim()}
-                      className="inline-flex items-center justify-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-600"
-                    >
-                      {pendingAction === "article" ? (
-                        <>
-                          <Spinner className="h-3.5 w-3.5" />
-                          Extracting article…
-                        </>
-                      ) : (
-                        "Add Article"
-                      )}
-                    </button>
-                  </form>
-                </div>
-          </div>
-            </>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setAddSourceOpen(true)}
-              className="flex w-full items-center justify-center gap-2 rounded-lg border border-dashed border-slate-300 px-3 py-3 text-sm font-medium text-slate-600 transition-colors hover:border-blue-400 hover:bg-blue-50 hover:text-slate-900"
-            >
-              <svg
-                className="h-4 w-4"
-                fill="none"
-                stroke="currentColor"
-                viewBox="0 0 24 24"
-                aria-hidden="true"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M12 4v16m8-8H4"
-                />
-              </svg>
-              {addSourceIdleLabel}
-            </button>
-          )}
-
-          {uploadQueue.length > 0 ? (
-            <section aria-label="Upload queue" className="mt-3">
-              <div className="mb-2 flex items-center justify-between gap-3">
-                <h4 className="text-sm font-semibold text-slate-900">
-                  Upload queue
-                </h4>
-                {!queueRunning ? (
-                  <button
-                    type="button"
-                    onClick={clearFinishedUploads}
-                    className="text-xs font-medium text-slate-600 underline underline-offset-4 hover:text-slate-900"
-                  >
-                    Clear finished
-                  </button>
-                ) : null}
-              </div>
-              <ul className="space-y-2">
-                {uploadQueue.map((item) => {
-                  const active = isActiveUploadStage(item.stage);
-                  const percent =
-                    item.totalParts && item.totalParts > 0
-                      ? Math.round(
-                          (item.partsCompleted / item.totalParts) * 100,
-                        )
-                      : item.stage === "done"
-                        ? 100
-                        : 0;
-
-                  return (
-                    <li
-                      key={item.id}
-                      className="rounded-lg border border-slate-300 px-3 py-2"
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate text-sm font-medium text-slate-900">
-                            {item.fileName}
-                          </p>
-                          <p
-                            className={`mt-0.5 text-xs ${
-                              item.stage === "failed"
-                                ? "text-red-700"
-                                : "text-slate-500"
-                            }`}
-                            aria-live="polite"
-                          >
-                            {active ? (
-                              <Spinner className="mr-1.5 inline h-3 w-3 align-[-2px]" />
-                            ) : null}
-                            {uploadStatusText(item, now)}
-                          </p>
-                          {item.error ? (
-                            <p className="mt-1 rounded-md bg-red-50 px-2 py-1 text-xs text-red-800">
-                              {item.error}
-                            </p>
-                          ) : null}
-                          {item.totalParts && item.totalParts > 1 ? (
-                            <div className="mt-2 max-w-sm space-y-1">
-                              <div
-                                role="progressbar"
-                                aria-label={`${item.fileName} parts uploaded`}
-                                aria-valuemin={0}
-                                aria-valuemax={item.totalParts}
-                                aria-valuenow={Math.min(
-                                  item.partsCompleted,
-                                  item.totalParts,
-                                )}
-                                className="h-1.5 overflow-hidden rounded-full bg-slate-200"
-                              >
-                                <div
-                                  className="h-full bg-blue-700"
-                                  style={{ width: `${percent}%` }}
-                                />
-                              </div>
-                              <p className="text-xs text-slate-500">
-                                {Math.min(
-                                  item.partsCompleted,
-                                  item.totalParts,
-                                )}{" "}
-                                of {item.totalParts} parts uploaded
-                              </p>
-                            </div>
-                          ) : null}
-                        </div>
-                        <span className="shrink-0 text-xs text-slate-500">
-                          {formatFileSize(item.fileSize)}
-                        </span>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            </section>
-          ) : null}
+          <UploadQueueList
+            items={uploadQueue}
+            now={now}
+            running={queueRunning}
+            onClearFinished={clearFinishedUploads}
+          />
         </section>
 
         <section>

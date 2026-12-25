@@ -361,6 +361,7 @@ and source status; everything else goes through the token-verified API routes.
 | `npm run lint` | ESLint |
 | `npm run typecheck` | Generate route types and run `tsc --noEmit` |
 | `npm run test` | Vitest unit tests |
+| `npm run test:e2e:signed-in` | Signed-in browser tests against local Firebase emulators (needs Java 25 or later; rebuilds `.next` with test settings, so run `npm run build` again afterwards) |
 
 ### Firebase emulators (optional)
 
@@ -405,8 +406,8 @@ Run these against a Preview deployment before merging provider-resilience change
 5. Open Vercel Logs and confirm each provider failure is one short structured JSON line, not a long stack dump.
 
 #### CI / Pre-merge checks
-`.github/workflows/ci.yml` runs these on pull requests and on `main`, plus a header overlap test and a
-report-only `npm audit`:
+`.github/workflows/ci.yml` runs these on pull requests and on `main`, plus a header overlap test, the
+signed-in emulator tests and a report-only `npm audit`:
 
 ```bash
 npm run typecheck   # Next.js route types + tsc
@@ -520,7 +521,7 @@ These values are read at build time, so redeploy after changing them.
 `components/ads/EthicalAd.tsx` shows one text ad on `/dashboard`, `/guides/<slug>` and
 `/gallery/<slug>` once `NEXT_PUBLIC_ETHICALADS_PUBLISHER_ID` is set (locally in `.env.local`, live
 in Vercel, then redeploy). Without it, nothing renders and no script loads. Admins see no ads.
-`next.config.ts` already allows its script in the report-only Content Security Policy.
+`next.config.ts` already allows its script in the Content Security Policy.
 
 EthicalAds is invite-only, aimed at developer sites and asks for 50,000+ monthly pageviews. Apply at
 https://www.ethicalads.io/publishers/. Their rules: one ad per page, above the fold, outside the
@@ -610,7 +611,9 @@ short-lived link. Deleting a project also deletes its images and exports. The la
 - Reprocessing a source stores the new content before removing the old, so a failure keeps the working content.
 - Rate limits (`lib/security/rate-limit.ts`) are held in memory per server instance. They slow abuse down; daily quotas
   are the hard limit.
-- Pages send security headers from `next.config.ts`. The full Content Security Policy is report-only for now.
+- Pages send security headers from `next.config.ts`. The full Content Security Policy is
+  enforced in production, except when `NEXT_PUBLIC_ADSENSE_ACCOUNT` is set: AdSense needs hosts the policy
+  does not list, so it then only reports.
 
 ## Phase 9E: Google Images search and PPT Editor
 

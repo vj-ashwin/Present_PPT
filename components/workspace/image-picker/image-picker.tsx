@@ -1,19 +1,15 @@
 /* eslint-disable @next/next/no-img-element -- remote images come from arbitrary, user-selected hosts */
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
-import { Spinner } from "@/components/ui/spinner";
-import { apiFetch, ApiClientError } from "@/lib/api/client";
+import { useState } from "react";
 import type { WikimediaImage } from "@/lib/validation/outline-schema";
-import {
-  buildImageSearchSuggestions,
-  dedupeImages,
-  type ImageSearchContext,
-  type WikimediaSearchResult,
-} from "@/lib/visuals/wikimedia";
+import type { ImageSearchContext } from "@/lib/visuals/wikimedia";
 import { getDisplayImageUrl } from "@/lib/visuals/image-url";
-import type { StockAvailability } from "@/lib/visuals/stock";
+import { fileLabel, hostFromUrl, titleFromUrl } from "./image-labels";
+import { SearchPanel } from "./search-panel";
+import { UrlPanel } from "./url-panel";
+import { useExternalImage } from "./use-external-image";
+import { useImageSearch, type PickerTab } from "./use-image-search";
 
 interface WikimediaImagePickerProps {
   projectId: string;
@@ -24,19 +20,6 @@ interface WikimediaImagePickerProps {
   currentImage?: WikimediaImage | null;
 }
 
-type PickerTab = "wikimedia" | "url" | "stock" | "google";
-type SearchField = "wikimedia" | "stock" | "google";
-type ExternalStatus = "idle" | "loading" | "ok" | "error";
-
-import {
-  DISPLAY_LIMIT,
-  readRecentSearches,
-  rememberRecentSearch,
-  persistRecentSearches,
-  filterSearchValues,
-  SearchSuggestionsDropdown,
-} from "./search-history";
-import { fileLabel, hostFromUrl, titleFromUrl } from "./image-labels";
 export function WikimediaImagePicker({
   projectId,
   initialQuery,
@@ -45,269 +28,26 @@ export function WikimediaImagePicker({
   onClose,
   currentImage,
 }: WikimediaImagePickerProps) {
-  const router = useRouter();
   const [activeTab, setActiveTab] = useState<PickerTab>("wikimedia");
-  const [focusedSearchField, setFocusedSearchField] = useState<SearchField | null>(
-    null,
-  );
-  const [isEditingQuery, setIsEditingQuery] = useState(false);
-
-  // Both search tabs share one query so prefilled slide keywords and edits stay
-  // in sync when the teacher switches between Wikimedia and Stock photos.
-  const [searchQuery, setSearchQuery] = useState(initialQuery ?? "");
-  const [recentSearches, setRecentSearches] = useState<string[]>(readRecentSearches);
-
-  // Wikimedia search
-  const [results, setResults] = useState<WikimediaImage[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [nextOffset, setNextOffset] = useState<number | undefined>(undefined);
-  const [hasSearched, setHasSearched] = useState(false);
-
-  // Stock photos
-  const [stockAvailability, setStockAvailability] = useState<StockAvailability | null>(null);
-  const [stockResults, setStockResults] = useState<WikimediaImage[]>([]);
-  const [stockLoading, setStockLoading] = useState(false);
-  const [stockError, setStockError] = useState<string | null>(null);
-  const [stockSearched, setStockSearched] = useState(false);
-
-  // Google Images (SerpApi), shown only when the server has a key
-  const [googleEnabled, setGoogleEnabled] = useState(false);
-  const [googleResults, setGoogleResults] = useState<WikimediaImage[]>([]);
-  const [googleLoading, setGoogleLoading] = useState(false);
-  const [googleError, setGoogleError] = useState<string | null>(null);
-  const [googleSearched, setGoogleSearched] = useState(false);
-
-  // Pasted external URL
-  const [externalUrl, setExternalUrl] = useState("");
-  const [externalCaption, setExternalCaption] = useState("");
-  const [externalCredit, setExternalCredit] = useState("");
-  const [externalStatus, setExternalStatus] = useState<ExternalStatus>("idle");
-  const [externalError, setExternalError] = useState<string | null>(null);
-  const [externalDimensions, setExternalDimensions] = useState<{
-    width: number;
-    height: number;
-  } | null>(null);
+  const search = useImageSearch({
+    projectId,
+    activeTab,
+    initialQuery,
+    searchContext,
+  });
+  const { stockAvailability, stockEnabled, googleEnabled } = search;
+  const external = useExternalImage();
+  const {
+    externalUrl,
+    externalCredit,
+    externalReady,
+    handleExternalUrlChange,
+    buildExternalImage,
+  } = external;
 
   const [selectedImage, setSelectedImage] = useState<WikimediaImage | null>(
     currentImage ?? null,
   );
-
-  const handleAuthFailure = useCallback(
-    (err: unknown): boolean => {
-      if (err instanceof ApiClientError && err.status === 401) {
-        router.replace("/signin");
-        return true;
-      }
-      return false;
-    },
-    [router],
-  );
-
-  const rememberSearch = useCallback((value: string) => {
-    setRecentSearches((previous) => {
-      const next = rememberRecentSearch(previous, value);
-      persistRecentSearches(next);
-      return next;
-    });
-  }, []);
-
-  const fetchWikimedia = useCallback(
-    async (searchQuery: string, offset: number, append: boolean) => {
-      const trimmed = searchQuery.trim();
-      if (!trimmed) return;
-
-      setLoading(true);
-      setError(null);
-
-      try {
-        const response = await apiFetch(
-          `/api/projects/${projectId}/visuals?action=search-images&q=${encodeURIComponent(trimmed)}&limit=${DISPLAY_LIMIT}&offset=${offset}`,
-        );
-        const data = (await response.json()) as { results?: WikimediaSearchResult };
-        const incoming = dedupeImages(data.results?.images ?? []);
-
-        setResults((prev) =>
-          append ? dedupeImages([...prev, ...incoming]) : incoming,
-        );
-        setNextOffset(data.results?.nextOffset);
-        setHasSearched(true);
-        setSearchQuery(trimmed);
-        rememberSearch(trimmed);
-      } catch (err) {
-        if (handleAuthFailure(err)) return;
-        setError(err instanceof Error ? err.message : "Failed to search images");
-      } finally {
-        setLoading(false);
-      }
-    },
-    [handleAuthFailure, projectId, rememberSearch],
-  );
-
-  const fetchStock = useCallback(
-    async (searchQuery: string) => {
-      const trimmed = searchQuery.trim();
-      if (!trimmed) return;
-
-      setStockLoading(true);
-      setStockError(null);
-
-      try {
-        const response = await apiFetch(
-          `/api/projects/${projectId}/visuals?action=search-stock&q=${encodeURIComponent(trimmed)}&limit=12`,
-        );
-        const data = (await response.json()) as { results?: { images?: WikimediaImage[] } };
-        setStockResults(dedupeImages(data.results?.images ?? []));
-        setStockSearched(true);
-        setSearchQuery(trimmed);
-        rememberSearch(trimmed);
-      } catch (err) {
-        if (handleAuthFailure(err)) return;
-        setStockError(
-          err instanceof Error ? err.message : "Failed to search stock photos",
-        );
-      } finally {
-        setStockLoading(false);
-      }
-    },
-    [handleAuthFailure, projectId, rememberSearch],
-  );
-
-  const fetchGoogle = useCallback(
-    async (searchQuery: string) => {
-      const trimmed = searchQuery.trim();
-      if (!trimmed) return;
-
-      setGoogleLoading(true);
-      setGoogleError(null);
-
-      try {
-        const response = await apiFetch(
-          `/api/projects/${projectId}/visuals?action=search-google&q=${encodeURIComponent(trimmed)}&limit=12`,
-        );
-        const data = (await response.json()) as { results?: { images?: WikimediaImage[] } };
-        setGoogleResults(dedupeImages(data.results?.images ?? []));
-        setGoogleSearched(true);
-        setSearchQuery(trimmed);
-        rememberSearch(trimmed);
-      } catch (err) {
-        if (handleAuthFailure(err)) return;
-        setGoogleError(
-          err instanceof Error ? err.message : "Failed to search Google Images",
-        );
-      } finally {
-        setGoogleLoading(false);
-      }
-    },
-    [handleAuthFailure, projectId, rememberSearch],
-  );
-
-  // Check optional stock keys and auto-run the suggested keyword search once.
-  useEffect(() => {
-    let cancelled = false;
-
-    async function loadAvailability() {
-      try {
-        const response = await apiFetch(
-          `/api/projects/${projectId}/visuals?action=image-sources`,
-        );
-        const data = (await response.json()) as {
-          stock?: StockAvailability;
-          google?: boolean;
-        };
-        if (!cancelled) {
-          setStockAvailability(data.stock ?? { pexels: false, pixabay: false });
-          setGoogleEnabled(Boolean(data.google));
-        }
-      } catch (err) {
-        if (!cancelled && !handleAuthFailure(err)) {
-          setStockAvailability({ pexels: false, pixabay: false });
-        }
-      }
-    }
-
-    void loadAvailability();
-    return () => {
-      cancelled = true;
-    };
-  }, [handleAuthFailure, projectId]);
-
-  const suggestionContext: ImageSearchContext = searchContext ?? {
-    title: initialQuery ?? "",
-  };
-  const { recent: recentSuggestions, suggested: keywordSuggestions } =
-    buildImageSearchSuggestions(suggestionContext, recentSearches);
-  const suggestionFilter = isEditingQuery ? searchQuery : "";
-  const recentMatches = filterSearchValues(recentSuggestions, suggestionFilter);
-  const keywordMatches = filterSearchValues(keywordSuggestions, suggestionFilter);
-  const hasSuggestions = recentMatches.length > 0 || keywordMatches.length > 0;
-
-  const runWikimediaSearch = (value: string) => {
-    const trimmed = value.trim();
-    if (!trimmed) return;
-    setSearchQuery(trimmed);
-    setIsEditingQuery(false);
-    setFocusedSearchField(null);
-    void fetchWikimedia(trimmed, 0, false);
-  };
-
-  const runStockSearch = (value: string) => {
-    const trimmed = value.trim();
-    if (!trimmed) return;
-    setSearchQuery(trimmed);
-    setIsEditingQuery(false);
-    setFocusedSearchField(null);
-    void fetchStock(trimmed);
-  };
-
-  const runGoogleSearch = (value: string) => {
-    const trimmed = value.trim();
-    if (!trimmed) return;
-    setSearchQuery(trimmed);
-    setIsEditingQuery(false);
-    setFocusedSearchField(null);
-    void fetchGoogle(trimmed);
-  };
-
-  const handleGoogleSearch = (event: React.FormEvent) => {
-    event.preventDefault();
-    runGoogleSearch(searchQuery);
-  };
-
-  const handleWikimediaSearch = (event: React.FormEvent) => {
-    event.preventDefault();
-    runWikimediaSearch(searchQuery);
-  };
-
-  const handleLoadMore = () => {
-    if (nextOffset === undefined) return;
-    void fetchWikimedia(searchQuery, nextOffset, true);
-  };
-
-  const handleStockSearch = (event: React.FormEvent) => {
-    event.preventDefault();
-    runStockSearch(searchQuery);
-  };
-
-  const handleSuggestionPick = (value: string) => {
-    if (activeTab === "stock") {
-      runStockSearch(value);
-    } else if (activeTab === "google") {
-      runGoogleSearch(value);
-    } else {
-      runWikimediaSearch(value);
-    }
-  };
-
-  const handleSearchBlur = (
-    event: React.FocusEvent<HTMLInputElement>,
-    field: SearchField,
-  ) => {
-    const next = event.relatedTarget as Node | null;
-    if (!next || !event.currentTarget.parentElement?.contains(next)) {
-      setFocusedSearchField((current) => (current === field ? null : current));
-    }
-  };
 
   const toggleSelect = (image: WikimediaImage) => {
     setSelectedImage((prev) => (prev?.url === image.url ? null : image));
@@ -317,35 +57,6 @@ export function WikimediaImagePicker({
     setSelectedImage(null);
     const removed = await onSelect(null);
     if (removed) onClose();
-  };
-
-  const handleExternalUrlChange = (value: string) => {
-    setExternalUrl(value);
-    setExternalDimensions(null);
-    setExternalError(null);
-    setExternalStatus(/^https:\/\//i.test(value.trim()) ? "loading" : "idle");
-  };
-
-  const externalIsHttps = /^https:\/\//i.test(externalUrl.trim());
-  const externalReady = externalIsHttps && externalStatus === "ok";
-
-  const buildExternalImage = (): WikimediaImage | null => {
-    const url = externalUrl.trim();
-    if (!/^https:\/\//i.test(url) || externalStatus !== "ok") return null;
-
-    return {
-      title: titleFromUrl(url),
-      url,
-      thumbnailUrl: url,
-      ...(externalDimensions
-        ? { width: externalDimensions.width, height: externalDimensions.height }
-        : {}),
-      license: "External image (verify reuse rights)",
-      attribution:
-        externalCredit.trim() || `External image from ${hostFromUrl(url)}`,
-      description: externalCaption.trim() || undefined,
-      source: "external",
-    };
   };
 
   const selectedIsCurrent =
@@ -370,60 +81,17 @@ export function WikimediaImagePicker({
     if (saved) onClose();
   };
 
-  const stockEnabled = Boolean(
-    stockAvailability && (stockAvailability.pexels || stockAvailability.pixabay),
-  );
-
-  const renderGrid = (images: WikimediaImage[]) => (
-    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
-      {images.map((image, index) => {
-        const isSelected = selectedImage?.url === image.url;
-        return (
-          <button
-            key={`${image.url}-${index}`}
-            type="button"
-            onClick={() => toggleSelect(image)}
-            className={`relative aspect-square rounded-lg border-2 overflow-hidden transition-all ${
-              isSelected
-                ? "border-blue-600 ring-2 ring-blue-600/20"
-                : "border-slate-200 hover:border-slate-300"
-            }`}
-            aria-pressed={isSelected}
-            title={fileLabel(image.title)}
-          >
-            <img
-              src={getDisplayImageUrl(image.thumbnailUrl)}
-              alt={fileLabel(image.title)}
-              className="w-full h-full object-cover"
-              loading="lazy"
-              referrerPolicy="no-referrer"
-            />
-            <div className="absolute inset-0 bg-black/50 opacity-0 hover:opacity-100 transition-opacity flex items-end p-2">
-              <p className="text-white text-xs truncate w-full">
-                {fileLabel(image.title)}
-              </p>
-            </div>
-            {isSelected && (
-              <div className="absolute top-1 right-1 rounded-full bg-blue-600 p-0.5">
-                <svg className="w-4 h-4 text-white" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true">
-                  <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
-                </svg>
-              </div>
-            )}
-          </button>
-        );
-      })}
-    </div>
-  );
-
-  const emptyState = (message: string) => (
-    <div className="flex flex-col items-center justify-center h-56 text-center text-slate-500">
-      <svg className="w-12 h-12 mb-3 opacity-50" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
-      </svg>
-      <p className="text-sm max-w-xs">{message}</p>
-    </div>
-  );
+  const tabs: Array<{ id: PickerTab; label: string }> = [
+    { id: "wikimedia", label: "Wikimedia" },
+    { id: "url", label: "Paste image URL" },
+    ...(stockEnabled ? [{ id: "stock" as const, label: "Stock photos" }] : []),
+    ...(googleEnabled ? [{ id: "google" as const, label: "Google Images" }] : []),
+  ];
+  const panelProps = {
+    search,
+    selectedUrl: selectedImage?.url,
+    onToggle: toggleSelect,
+  };
 
   return (
     <div className="flex flex-col h-full max-h-[85vh] overflow-hidden">
@@ -444,78 +112,26 @@ export function WikimediaImagePicker({
 
       {/* Tabs */}
       <div className="flex border-b border-slate-200 px-4" role="tablist" aria-label="Image sources">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === "wikimedia"}
-          onClick={() => {
-            setActiveTab("wikimedia");
-            setFocusedSearchField(null);
-            setIsEditingQuery(false);
-          }}
-          className={`px-3 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
-            activeTab === "wikimedia"
-              ? "border-blue-700 text-blue-700"
-              : "border-transparent text-slate-600 hover:text-slate-900"
-          }`}
-        >
-          Wikimedia
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === "url"}
-          onClick={() => {
-            setActiveTab("url");
-            setFocusedSearchField(null);
-            setIsEditingQuery(false);
-          }}
-          className={`px-3 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
-            activeTab === "url"
-              ? "border-blue-700 text-blue-700"
-              : "border-transparent text-slate-600 hover:text-slate-900"
-          }`}
-        >
-          Paste image URL
-        </button>
-        {stockEnabled && (
+        {tabs.map((tab) => (
           <button
+            key={tab.id}
             type="button"
             role="tab"
-            aria-selected={activeTab === "stock"}
+            aria-selected={activeTab === tab.id}
             onClick={() => {
-              setActiveTab("stock");
-              setFocusedSearchField(null);
-              setIsEditingQuery(false);
+              setActiveTab(tab.id);
+              search.setFocusedSearchField(null);
+              search.setIsEditingQuery(false);
             }}
             className={`px-3 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
-              activeTab === "stock"
+              activeTab === tab.id
                 ? "border-blue-700 text-blue-700"
                 : "border-transparent text-slate-600 hover:text-slate-900"
             }`}
           >
-            Stock photos
+            {tab.label}
           </button>
-        )}
-        {googleEnabled && (
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "google"}
-            onClick={() => {
-              setActiveTab("google");
-              setFocusedSearchField(null);
-              setIsEditingQuery(false);
-            }}
-            className={`px-3 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
-              activeTab === "google"
-                ? "border-blue-700 text-blue-700"
-                : "border-transparent text-slate-600 hover:text-slate-900"
-            }`}
-          >
-            Google Images
-          </button>
-        )}
+        ))}
       </div>
 
       {/* Current slide image */}
@@ -552,318 +168,46 @@ export function WikimediaImagePicker({
       {/* Tab body */}
       <div className="flex-1 overflow-y-auto p-4">
         {activeTab === "wikimedia" && (
-          <div className="space-y-4">
-            <form onSubmit={handleWikimediaSearch} className="flex gap-2">
-              <div className="relative flex-1">
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => {
-                    setSearchQuery(e.target.value);
-                    setIsEditingQuery(true);
-                  }}
-                  onFocus={() => {
-                    setFocusedSearchField("wikimedia");
-                    setIsEditingQuery(false);
-                  }}
-                  onBlur={(e) => handleSearchBlur(e, "wikimedia")}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") setFocusedSearchField(null);
-                  }}
-                  placeholder="Short keywords, e.g. 'muscle tissue' or 'fish gills'"
-                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                  disabled={loading}
-                  role="combobox"
-                  aria-autocomplete="list"
-                  aria-controls="image-search-suggestions"
-                  aria-expanded={
-                    focusedSearchField === "wikimedia" && hasSuggestions
-                  }
-                />
-                {focusedSearchField === "wikimedia" && hasSuggestions && (
-                  <SearchSuggestionsDropdown
-                    recent={recentMatches}
-                    suggestions={keywordMatches}
-                    onPick={handleSuggestionPick}
-                  />
-                )}
-              </div>
-              <button
-                type="submit"
-                disabled={loading || !searchQuery.trim()}
-                className="rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-600"
-              >
-                {loading && results.length === 0 ? <Spinner className="h-4 w-4" /> : "Search"}
-              </button>
-            </form>
-            <p className="text-xs text-slate-500">
-              Scanned PDF/DjVu books are filtered out. Wikipedia article lead images are included automatically.
-            </p>
-            {error && <p className="text-sm text-red-600">{error}</p>}
-
-            {results.length > 0 && renderGrid(results)}
-
-            {loading && results.length > 0 && (
-              <div className="flex justify-center py-3">
-                <Spinner className="h-5 w-5" />
-              </div>
-            )}
-
-            {!loading && hasSearched && results.length === 0 && !error &&
-              emptyState("No images found. Try shorter, more specific keywords.")}
-
-            {!hasSearched && results.length === 0 &&
-              emptyState("Search Wikimedia Commons and Wikipedia for diagrams, photos, and illustrations.")}
-
-            {nextOffset !== undefined && results.length > 0 && (
-              <button
-                type="button"
-                onClick={handleLoadMore}
-                disabled={loading}
-                className="w-full rounded-md border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed"
-              >
-                {loading ? <Spinner className="h-4 w-4 mx-auto" /> : "Load more images"}
-              </button>
-            )}
-          </div>
+          <SearchPanel
+            {...panelProps}
+            field="wikimedia"
+            source={search.wikimedia}
+            placeholder="Short keywords, e.g. 'muscle tissue' or 'fish gills'"
+            hint="Scanned PDF/DjVu books are filtered out. Wikipedia article lead images are included automatically."
+            noResults="No images found. Try shorter, more specific keywords."
+            prompt="Search Wikimedia Commons and Wikipedia for diagrams, photos, and illustrations."
+          />
         )}
 
-        {activeTab === "url" && (
-          <div className="space-y-4 max-w-2xl">
-            <div>
-              <label htmlFor="external-image-url" className="block text-sm font-medium text-slate-700 mb-1">
-                Direct image URL
-              </label>
-              <input
-                id="external-image-url"
-                type="url"
-                value={externalUrl}
-                onChange={(e) => handleExternalUrlChange(e.target.value)}
-                placeholder="https://example.com/diagram.jpg"
-                className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                spellCheck={false}
-              />
-              <p className="mt-1 text-xs text-slate-500">
-                Use “Copy image address” from Google Images or an educational site. Only direct https:// image links work.
-              </p>
-            </div>
-
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div>
-                <label htmlFor="external-image-caption" className="block text-sm font-medium text-slate-700 mb-1">
-                  Caption <span className="font-normal text-slate-600">(optional)</span>
-                </label>
-                <input
-                  id="external-image-caption"
-                  type="text"
-                  value={externalCaption}
-                  onChange={(e) => setExternalCaption(e.target.value)}
-                  placeholder="e.g. Gill structure"
-                  maxLength={200}
-                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                />
-              </div>
-              <div>
-                <label htmlFor="external-image-credit" className="block text-sm font-medium text-slate-700 mb-1">
-                  Source credit <span className="font-normal text-slate-600">(optional)</span>
-                </label>
-                <input
-                  id="external-image-credit"
-                  type="text"
-                  value={externalCredit}
-                  onChange={(e) => setExternalCredit(e.target.value)}
-                  placeholder={`e.g. ${hostFromUrl(externalUrl || "https://example.com")} / Author name`}
-                  maxLength={200}
-                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                />
-              </div>
-            </div>
-
-            {externalUrl.trim() && externalIsHttps && (
-              <div>
-                {externalStatus === "error" ? (
-                  <div className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
-                    {externalError ??
-                      "Could not load an image from that URL. Paste a direct image address, not a web page."}
-                  </div>
-                ) : (
-                  <div className="relative rounded-lg border border-slate-200 bg-slate-50 overflow-hidden min-h-[180px] flex items-center justify-center">
-                    <img
-                      src={getDisplayImageUrl(externalUrl.trim())}
-                      alt="Pasted image preview"
-                      className="max-h-[320px] w-auto max-w-full object-contain"
-                      referrerPolicy="no-referrer"
-                      onLoad={(event) => {
-                        const { naturalWidth, naturalHeight } = event.currentTarget;
-                        setExternalDimensions(
-                          naturalWidth > 0 && naturalHeight > 0
-                            ? { width: naturalWidth, height: naturalHeight }
-                            : null,
-                        );
-                        setExternalStatus("ok");
-                        setExternalError(null);
-                      }}
-                      onError={() => {
-                        setExternalStatus("error");
-                        setExternalError(
-                          "Could not load an image from that URL. Paste a direct image address, not a web page.",
-                        );
-                      }}
-                    />
-                    {externalStatus === "loading" && (
-                      <div className="absolute inset-0 flex items-center justify-center bg-slate-50/70">
-                        <Spinner className="h-6 w-6" />
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {externalUrl.trim() && !externalIsHttps && (
-              <p className="text-xs text-amber-700">
-                The URL must start with https://.
-              </p>
-            )}
-
-            <p className="text-xs text-slate-500">
-              External images keep the credit you enter. Check that you have permission to reuse the image in teaching material.
-            </p>
-          </div>
-        )}
+        {activeTab === "url" && <UrlPanel external={external} />}
 
         {activeTab === "stock" && stockEnabled && (
-          <div className="space-y-4">
-            <form onSubmit={handleStockSearch} className="flex gap-2">
-              <div className="relative flex-1">
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => {
-                    setSearchQuery(e.target.value);
-                    setIsEditingQuery(true);
-                  }}
-                  onFocus={() => {
-                    setFocusedSearchField("stock");
-                    setIsEditingQuery(false);
-                  }}
-                  onBlur={(e) => handleSearchBlur(e, "stock")}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") setFocusedSearchField(null);
-                  }}
-                  placeholder="Search free stock photos, e.g. 'fish processing'"
-                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                  disabled={stockLoading}
-                  role="combobox"
-                  aria-autocomplete="list"
-                  aria-controls="image-search-suggestions"
-                  aria-expanded={
-                    focusedSearchField === "stock" && hasSuggestions
-                  }
-                />
-                {focusedSearchField === "stock" && hasSuggestions && (
-                  <SearchSuggestionsDropdown
-                    recent={recentMatches}
-                    suggestions={keywordMatches}
-                    onPick={handleSuggestionPick}
-                  />
-                )}
-              </div>
-              <button
-                type="submit"
-                disabled={stockLoading || !searchQuery.trim()}
-                className="rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-600"
-              >
-                {stockLoading ? <Spinner className="h-4 w-4" /> : "Search"}
-              </button>
-            </form>
-            <p className="text-xs text-slate-500">
-              Free stock photography from {stockAvailability?.pexels ? "Pexels" : ""}
-              {stockAvailability?.pexels && stockAvailability?.pixabay ? " and " : ""}
-              {stockAvailability?.pixabay ? "Pixabay" : ""}.
-            </p>
-            {stockError && <p className="text-sm text-red-600">{stockError}</p>}
-
-            {stockResults.length > 0 && renderGrid(stockResults)}
-
-            {stockLoading && stockResults.length === 0 && (
-              <div className="flex justify-center py-8">
-                <Spinner className="h-6 w-6" />
-              </div>
-            )}
-
-            {!stockLoading && stockSearched && stockResults.length === 0 && !stockError &&
-              emptyState("No stock photos found. Try a broader keyword.")}
-
-            {!stockSearched && stockResults.length === 0 &&
-              emptyState("Search free stock photography for clean high-resolution images.")}
-          </div>
+          <SearchPanel
+            {...panelProps}
+            field="stock"
+            source={search.stock}
+            placeholder="Search free stock photos, e.g. 'fish processing'"
+            hint={`Free stock photography from ${[
+              stockAvailability?.pexels ? "Pexels" : "",
+              stockAvailability?.pixabay ? "Pixabay" : "",
+            ]
+              .filter(Boolean)
+              .join(" and ")}.`}
+            noResults="No stock photos found. Try a broader keyword."
+            prompt="Search free stock photography for clean high-resolution images."
+          />
         )}
 
         {activeTab === "google" && googleEnabled && (
-          <div className="space-y-4">
-            <form onSubmit={handleGoogleSearch} className="flex gap-2">
-              <div className="relative flex-1">
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => {
-                    setSearchQuery(e.target.value);
-                    setIsEditingQuery(true);
-                  }}
-                  onFocus={() => {
-                    setFocusedSearchField("google");
-                    setIsEditingQuery(false);
-                  }}
-                  onBlur={(e) => handleSearchBlur(e, "google")}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") setFocusedSearchField(null);
-                  }}
-                  placeholder="Search Google Images, e.g. 'OTEC plant diagram'"
-                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                  disabled={googleLoading}
-                  role="combobox"
-                  aria-autocomplete="list"
-                  aria-controls="image-search-suggestions"
-                  aria-expanded={
-                    focusedSearchField === "google" && hasSuggestions
-                  }
-                />
-                {focusedSearchField === "google" && hasSuggestions && (
-                  <SearchSuggestionsDropdown
-                    recent={recentMatches}
-                    suggestions={keywordMatches}
-                    onPick={handleSuggestionPick}
-                  />
-                )}
-              </div>
-              <button
-                type="submit"
-                disabled={googleLoading || !searchQuery.trim()}
-                className="rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-600"
-              >
-                {googleLoading ? <Spinner className="h-4 w-4" /> : "Search"}
-              </button>
-            </form>
-            <p className="text-xs text-slate-500">
-              Results come from Google Images and are third-party. Check you may reuse an image before attaching it; it is copied into your project storage when you attach it.
-            </p>
-            {googleError && <p className="text-sm text-red-600">{googleError}</p>}
-
-            {googleResults.length > 0 && renderGrid(googleResults)}
-
-            {googleLoading && googleResults.length === 0 && (
-              <div className="flex justify-center py-8">
-                <Spinner className="h-6 w-6" />
-              </div>
-            )}
-
-            {!googleLoading && googleSearched && googleResults.length === 0 && !googleError &&
-              emptyState("No Google images found. Try different keywords.")}
-
-            {!googleSearched && googleResults.length === 0 &&
-              emptyState("Search Google Images for diagrams, photos, and illustrations.")}
-          </div>
+          <SearchPanel
+            {...panelProps}
+            field="google"
+            source={search.google}
+            placeholder="Search Google Images, e.g. 'OTEC plant diagram'"
+            hint="Results come from Google Images and are third-party. Check you may reuse an image before attaching it; it is copied into your project storage when you attach it."
+            noResults="No Google images found. Try different keywords."
+            prompt="Search Google Images for diagrams, photos, and illustrations."
+          />
         )}
       </div>
 
