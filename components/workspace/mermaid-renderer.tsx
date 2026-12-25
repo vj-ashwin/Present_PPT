@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { Spinner } from "@/components/ui/spinner";
+import { MERMAID_CONFIG, sanitizeDiagramSvg } from "@/lib/visuals/mermaid-config";
 import {
   fitMermaidSvg,
   prepareMermaidCode,
@@ -37,26 +38,7 @@ let renderQueue: Promise<unknown> = Promise.resolve();
 function loadMermaid() {
   if (!mermaidPromise) {
     mermaidPromise = import("mermaid").then((mermaidModule) => {
-      mermaidModule.default.initialize({
-        startOnLoad: false,
-        securityLevel: "loose",
-        // A neutral palette keeps diagrams visually subordinate to the deck's
-        // theme; Mermaid's default palette is bright neon.
-        theme: "neutral",
-        // HTML labels use <foreignObject>, which taints the canvas when the
-        // diagram is rasterized for PPTX export. SVG text labels stay crisp
-        // and keep canvas.toDataURL() usable.
-        htmlLabels: false,
-        fontFamily:
-          '"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
-        // Wider wrapping keeps long labels such as "Re-contamination" on one
-        // line instead of breaking mid-word.
-        flowchart: {
-          wrappingWidth: 260,
-          nodeSpacing: 40,
-          rankSpacing: 55,
-        },
-      });
+      mermaidModule.default.initialize(MERMAID_CONFIG);
       return mermaidModule;
     });
   }
@@ -127,11 +109,12 @@ export function MermaidRenderer({
           renderId,
           prepareMermaidCode(code),
         );
+        const safeSvg = await sanitizeDiagramSvg(svg);
         if (cancelled) return;
 
         // Let React own the markup. Writing innerHTML imperatively here gets
         // wiped by the next re-render (including the loading→ready transition).
-        setResult({ code, status: "ready", svg });
+        setResult({ code, status: "ready", svg: safeSvg });
       } catch (err) {
         if (cancelled) return;
         setResult({

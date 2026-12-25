@@ -7,13 +7,28 @@ import {
   EXPORT_SERVER_START,
   readExportBlob,
 } from "@/lib/api/export-download";
-import { rasterizeAllDeckDiagrams } from "@/lib/visuals/mermaid-rasterize";
+import { fitPngBudget, rasterizeAllDeckDiagrams } from "@/lib/visuals/mermaid-rasterize";
 import type { DeckWithMeta } from "@/lib/validation/slide-schema";
 
 export interface ExportProgress {
   label: string;
   percent: number;
   remainingSeconds: number | null;
+}
+
+interface StoredExport {
+  downloadUrl: string;
+  filename: string;
+  warnings: string[];
+}
+
+/** Vercel rejects request bodies above about 4.5 MB. */
+const MAX_DIAGRAM_CHARS = 3_500_000;
+
+function filenameFrom(disposition: string | null): string {
+  const encoded = disposition?.match(/filename\*=UTF-8''([^;]+)/)?.[1];
+  if (encoded) return decodeURIComponent(encoded);
+  return disposition?.match(/filename="([^"]+)"/)?.[1] ?? "lecture-deck.pptx";
 }
 
 interface UseDeckExportOptions {
@@ -84,7 +99,10 @@ export function useDeckExport({
         });
       });
 
-      const response = await runServerPhase(deck, mermaidPngDataUrls);
+      const response = await runServerPhase(
+        deck,
+        await fitPngBudget(mermaidPngDataUrls, MAX_DIAGRAM_CHARS),
+      );
 
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
@@ -94,21 +112,34 @@ export function useDeckExport({
         );
       }
 
-      const blob = await readExportBlob(response, (percent, remainingSeconds) =>
+      // Large files come from private storage through a short-lived link.
+      const stored = response.headers
+        .get("Content-Type")
+        ?.includes("application/json")
+        ? ((await response.json()) as StoredExport)
+        : null;
+      const file = stored ? await fetch(stored.downloadUrl) : response;
+      if (!file.ok) {
+        throw new Error("The finished file could not be downloaded. Export it again.");
+      }
+
+      const blob = await readExportBlob(file, (percent, remainingSeconds) =>
         setExportProgress({ label: "Downloading", percent, remainingSeconds }),
       );
       setExportProgress({ label: "Done", percent: 100, remainingSeconds: 0 });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = response.headers.get("Content-Disposition")?.split("filename=")[1]?.replace(/"/g, "") ?? "lecture-deck.pptx";
+      a.download =
+        stored?.filename ??
+        filenameFrom(response.headers.get("Content-Disposition"));
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
 
       const warningHeader = response.headers.get("X-Export-Warnings");
-      let warnings: string[] = [];
+      let warnings: string[] = stored?.warnings ?? [];
       if (warningHeader) {
         try {
           const parsed: unknown = JSON.parse(decodeURIComponent(warningHeader));

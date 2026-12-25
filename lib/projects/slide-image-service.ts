@@ -7,6 +7,7 @@ import {
   MAX_IMAGE_UPLOADS_PER_DAY,
   MAX_PROJECT_IMAGE_BYTES,
 } from "@/config/image-limits";
+import { updateActiveDeck } from "@/lib/projects/deck-store";
 import type { StoredImageData } from "@/lib/images/process";
 import {
   buildImagePath,
@@ -18,51 +19,12 @@ import {
 } from "@/lib/images/slide-image-storage";
 import type { Slide, StoredImage } from "@/lib/validation/slide-schema";
 
-const ACTIVE_DECK_ID = "active";
-
 export interface SlideImageMetadata {
   source: StoredImage["source"];
   alt?: string;
   attribution?: string;
   license?: string;
   sourceUrl?: string;
-}
-
-interface ActiveDeck {
-  versionId: string;
-  slides: Array<Record<string, unknown>>;
-}
-
-async function loadActiveDeck(projectRef: DocumentReference): Promise<ActiveDeck> {
-  const snapshot = await projectRef.collection("decks").doc(ACTIVE_DECK_ID).get();
-  const data = snapshot.data();
-  if (!snapshot.exists || !data || !Array.isArray(data.slides)) {
-    throw new ApiError("No active deck found. Generate one first.", 404);
-  }
-  const versionId =
-    typeof data.versionId === "string" && data.versionId.trim()
-      ? data.versionId
-      : ACTIVE_DECK_ID;
-  return { versionId, slides: data.slides as Array<Record<string, unknown>> };
-}
-
-async function writeSlides(
-  projectRef: DocumentReference,
-  deck: ActiveDeck,
-  slides: Array<Record<string, unknown>>,
-): Promise<void> {
-  const db = getAdminDb();
-  const batch = db.batch();
-  const patch = { slides, updatedAt: FieldValue.serverTimestamp() };
-  if (deck.versionId !== ACTIVE_DECK_ID) {
-    batch.set(projectRef.collection("decks").doc(deck.versionId), patch, {
-      merge: true,
-    });
-  }
-  batch.set(projectRef.collection("decks").doc(ACTIVE_DECK_ID), patch, {
-    merge: true,
-  });
-  await batch.commit();
 }
 
 function today(now = new Date()): string {
@@ -94,10 +56,28 @@ async function reserveUpload(uid: string): Promise<() => Promise<void>> {
   };
 }
 
-function findSlide(deck: ActiveDeck, slideId: string): number {
-  const index = deck.slides.findIndex((slide) => slide.id === slideId);
-  if (index < 0) throw new ApiError("Slide not found in the active deck.", 404);
-  return index;
+export interface SlideImageResult {
+  slide: Slide;
+  revision: number;
+}
+
+/** Replaces one slide of the active deck inside the deck transaction. */
+async function updateSlide(
+  projectRef: DocumentReference,
+  slideId: string,
+  change: (slide: Record<string, unknown>) => Record<string, unknown>,
+  options?: { keepRevision?: boolean },
+): Promise<{ slide: Record<string, unknown>; revision: number }> {
+  let updated: Record<string, unknown> = {};
+  const { revision } = await updateActiveDeck(projectRef, ({ data }) => {
+    const slides = [...(data.slides as Array<Record<string, unknown>>)];
+    const index = slides.findIndex((slide) => slide.id === slideId);
+    if (index < 0) throw new ApiError("Slide not found in the active deck.", 404);
+    updated = change(slides[index]);
+    slides[index] = updated;
+    return { ...data, slides };
+  }, options);
+  return { slide: updated, revision };
 }
 
 export async function setSlideImage(input: {
@@ -107,17 +87,29 @@ export async function setSlideImage(input: {
   slideId: string;
   image: StoredImageData;
   metadata: SlideImageMetadata;
-}): Promise<Slide> {
+  /**
+   * Set when the app itself copies an image the slide already links to. The
+   * copy is dropped if the teacher chose something else meanwhile, and it does
+   * not use up the teacher's daily uploads.
+   */
+  replacesRemoteUrl?: string;
+}): Promise<SlideImageResult> {
   const { uid, projectRef, projectId, slideId, image, metadata } = input;
-  const deck = await loadActiveDeck(projectRef);
-  const index = findSlide(deck, slideId);
-  const current = deck.slides[index];
-  const previous = current.storedImage as StoredImage | undefined;
 
-  const projectSnapshot = await projectRef.get();
+  const [projectSnapshot, deckSnapshot] = await Promise.all([
+    projectRef.get(),
+    projectRef.collection("decks").doc("active").get(),
+  ]);
+  const currentSlides = deckSnapshot.data()?.slides;
+  const current = Array.isArray(currentSlides)
+    ? (currentSlides as Slide[]).find((slide) => slide.id === slideId)
+    : undefined;
+  if (!current) throw new ApiError("Slide not found in the active deck.", 404);
+
   const usedBytes = Number(projectSnapshot.data()?.imageStorageBytes ?? 0) || 0;
-  const delta = image.buffer.byteLength - (previous?.bytes ?? 0);
-  if (usedBytes + delta > MAX_PROJECT_IMAGE_BYTES) {
+  const expectedDelta =
+    image.buffer.byteLength - (current.storedImage?.bytes ?? 0);
+  if (usedBytes + expectedDelta > MAX_PROJECT_IMAGE_BYTES) {
     throw new ApiError(
       `This project reached its image storage limit (${Math.round(
         MAX_PROJECT_IMAGE_BYTES / 1024 / 1024,
@@ -126,7 +118,9 @@ export async function setSlideImage(input: {
     );
   }
 
-  const release = await reserveUpload(uid);
+  const release = input.replacesRemoteUrl
+    ? async () => undefined
+    : await reserveUpload(uid);
   const storagePath = buildImagePath(
     projectId,
     safeSlideSegment(slideId),
@@ -153,34 +147,47 @@ export async function setSlideImage(input: {
         : {}),
     };
 
-    // A chosen image replaces any earlier remote image; the diagram stays.
-    const { image: _remote, ...rest } = current;
-    void _remote;
-    const updated = {
-      ...rest,
-      storedImage,
-      visualPreference: "image",
-      visual: { activeMode: "image" },
-    };
-    const slides = [...deck.slides];
-    slides[index] = updated;
+    let previous: StoredImage | undefined;
+    let result: Awaited<ReturnType<typeof updateSlide>>;
     try {
-      await writeSlides(projectRef, deck, slides);
+      result = await updateSlide(projectRef, slideId, (slide) => {
+        const { image: remote, ...rest } = slide;
+        previous = slide.storedImage as StoredImage | undefined;
+        if (
+          input.replacesRemoteUrl &&
+          (previous ||
+            (remote as Slide["image"])?.url !== input.replacesRemoteUrl)
+        ) {
+          throw new ApiError("The slide image was changed meanwhile.", 409);
+        }
+        // A chosen image replaces any earlier remote image; the diagram stays.
+        return {
+          ...rest,
+          storedImage,
+          visualPreference: "image",
+          visual: { activeMode: "image" },
+        };
+      }, { keepRevision: Boolean(input.replacesRemoteUrl) });
     } catch (error) {
       await deleteImage(storagePath).catch(() => undefined);
       throw error;
     }
 
     await projectRef.update({
-      imageStorageBytes: FieldValue.increment(delta),
+      imageStorageBytes: FieldValue.increment(
+        image.buffer.byteLength - (previous?.bytes ?? 0),
+      ),
     });
     if (previous && isProjectImagePath(projectId, previous.storagePath)) {
       await deleteImage(previous.storagePath).catch(() => undefined);
     }
 
     return {
-      ...(updated as unknown as Slide),
-      storedImage: await withDisplayUrl(projectId, storedImage),
+      slide: {
+        ...(result.slide as unknown as Slide),
+        storedImage: await withDisplayUrl(projectId, storedImage),
+      },
+      revision: result.revision,
     };
   } catch (error) {
     await release().catch(() => undefined);
@@ -192,25 +199,21 @@ export async function removeSlideImage(input: {
   projectRef: DocumentReference;
   projectId: string;
   slideId: string;
-}): Promise<Slide> {
+}): Promise<SlideImageResult> {
   const { projectRef, projectId, slideId } = input;
-  const deck = await loadActiveDeck(projectRef);
-  const index = findSlide(deck, slideId);
-  const current = deck.slides[index];
-  const previous = current.storedImage as StoredImage | undefined;
-
-  const {
-    storedImage: _removed,
-    visualPreference: _pref,
-    visual: _visual,
-    ...rest
-  } = current;
-  void _removed;
-  void _pref;
-  void _visual;
-  const slides = [...deck.slides];
-  slides[index] = rest;
-  await writeSlides(projectRef, deck, slides);
+  let previous: StoredImage | undefined;
+  const { slide, revision } = await updateSlide(projectRef, slideId, (current) => {
+    const {
+      storedImage,
+      visualPreference: _pref,
+      visual: _visual,
+      ...rest
+    } = current;
+    void _pref;
+    void _visual;
+    previous = storedImage as StoredImage | undefined;
+    return rest;
+  });
 
   if (previous) {
     if (isProjectImagePath(projectId, previous.storagePath)) {
@@ -221,5 +224,5 @@ export async function removeSlideImage(input: {
     });
   }
 
-  return rest as unknown as Slide;
+  return { slide: slide as unknown as Slide, revision };
 }

@@ -1,28 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
-import { apiFetch } from "@/lib/api/client";
-import { useAuth } from "./use-auth";
+import { useAdminSession } from "./use-admin-session";
 
-/** Shown only to verified admins; the server decides, not the client. */
 export function AdminLink() {
-  const { user, loading } = useAuth();
-  const [admin, setAdmin] = useState(false);
-
-  useEffect(() => {
-    if (loading || !user) return;
-    let active = true;
-    apiFetch("/api/admin/session")
-      .then((response) => response.json() as Promise<{ admin?: boolean }>)
-      .then((body) => active && setAdmin(body.admin === true))
-      .catch(() => active && setAdmin(false));
-    return () => {
-      active = false;
-    };
-  }, [loading, user]);
-
-  if (!user || !admin) return null;
+  const admin = useAdminSession();
+  if (!admin) return null;
   return (
     <Link
       href="/admin"

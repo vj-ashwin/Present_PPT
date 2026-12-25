@@ -79,6 +79,6 @@ describe("reserveQuota with admin controls", () => {
     const result = await reserveQuota("a1", admin, "ppt");
     expect(result.status).toBe("bypassed");
     expect(hoisted.runTransaction).not.toHaveBeenCalled();
-    expect(hoisted.batchSet).toHaveBeenCalledTimes(3);
+    expect(hoisted.batchSet).toHaveBeenCalledTimes(2);
   });
 });

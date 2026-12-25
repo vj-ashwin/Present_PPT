@@ -40,7 +40,7 @@ interface SlideItemProps {
   canMoveUp: boolean;
   canMoveDown: boolean;
   canDelete: boolean;
-  formatCitation: (citation: { sourceId: string; location: { kind: string; page?: number; seconds?: number; url?: string }; headingPath: string[] }) => string;
+  formatCitation: (citation: SlideOutline["sourceCitations"][number]) => string;
   projectId: string;
   projectSubject?: string;
   onSlideUpdate: (slide: SlideOutline) => void;
@@ -617,7 +617,7 @@ export function SlideItem({
                 </div>
                 <ul className="mt-2 space-y-1 ml-4 text-xs text-slate-500">
                   {slide.sourceCitations.map((c, i) => (
-                    <li key={i} className="font-mono">{formatCitation(c)}</li>
+                    <li key={i} className="break-words">{formatCitation(c)}</li>
                   ))}
                 </ul>
               </div>

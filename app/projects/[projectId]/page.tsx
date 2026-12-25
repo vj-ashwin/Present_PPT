@@ -19,9 +19,9 @@ export default function ProjectPage({
   return (
     <Suspense
       fallback={
-        <main className="mx-auto flex min-h-[calc(100dvh-3.5rem)] max-w-full items-center justify-center px-6">
+        <div className="mx-auto flex min-h-[calc(100dvh-3.5rem)] max-w-full items-center justify-center px-6">
           <LoadingState label="Loading project…" />
-        </main>
+        </div>
       }
     >
       <ProjectContent params={params} />

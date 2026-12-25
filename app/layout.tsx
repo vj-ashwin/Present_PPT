@@ -5,13 +5,14 @@ import { AdminLink } from "@/components/ui/admin-link";
 import { AuthButton } from "@/components/ui/auth-button";
 import { BrandMark } from "@/components/ui/brand-mark";
 import { MaintenanceBanner } from "@/components/ui/maintenance-banner";
+import { MobileMenu } from "@/components/ui/mobile-menu";
 import { QuotaChip } from "@/components/ui/quota-chip";
 import { SettingsLink } from "@/components/ui/settings-link";
 import { ThemeProvider } from "@/lib/theme/theme-provider";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Present_PPT",
+  title: { default: "Present_PPT", template: "%s | Present_PPT" },
   description: "Exam-oriented lecture decks, drafted by AI and authored by you.",
 };
 
@@ -29,34 +30,37 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           attribute warnings. */}
       <body className="theme-page antialiased" suppressHydrationWarning>
         <ThemeProvider>
-          <header className="sticky top-0 z-20 border-b border-slate-200 bg-white">
-            <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-2 px-3 sm:gap-3 sm:px-6">
+          <header className="sticky top-0 z-30 h-14 border-b border-slate-200 bg-white">
+            <div className="mx-auto flex h-full max-w-7xl items-center justify-between gap-2 px-3 sm:gap-3 sm:px-6">
               <div className="flex min-w-0 items-center gap-2 sm:gap-6">
                 <Link
                   href="/"
-                  className="flex shrink-0 items-center gap-2 text-sm font-semibold tracking-tight text-slate-900 sm:text-lg"
+                  className="flex min-h-11 shrink-0 items-center gap-2 text-sm font-semibold tracking-tight text-slate-900 sm:text-lg"
                 >
                   <BrandMark className="h-6 w-6 sm:h-7 sm:w-7" />
                   PRESENT_PPT
                 </Link>
                 <Link
                   href="/dashboard"
-                  className="shrink-0 text-xs font-medium text-slate-600 transition-colors hover:text-slate-900 sm:text-sm"
+                  className="hidden min-h-9 shrink-0 items-center text-sm font-medium text-slate-600 transition-colors hover:text-slate-900 sm:inline-flex"
                 >
                   Dashboard
                 </Link>
                 <Link
                   href="/projects"
-                  className="shrink-0 text-xs font-medium text-slate-600 transition-colors hover:text-slate-900 sm:text-sm"
+                  className="hidden min-h-9 shrink-0 items-center text-sm font-medium text-slate-600 transition-colors hover:text-slate-900 sm:inline-flex"
                 >
                   Projects
                 </Link>
               </div>
               <div className="flex shrink-0 items-center gap-2">
                 <QuotaChip />
-                <AdminLink />
-                <SettingsLink />
-                <AuthButton />
+                <div className="hidden items-center gap-2 sm:flex">
+                  <AdminLink />
+                  <SettingsLink />
+                  <AuthButton />
+                </div>
+                <MobileMenu />
               </div>
             </div>
           </header>

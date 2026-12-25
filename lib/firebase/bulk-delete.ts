@@ -105,10 +105,13 @@ export async function deleteReferences(
     return true;
   });
 
-  const results = await Promise.allSettled(
+  // BulkWriter holds back a batch of fewer than 20 writes until it is closed, so
+  // waiting for the deletes before closing would never finish.
+  const settled = Promise.allSettled(
     references.map((reference) => writer.delete(reference)),
   );
   await writer.close();
+  const results = await settled;
 
   const failures: DeleteFailure[] = [];
   results.forEach((result, index) => {

@@ -899,3 +899,347 @@ Open decisions
 Domain name and registrar.
 Whether to add EthicalAds/Carbon later for logged-in screens (needs approval, uncertain fit).
 Whether to show a small "ad-free with your own key" note on public pages (suggested).
+
+## Improvements Needed (Opus Audit)
+
+Audit date: 22 December 2026. Site: https://present-ppt.vercel.app/, viewed in Microsoft Edge at desktop, tablet and mobile (`390x844`) widths in light and dark, with System also checked on public pages. The app was viewed signed in as an admin. Nothing was generated, exported, saved or deleted.
+
+How to read the evidence:
+
+- **Seen live**: observed on the deployed site.
+- **Tested**: reproduced in a small, harmless test.
+- **From code**: found by reading the source; not triggered on the live site.
+
+Severity counts: 0 Critical, 10 High, 23 Medium, 11 Low.
+
+What is already sound: every project API route checks the Firebase token and scopes data by that user's ID; unsigned calls to `/api/projects` and `/api/admin/overview` return 401; nested sources, chunks and private keys are closed to client writes in `firestore.rules`; secret files are gitignored and absent from git history; no page scrolled sideways at any tested width.
+
+### UI Improvements
+
+#### UI-1. Expired stock photos leave slides without their image
+
+- **Severity:** High
+- **Where:** `/projects/[projectId]?tab=slides`; `lib/visuals/image-url.ts:20`, `app/api/image-proxy/route.ts:71-92`, `lib/visuals/stock.ts:145-210`, `app/api/projects/[projectId]/export/route.ts:118-135`
+- **Issue:** Seen live. Temporary Pixabay links are saved with the slide and later expire. The image proxy then returned repeated 502 errors, and slide 3 of the "Refrigerated Transport System" deck shows "Image unavailable" with a list of raw tags. A permanent copy is made only during export, so a deck that is never exported loses its pictures.
+- **Recommended Fix:** Copy the image to Supabase when it is picked or auto-filled. For existing decks, reuse `refreshPixabayImage` when a link fails, then store the result. Offer a "Replace image" button in the placeholder instead of the tag list.
+
+#### UI-2. Failed source shows contradictory messages
+
+- **Severity:** Medium
+- **Where:** `/projects/[projectId]` Sources pane; `components/workspace/source-card.tsx:108-125`
+- **Issue:** Seen live. A partly ready source says "174 chunks saved. Gemini embeddings failed. No chunks were saved." and then repeats the error in a red box. The teacher cannot tell whether the source is usable.
+- **Recommended Fix:** Show one message for partial sources, such as "7 of 13 parts are ready and can be used. Resume to process the rest." Keep the provider error in a details line.
+
+#### UI-3. Outline citations show internal source IDs
+
+- **Severity:** Medium
+- **Where:** `/projects/[projectId]?tab=outline`; `components/workspace/slide-item.tsx:613`
+- **Issue:** Seen live. Citations read like `rY7vkvtP p.339 › 11.29 WORKING PRINCIPLE—OTEC`. The teacher cannot tell which book is meant, which weakens the main promise of traceable slides.
+- **Recommended Fix:** Look up the source name from the loaded source list and show "Book title, p. 339". Use the ID only when the source has been removed.
+
+#### UI-4. Similar file names cannot be told apart
+
+- **Severity:** Medium
+- **Where:** Sources pane, `components/workspace/source-card.tsx:101-106`; version list, `components/workspace/studio-pane.tsx:245`
+- **Issue:** Seen live. Two sources both appear as "Manual of Microbiology of F..." and five deck versions as "Microbiology in Fresh Fish: S...". The full name is only in a hover title, which touch users cannot reach.
+- **Recommended Fix:** Allow two lines for names, or shorten the middle so the ending stays visible. Lead version rows with the version number and date.
+
+#### UI-5. Workspace "Try again" does not retry the failed load
+
+- **Severity:** Medium
+- **Where:** `components/workspace/workspace-page.tsx:652-668`
+- **Issue:** From code. The button calls `router.refresh()`, which does not rerun the client-side load that failed, so the error can stay on screen.
+- **Recommended Fix:** Move the initial load into a reusable function and call it from the button, clearing the error and showing the loading state first.
+
+#### UI-6. Landing page has no main action
+
+- **Severity:** Medium
+- **Where:** `/`; `app/page.tsx:20-41`
+- **Issue:** Seen live. The page explains the product but has no "Get started" button. Visitors must notice the small header links.
+- **Recommended Fix:** Add one primary button below the introduction that leads to sign-in or the dashboard, and a plain secondary link to a sample deck once one is published.
+
+#### UI-7. Footer leads to empty Guides and Gallery pages
+
+- **Severity:** Medium
+- **Where:** `/guides`, `/gallery`; `components/public/site-footer.tsx:5-6`
+- **Issue:** Seen live. Both lists are empty, and all three guide pages and both sample deck pages return 404 because they are unpublished.
+- **Recommended Fix:** Hide these footer links while no item is published, or publish the content.
+
+#### UI-8. Sign-in privacy statement is inaccurate
+
+- **Severity:** Medium
+- **Where:** `/signin`; `app/(auth)/signin/page.tsx:29`
+- **Issue:** Seen live. It says material is "stored only in your Firebase account". Source text is also sent to AI providers, and slide images are stored in Supabase.
+- **Recommended Fix:** Reword to match the privacy policy: material is private to the account, stored in Firebase and Supabase, and sent to AI providers to generate content. Link to the policy.
+
+#### UI-9. Disabled primary buttons are hard to read
+
+- **Severity:** Low
+- **Where:** `/projects/new`, Outline "Save Edits", Slides "Regenerate with instruction"; `components/ui/button.tsx:9`
+- **Issue:** Seen live. White on `slate-400` has a contrast of 2.56:1 in both themes. Disabled controls are exempt from WCAG contrast rules, but these labels also explain what the user can do next.
+- **Recommended Fix:** Use a pale background with darker text for the disabled state, with dark-theme equivalents.
+
+#### UI-10. Visual marker misses uploaded images
+
+- **Severity:** Low
+- **Where:** `components/workspace/slide-list.tsx:52`
+- **Issue:** From code. The green "Has a visual" dot checks `slide.image` and `slide.mermaidCode`, but not `slide.storedImage`, so slides with only an uploaded image look empty in the list.
+- **Recommended Fix:** Use the shared `resolveSlideVisual` helper for the check.
+
+#### UI-11. Generic page titles
+
+- **Severity:** Low
+- **Where:** `/signin`, 404 page and signed-in pages; `app/layout.tsx:13-16`
+- **Issue:** Seen live. These pages are all titled "Present_PPT", so browser tabs and history entries look the same.
+- **Recommended Fix:** Add a title template in the root layout and a title per page, including the project name in the workspace.
+
+### Architectural Improvements
+
+#### ARC-1. Failed reprocessing deletes a source's good content
+
+- **Severity:** High
+- **Where:** `app/api/projects/[projectId]/sources/route.ts:1354-1381`
+- **Issue:** From code. The general error handler deletes every chunk for the source. If reprocessing fails after a source was already ready, or the account is blocked at that moment, the earlier working chunks are lost and existing citations lose their passages.
+- **Recommended Fix:** Write each run's chunks under a new ingestion ID, switch the source to it only on success, then delete the old set. Handle blocked users before any cleanup.
+
+#### ARC-2. Tabs and background actions can overwrite each other's edits
+
+- **Severity:** High
+- **Where:** `app/api/projects/[projectId]/slides/route.ts:248`, `:592-641`, `:730-792`; `lib/projects/slide-image-service.ts:103-175`
+- **Issue:** From code. Deck changes read the whole deck, change it and write it back without a transaction or version check. An autosave from one tab can silently undo an image, regenerated slide or edit saved from another.
+- **Recommended Fix:** Add a `revision` number to the active deck. Send it with every save, check and increase it in a Firestore transaction, and return 409 on a mismatch with a "Reload or keep mine" choice.
+
+#### ARC-3. Each autosave reads the full deck history
+
+- **Severity:** High
+- **Where:** `app/api/projects/[projectId]/slides/route.ts:137-165`, `:641`; `components/workspace/slides-tab.tsx:82`; same pattern in `app/api/projects/[projectId]/outline/route.ts:141`, `:425`
+- **Issue:** From code. Autosave runs 900 ms after editing stops, and each save can read up to 21 full deck documents just to rebuild a list that has not changed. At that size, about 2,400 saves would use the whole Spark allowance of 50,000 reads a day, shared by all users.
+- **Recommended Fix:** Do not return history from saves. Load it when the workspace opens and after a version is created. Store small version summaries separately, or use `select()` to reduce the data transferred.
+
+#### ARC-4. Image-heavy decks may be too large to export
+
+- **Severity:** Medium
+- **Where:** `app/api/projects/[projectId]/export/route.ts:64-80`, `:147-196`; `lib/export/load-slide-images.ts:64-123`
+- **Issue:** From code; the limit was not triggered. Diagram images arrive in the request body and the finished file returns in the response, both subject to Vercel's request and response size limit of about 4.5 MB. Images also load one at a time within a 60-second function.
+- **Recommended Fix:** Save the file to private storage and return a short-lived signed link. Load images three or four at a time, and compress diagrams before upload.
+
+#### ARC-5. Quota tracking uses many writes per action
+
+- **Severity:** Medium
+- **Where:** `lib/auth/quota.ts:312-346`, `:407-450`
+- **Issue:** From code. One metered action writes five or six documents plus an activity log, and a refund repeats most of them. This includes a legacy `usage` copy. Spark allows 20,000 writes a day.
+- **Recommended Fix:** Keep one per-user daily counter and the global counter in the transaction. Retire the legacy copy, and calculate admin totals when needed or in a daily job.
+
+#### ARC-6. Showing passages reads every chunk of the cited sources
+
+- **Severity:** Medium
+- **Where:** `lib/retrieval/vector.ts:318`; `app/api/projects/[projectId]/slides/route.ts:338`
+- **Issue:** From code. Opening the passages for a slide loads all chunks of each cited source to show a few. One live source has 500 chunks, so a single view can cost 500 reads.
+- **Recommended Fix:** Store chunk IDs with each citation and fetch only those. Until then, query by source and page, and cache results per slide.
+
+#### ARC-7. Repeated settings, maintenance and progress requests
+
+- **Severity:** Medium
+- **Where:** `components/ui/quota-chip.tsx:25`, `components/workspace/workspace-page.tsx:182`, `:248`, `components/ads/use-viewer.ts:17`, `components/ui/maintenance-banner.tsx:18`, `components/workspace/use-source-status.ts:86`
+- **Issue:** From code. Several components each fetch `/api/settings`, maintenance status is checked on every page change and window focus, and progress is polled every 1.5 seconds.
+- **Recommended Fix:** Share one cached settings provider, cache maintenance status for at least a minute, and slow polling to 3-5 seconds while pausing it in hidden tabs. Source status could use the live listener the Firestore rules already allow.
+
+#### ARC-8. Exported archives and version history grow without limit
+
+- **Severity:** Medium
+- **Where:** `app/api/projects/[projectId]/export/route.ts:165-179`; `app/api/projects/[projectId]/route.ts:128-140`; `lib/storage/supabase.ts:74-89`
+- **Issue:** From code. When export archiving is on, deleting a project removes its images but not its `exports/{projectId}` files. File listing stops at 1,000 items, and old deck and outline versions are never removed.
+- **Recommended Fix:** Delete the export folder with the project, page through file listings, and keep a fixed number of versions, such as the latest 20.
+
+#### ARC-9. Very large files mix several responsibilities
+
+- **Severity:** Medium
+- **Where:** `app/api/projects/[projectId]/sources/route.ts` (1,588 lines), `components/workspace/sources-pane.tsx` (1,031), `app/api/projects/[projectId]/slides/route.ts` (1,029), `components/workspace/workspace-page.tsx` (951), `lib/generation/slides.ts` (947), `components/workspace/image-picker/image-picker.tsx` (943), `components/workspace/intake-tab.tsx` (932), `components/workspace/slides-tab.tsx` (881), `lib/export/pptx.ts` (802)
+- **Issue:** From code. Routes combine validation, quota, storage and response formatting, while components combine data loading and display. This makes problems such as ARC-1 easy to miss.
+- **Recommended Fix:** Split the two large routes first, one handler per action with a shared deck and source service. Then move workspace data loading into hooks. Keep behaviour unchanged and add tests before each move.
+
+#### ARC-10. Unused and duplicated code
+
+- **Severity:** Low
+- **Where:** `app/projects/[projectId]/project-sources.tsx` (707 lines), `app/projects/[projectId]/intake/intake-client.tsx` (927 lines); `getProjectRef` and `toIsoString` in several API routes versus `lib/outline/store.ts:16`, `:85`; `loadIntakeAndGaps` in `outline/route.ts:57` and `lib/outline/route-helpers.ts:6`; project deletion in `app/api/projects/route.ts:76` and `app/api/projects/[projectId]/route.ts:117`
+- **Issue:** From code. Two old screens are not imported anywhere, and shared helpers have several copies that can drift apart.
+- **Recommended Fix:** Remove the two screens. Keep one copy of each helper and one project deletion route.
+
+#### ARC-11. Important layout tests do not run by default
+
+- **Severity:** Low
+- **Where:** `tests/e2e/qa-bug-hunt.spec.ts:60`, `:86`, `:119`; `tests/e2e/main-flow.spec.ts:20`
+- **Issue:** From code. Signed-in tests are skipped without a token, and the splitter test is a placeholder, so faults such as LAY-1 pass unnoticed.
+- **Recommended Fix:** Use the Firebase emulator with a seeded test user, and check for overlapping header items at 360, 390, 820 and 1100 px.
+
+### Layout Problems
+
+#### LAY-1. Mobile header links and Admin button overlap
+
+- **Severity:** High
+- **Where:** All signed-in pages at `390x844`; `app/layout.tsx:33-60`
+- **Issue:** Seen live as an admin. "Admin" (181-247 px) covers "Projects" (203-246 px) and part of "Dashboard" (136-195 px). The labels are unreadable and taps on Projects can open Admin. Non-admin accounts were not viewed; their header has very little spare room at 390 px and is likely to collide on narrower phones.
+- **Recommended Fix:** Below `sm`, move Dashboard, Projects, Admin, Settings and Sign out into one menu button. Keep only the logo and menu in the bar.
+
+#### LAY-2. Exported cover slide drops the fifth bullet
+
+- **Severity:** High
+- **Where:** `lib/export/pptx.ts:641-658`; `lib/slides/boxes.ts:41-49`
+- **Issue:** From code, using a deck seen live. The canvas shows every cover bullet, but export draws at most four cards when the slide has no custom boxes. The live "Introduction to Fish Microbiology" cover has five bullets, so "Theory first approach." would be missing from PowerPoint. The export adds no warning for this.
+- **Recommended Fix:** Support five cards or use a list when there are more than four. Add a test that every bullet in a deck appears in the exported file.
+
+#### LAY-3. Editor canvas does not match the PowerPoint file
+
+- **Severity:** Medium
+- **Where:** `components/workspace/slide-canvas.tsx:230-244`, `:495-503`; `lib/design/slide-geometry.ts:11-22`; `lib/export/pptx.ts:259-270`, `:541-553`, `:582`, `:629-660`
+- **Issue:** From code. The canvas header bar is almost twice as thick as in the export (1.15 versus 0.6 cqw), and the side bar is more than twice as wide (1.1 versus 0.45 cqw). The canvas leaves out the "rule" header and the deck title line. It left-aligns covers that the export centres, uses plain bullets where the export uses cards, and shrinks long text where the export has a minimum size and splits long tables.
+- **Recommended Fix:** Use the shared `HEADER` values in the canvas. Then build both views from one layout description covering position, alignment, font size and card style. Compare rendered samples of every layout in tests.
+
+#### LAY-4. Slide canvas starts too low on small screens
+
+- **Severity:** Medium
+- **Where:** `/projects/[projectId]?tab=slides` at `390x844` and `1100x800`; `components/workspace/slides-tab.tsx:692-838`, `components/workspace/workspace-mobile-header.tsx:33`
+- **Issue:** Seen live. Six rows of controls sit above the slide. On a phone it starts 586 px down an 844 px screen, and at 1100 px wide it fills only the lower part of the window, ending at the bottom edge.
+- **Recommended Fix:** On compact screens, combine the theme, undo, redo and text box controls into one scrollable toolbar. Hide the help text after first use and merge the slide count into the slide strip.
+
+#### LAY-5. Canvas is small on a common laptop width
+
+- **Severity:** Medium
+- **Where:** `/projects/[projectId]?tab=slides` at `1440x900`; `components/workspace/workspace-page.tsx:701-748`, `components/workspace/slide-list.tsx:38`
+- **Issue:** Seen live. With both side panes and the slide list open, the canvas is only 504 px wide, about a third of the window. Slide text is tiny while being edited.
+- **Recommended Fix:** Add a focus mode that collapses both side panes, or collapse Studio by default on the Slides tab below about 1600 px. Remember the user's choice.
+
+#### LAY-6. Resizing panes needs a mouse or keyboard
+
+- **Severity:** Low
+- **Where:** `components/workspace/layout.tsx:166-192`
+- **Issue:** From code. Pane handles listen only for mouse events and arrow keys, so touch and pen users on large tablets cannot drag them. The handle is also just 6 px wide.
+- **Recommended Fix:** Use pointer events with pointer capture and `touch-action: none`, and widen the invisible grab area to about 16 px.
+
+#### LAY-7. Small touch targets
+
+- **Severity:** Low
+- **Where:** `app/layout.tsx:42-53`; `components/public/site-footer.tsx:15`; Sources "Remove" and Studio version tabs
+- **Issue:** Seen live. Mobile header links are 59x16 and 43x16 px, footer links are 20 px high, and "Remove" is 44x16 px on desktop. These are easy to miss, and "Remove" is destructive.
+- **Recommended Fix:** Add padding so targets are at least 24 px high everywhere and about 44 px on touch screens.
+
+#### LAY-8. Workspace is one pixel taller than the window
+
+- **Severity:** Low
+- **Where:** `app/layout.tsx:32-33`; `components/workspace/workspace-page.tsx:690`
+- **Issue:** Seen live. The header is 57 px including its border, but the workspace subtracts 56 px (`3.5rem`). The page therefore scrolls by 1 px and shows an extra scrollbar on desktop.
+- **Recommended Fix:** Include the border in the header height, or share one CSS variable for the full height.
+
+#### LAY-9. Pages contain two main landmarks
+
+- **Severity:** Low
+- **Where:** `app/layout.tsx:66` with `app/dashboard/page.tsx:20`, `app/projects/page.tsx:113`, `app/settings/page.tsx:214`, `app/(auth)/signin/page.tsx:20`, `components/workspace/workspace-page.tsx:690`
+- **Issue:** Seen live. A `<main>` sits inside another `<main>`, which is invalid and confuses screen reader navigation.
+- **Recommended Fix:** Keep the landmark in the root layout and change the page-level ones to `<div>`.
+
+### Security Vulnerabilities
+
+#### SEC-1. Private slide images can be opened without permission
+
+- **Severity:** High
+- **Where:** `supabase/setup.sql:20-45`; `lib/storage/supabase.ts:92-97`; `lib/images/slide-image-storage.ts:86`, `:106`
+- **Issue:** Tested on the live site with the owner's own image. Removing the signature and using the public address returned the image (HTTP 200) without signing in. The bucket is public, so signed links give no protection and never truly expire. Someone needs the file path, or a Supabase publishable key to list files through the public read policy. Archived `.pptx` files use the same bucket.
+- **Recommended Fix:** Set the bucket to private in Supabase and drop the public read policy, then update `setup.sql` to match. The script uses `on conflict do nothing`, so rerunning it will not change the existing bucket. The app already uses signed links for display, but check image display and export afterwards.
+
+#### SEC-2. Diagrams can carry links that run scripts
+
+- **Severity:** High
+- **Where:** `components/workspace/mermaid-renderer.tsx:42`, `:185`; `lib/visuals/mermaid-rasterize.ts:178`; `lib/visuals/mermaid.ts` (`validateMermaidSyntax`)
+- **Issue:** Tested in an isolated local page with the installed Mermaid version, not on the live app. With the app's `securityLevel: "loose"`, a diagram link containing `javascript:` ran when clicked. With `strict`, the link was removed. Diagram code comes from AI output, so a hostile uploaded document could try to influence it. A script on the page could act as the signed-in teacher.
+- **Recommended Fix:** Use `securityLevel: "strict"` in both places. Reject `click`, `href`, `callback` and `%%{init` in validation, and clean the SVG with DOMPurify before inserting it. Add a test with a `javascript:` link.
+
+#### SEC-3. Article import can reach internal addresses
+
+- **Severity:** High
+- **Where:** `lib/validation/source-schema.ts:82-107`; `lib/sources/article.adapter.ts:22-80`
+- **Issue:** From code. The check only compares the start of the host name. It does not block `localhost`, `0.0.0.0`, IPv6 addresses, internal host names, or a public name that points to a private address. It also wrongly blocks some public addresses beginning `172.16` to `172.31`, such as `172.160.x.x`. The page is read into memory with no size limit.
+- **Recommended Fix:** Use `assertPublicHttpUrl` from `lib/security/safe-fetch.ts` before the first request and every redirect. Connect to the address that was checked to prevent DNS changes between check and use, and stop reading at about 5 MB.
+
+#### SEC-4. Source limit can be reset by the user
+
+- **Severity:** High
+- **Where:** `app/api/projects/[projectId]/sources/route.ts:606-624`
+- **Issue:** From code. Reporting an upload as failed refunds one source credit every time, without checking the source's state. A signed-in user could repeat the request, even for a finished source, to avoid the daily limit and use up shared AI quota. It also marks the finished source as failed.
+- **Recommended Fix:** In one transaction, accept the change only from `queued` or `processing`, and record `quotaRefundedAt` so each upload is refunded once. Return 409 otherwise.
+
+#### SEC-5. Own-key users can use shared AI keys without limits
+
+- **Severity:** Medium
+- **Where:** `app/api/projects/[projectId]/sources/route.ts:1256-1279` compared with `:867-890`
+- **Issue:** From code. Direct uploads do not pass the user ID to `embedTexts`, so the shared server keys are used even though own-key users skip the daily limits.
+- **Recommended Fix:** Pass `uid` as the part upload does. Make it a required option so the compiler catches missing cases.
+
+#### SEC-6. Missing browser security headers
+
+- **Severity:** Medium
+- **Where:** All routes; `next.config.ts`
+- **Issue:** Seen live on `/`. Only HTTPS enforcement (HSTS) is set. There is no Content Security Policy (CSP), framing protection, `nosniff`, referrer policy or permissions policy. A CSP would also limit the damage from SEC-2.
+- **Recommended Fix:** Add the simple headers and `frame-ancestors 'none'` first. Start the full CSP in report-only mode, allowing Firebase, Google sign-in, Supabase and image hosts, and use a nonce or hash for the theme script. Enforce it once reports are clean.
+
+#### SEC-7. Suspended users keep access for a while
+
+- **Severity:** Medium
+- **Where:** `lib/firebase/api-auth.ts:38-49`
+- **Issue:** From code. Tokens are checked without asking whether they were revoked. A suspended or signed-out account can keep using routes without a separate blocked check until its token expires, up to an hour.
+- **Recommended Fix:** Check revocation for admin, generation, upload, export and delete routes. For other routes, use a short-lived cached account status to limit extra lookups.
+
+#### SEC-8. Users can change values the server relies on
+
+- **Severity:** Medium
+- **Where:** `firestore.rules:18-20`; `lib/projects/slide-image-service.ts:118`; `app/api/projects/[projectId]/export/route.ts:103`
+- **Issue:** From code. Owners can write any field on their project document directly. Resetting `imageStorageBytes` bypasses the image storage limit, and an invalid `customSlideTheme` reaches export unchecked. It affects only their own project, but uses shared storage.
+- **Recommended Fix:** Limit client writes to named fields, or close them because the app already uses server routes. Validate the theme with `SlideThemeSchema` in export. Add allowed and denied rules tests.
+
+#### SEC-9. Open image proxy
+
+- **Severity:** Medium
+- **Where:** `app/api/image-proxy/route.ts:71-92`
+- **Issue:** From code. Anyone can use the proxy without signing in or a rate limit. It checks the first host but follows redirects without checking again, and reads the whole file before enforcing the size limit when the size is not declared.
+- **Recommended Fix:** Handle redirects manually and recheck each host, stop reading at 8 MB, and rate-limit by IP. Copying images to storage (UI-1) should remove most need for this route.
+
+#### SEC-10. Costly routes have no general rate limit
+
+- **Severity:** Medium
+- **Where:** `app/api/projects/route.ts:32`; `app/api/projects/[projectId]/visuals/route.ts`; `app/api/projects/[projectId]/export/route.ts:66-80`; `app/api/settings/test-key/route.ts`
+- **Issue:** From code. Project creation, image search, export and key testing can be called repeatedly. Diagram data sent to export is also not validated for count, size or type.
+- **Recommended Fix:** Add per-user limits with a small shared limiter, such as five exports a minute. Validate export data with zod, accepting only PNG data for known slide IDs within a size limit.
+
+#### SEC-11. Known vulnerabilities in dependencies
+
+- **Severity:** Medium
+- **Where:** `package.json`, `package-lock.json`
+- **Issue:** Tested with `npm audit --omit=dev`, which reports 8 high-severity entries, including `@grpc/grpc-js` (through Firebase), `image-size` (through PptxGenJS) and `parse5` (through jsdom). Whether each is reachable in this app was not checked.
+- **Recommended Fix:** Update the parent packages where fixes exist, and use tested `overrides` otherwise. Avoid `npm audit fix --force`. Add the audit to CI.
+
+#### SEC-12. Compressed Office files have no unpacked size limit
+
+- **Severity:** Low
+- **Where:** `lib/sources/pptx.adapter.ts:47`; `lib/sources/docx.adapter.ts`
+- **Issue:** From code. A small, specially made PPTX or DOCX can expand to a very large size and exhaust the function's memory.
+- **Recommended Fix:** Check the number of files and total unpacked size before reading contents, and reject files above a set limit with a clear message.
+
+#### SEC-13. Weak separation for saved API key encryption
+
+- **Severity:** Low
+- **Where:** `lib/security/crypto.ts:12-43`
+- **Issue:** From code. If `KEY_ENCRYPTION_SECRET` is missing, the Firebase private key is used instead, so changing that key would make saved user keys unreadable. Encrypted values are not tied to a user, and the fixed key version gives no way to rotate.
+- **Recommended Fix:** Require a separate random secret in production, derive the key with HKDF, include the user ID as authenticated data, and support an old and a new key version during rotation.
+
+### Suggested Order
+
+1. **Close exposure and abuse:** SEC-1, SEC-2, SEC-3, SEC-4.
+2. **Prevent lost work:** ARC-1, ARC-2, LAY-2, UI-1.
+3. **Fix daily use and quota pressure:** LAY-1, ARC-3.
+4. **Then:** the remaining Medium items, starting with SEC-5 and SEC-6, followed by Low items.
+
+### Not Covered
+
+- Generation, upload, export and delete actions were not run on the live site, to avoid changing data or using quota.
+- Exported files were compared with the canvas through code, not opened in PowerPoint.
+- Non-admin, blocked and own-key accounts were not viewed.
+- The live Firestore rules were not compared with the repository copy.

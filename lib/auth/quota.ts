@@ -221,8 +221,7 @@ export async function assertFreeActionEnabled(
 }
 
 /**
- * Atomically reserves one quota unit and increments both canonical and legacy
- * usage mirrors. Admins record usage but bypass every limit.
+ * Atomically reserves one quota unit in the per-user daily counter. Admins record usage but bypass every limit.
  */
 export async function reserveQuota(
   uid: string,
@@ -273,14 +272,12 @@ export async function reserveQuota(
   const db = getAdminDb();
   const nestedRef = db.collection("users").doc(uid).collection("usage").doc(date);
   const field = countField(action);
-  const legacyRef = db.collection("usage").doc(`${uid}_${date}`);
   const globalRef = db.collection("usage_global").doc(date);
   const resetAt = nextIstMidnight(now).toISOString();
 
   const usage = await db.runTransaction(async (transaction) => {
-    const [nestedSnapshot, legacySnapshot, globalSnapshot] = await Promise.all([
+    const [nestedSnapshot, globalSnapshot] = await Promise.all([
       transaction.get(nestedRef),
-      transaction.get(legacyRef),
       action === "aiCall" ? transaction.get(globalRef) : Promise.resolve(undefined),
     ]);
 
@@ -315,25 +312,10 @@ export async function reserveQuota(
     };
 
     transaction.set(nestedRef, { ...updates, date, uid }, { merge: true });
-    // Admin-panel summaries ride in the same transaction: no extra reads.
+    // Rides in the same transaction, so the admin panel needs no extra reads.
     transaction.set(
       db.collection("admin_users").doc(uid),
       adminTotalsUpdate(action, 1),
-      { merge: true },
-    );
-    transaction.set(
-      db.collection("admin_users").doc(uid).collection("daily").doc(date),
-      { date, [field]: FieldValue.increment(1) },
-      { merge: true },
-    );
-    transaction.set(
-      db.collection("admin_daily").doc(date),
-      { date, [field]: FieldValue.increment(1) },
-      { merge: true },
-    );
-    transaction.set(
-      legacyRef,
-      { ...updates, date, uid, [field]: FieldValue.increment(1) },
       { merge: true },
     );
 
@@ -343,10 +325,6 @@ export async function reserveQuota(
         { aiCalls: FieldValue.increment(1), date, updatedAt: FieldValue.serverTimestamp() },
         { merge: true },
       );
-    }
-
-    if (legacySnapshot && !legacySnapshot.exists) {
-      // A field write above is enough; the serverTimestamp/uid merge is atomic too.
     }
 
     return {
@@ -378,14 +356,15 @@ async function recordBypassedUsage(
     batch.set(db.collection("admin_users").doc(uid), adminTotalsUpdate(action, 1), {
       merge: true,
     });
+    // Kept apart from the counted fields: it must not use up the free limits if
+    // the user later removes their key.
     batch.set(
-      db.collection("admin_users").doc(uid).collection("daily").doc(date),
-      { date, [countField(action)]: FieldValue.increment(1) },
-      { merge: true },
-    );
-    batch.set(
-      db.collection("admin_daily").doc(date),
-      { date, [countField(action)]: FieldValue.increment(1) },
+      db.collection("users").doc(uid).collection("usage").doc(date),
+      {
+        date,
+        uid,
+        unmetered: { [countField(action)]: FieldValue.increment(1) },
+      },
       { merge: true },
     );
     await batch.commit();
@@ -413,17 +392,15 @@ async function refundQuotaCounters(
   const field = countField(action);
   const db = getAdminDb();
   const nestedRef = db.collection("users").doc(uid).collection("usage").doc(date);
-  const legacyRef = db.collection("usage").doc(`${uid}_${date}`);
   const globalRef = db.collection("usage_global").doc(date);
 
   await db.runTransaction(async (transaction) => {
-    const [nestedSnapshot, legacySnapshot, globalSnapshot] = await Promise.all([
+    const [nestedSnapshot, globalSnapshot] = await Promise.all([
       transaction.get(nestedRef),
-      transaction.get(legacyRef),
       action === "aiCall" ? transaction.get(globalRef) : Promise.resolve(undefined),
     ]);
 
-    // Clamp per mirror so double refunds or bypassed reservations can never
+    // Clamp so double refunds or bypassed reservations can never
     // drive a counter negative.
     const nestedCount = readCounter(nestedSnapshot?.data(), field);
     if (nestedCount > 0) {
@@ -433,31 +410,9 @@ async function refundQuotaCounters(
         { merge: true },
       );
       transaction.set(
-        db.collection("admin_users").doc(uid).collection("daily").doc(date),
-        { date, [field]: FieldValue.increment(-1) },
-        { merge: true },
-      );
-      transaction.set(
-        db.collection("admin_daily").doc(date),
-        { date, [field]: FieldValue.increment(-1) },
-        { merge: true },
-      );
-      transaction.set(
         nestedRef,
         {
           [field]: nestedCount - 1,
-          updatedAt: FieldValue.serverTimestamp(),
-        },
-        { merge: true },
-      );
-    }
-
-    const legacyCount = readCounter(legacySnapshot?.data(), field);
-    if (legacyCount > 0) {
-      transaction.set(
-        legacyRef,
-        {
-          [field]: legacyCount - 1,
           updatedAt: FieldValue.serverTimestamp(),
         },
         { merge: true },

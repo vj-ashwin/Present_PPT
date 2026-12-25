@@ -348,8 +348,8 @@ Fill in `.env.local` from the Firebase console:
    Phase 2 parses uploads on the server instead of storing the original files.
 
 Deploy the rules with `npx firebase-tools deploy --only firestore:rules,storage` (or test them with
-the emulators). Owners can read/write their profile and project metadata; `sources` and `chunks`
-are only reachable through the token-verified API routes.
+the emulators). Clients can never write to Firestore. Owners can read their own profile, projects
+and source status; everything else goes through the token-verified API routes.
 
 ### Scripts
 
@@ -388,7 +388,7 @@ Emulator ports are configured in `firebase.json` (Auth 9099, Firestore 8080, Sto
    ```bash
    npx firebase-tools deploy --only firestore:rules
    ```
-   The rules in `firestore.rules` scope all reads/writes to the authenticated owner.
+   The rules in `firestore.rules` allow owner reads only; every write goes through the API.
 7. **Verify** — Open the deployed URL, sign in with Google, create a project, upload a PDF, run through intake → outline → slides → export PPTX.
 
 #### Preview smoke test (provider failure path)
@@ -405,16 +405,17 @@ Run these against a Preview deployment before merging provider-resilience change
 5. Open Vercel Logs and confirm each provider failure is one short structured JSON line, not a long stack dump.
 
 #### CI / Pre-merge checks
-Every PR should pass the same gates as local development:
+`.github/workflows/ci.yml` runs these on pull requests and on `main`, plus a header overlap test and a
+report-only `npm audit`:
 
 ```bash
 npm run typecheck   # Next.js route types + tsc
 npm run lint        # ESLint (0 errors)
-npm run test        # 250+ unit tests
+npm run test        # Unit tests
 npm run build       # Full production build
 ```
 
-If any gate fails, the PR is blocked.
+Require the `checks` job in the branch settings to block a PR when a gate fails.
 
 #### Cost / Quota awareness (Vercel Hobby + Firebase Spark)
 | Resource | Limit | Notes |
@@ -441,6 +442,8 @@ All limits are generous for a college project / demo. No paid Firebase plan is r
 | `FIREBASE_ADMIN_PROJECT_ID` | server | Admin SDK |
 | `FIREBASE_ADMIN_CLIENT_EMAIL` | server | Admin SDK service account |
 | `FIREBASE_ADMIN_PRIVATE_KEY` | server | Admin SDK service account (newline-escaped) |
+| `KEY_ENCRYPTION_SECRET` | server | Random secret that encrypts saved user API keys; set it in production |
+| `KEY_ENCRYPTION_SECRET_PREVIOUS` | server | Old secret, only while rotating; still decrypts, never encrypts |
 | `GEMINI_API_KEY` | server | Generation and embeddings |
 | `GEMINI_MODEL` | server | Optional legacy override for the first Gemini model (defaults to `gemini-3.5-flash-lite`); prefer `GENERATION_MODELS` |
 | `GEMINI_EMBEDDING_MODEL` | server | Embedding model ID (defaults to `gemini-embedding-001`) |
@@ -517,7 +520,7 @@ These values are read at build time, so redeploy after changing them.
 `components/ads/EthicalAd.tsx` shows one text ad on `/dashboard`, `/guides/<slug>` and
 `/gallery/<slug>` once `NEXT_PUBLIC_ETHICALADS_PUBLISHER_ID` is set (locally in `.env.local`, live
 in Vercel, then redeploy). Without it, nothing renders and no script loads. Admins see no ads.
-There is no Content Security Policy, so no header changes are needed.
+`next.config.ts` already allows its script in the report-only Content Security Policy.
 
 EthicalAds is invite-only, aimed at developer sites and asks for 50,000+ monthly pageviews. Apply at
 https://www.ethicalads.io/publishers/. Their rules: one ad per page, above the fold, outside the
@@ -595,7 +598,19 @@ Both `Plan.md` and `Prompt.md` are the source of truth and must not be edited.
 
 ## Supabase Storage (slide images)
 
-Slide images are stored in a Supabase Storage bucket. Run `supabase/setup.sql` once in the Supabase SQL editor, then set `SUPABASE_URL` and `SUPABASE_SECRET_KEY` (server-only, never `NEXT_PUBLIC_`) and optionally `SUPABASE_STORAGE_BUCKET` (default `present-ppt-assets`). The GitHub workflow `.github/workflows/supabase-keepalive.yml` pings the `keepalive` table every 3 days; add the `SUPABASE_URL` and `SUPABASE_ANON_KEY` repository secrets.
+Slide images are stored in a Supabase Storage bucket. The bucket must be **private**: images are shown through signed links. Run `supabase/setup.sql` in the Supabase SQL editor (safe to rerun; it also makes an existing public bucket private and raises its file limit to 50 MB), then set `SUPABASE_URL` and `SUPABASE_SECRET_KEY` (server-only, never `NEXT_PUBLIC_`) and optionally `SUPABASE_STORAGE_BUCKET` (default `present-ppt-assets`). The GitHub workflow `.github/workflows/supabase-keepalive.yml` pings the `keepalive` table every 3 days; add the `SUPABASE_URL` and `SUPABASE_ANON_KEY` repository secrets.
+
+Exports over 4 MB do not fit in a Vercel response, so they are stored in the same bucket and downloaded through a
+short-lived link. Deleting a project also deletes its images and exports. The latest 20 outline and deck versions are kept.
+
+## Saving and security notes
+
+- Every deck has a `revision`. A save based on an older revision gets `409 DECK_CONFLICT`, and the editor asks which
+  version to keep.
+- Reprocessing a source stores the new content before removing the old, so a failure keeps the working content.
+- Rate limits (`lib/security/rate-limit.ts`) are held in memory per server instance. They slow abuse down; daily quotas
+  are the hard limit.
+- Pages send security headers from `next.config.ts`. The full Content Security Policy is report-only for now.
 
 ## Phase 9E: Google Images search and PPT Editor
 

@@ -2,6 +2,7 @@ import type { NormalizedChunk, SourceAdapter, SourceMetadata } from "./types";
 import type { SourceInput } from "./types";
 import mammoth from "mammoth";
 import { chunkHtmlDocument } from "./html-chunker";
+import { loadZipWithinLimits } from "./zip-limits";
 
 /**
  * jsdom is imported only when a DOCX is actually ingested so the adapter
@@ -30,12 +31,16 @@ export class DocxAdapter implements SourceAdapter {
     }
 
     const arrayBuffer = await input.file.arrayBuffer();
+    // Mammoth unpacks the file itself, so its size is checked first.
+    await loadZipWithinLimits(arrayBuffer);
     const result = await mammoth.convertToHtml({
       buffer: Buffer.from(arrayBuffer),
     });
 
     const JSDOM = await loadJsdom();
-    const dom = new JSDOM(`<body>${result.value}</body>`);
+    // Character references can yield unpaired surrogates, which stall parse5.
+    const html = Buffer.from(result.value, "utf8").toString("utf8");
+    const dom = new JSDOM(`<body>${html}</body>`);
     const chunks = chunkHtmlDocument(
       dom.window.document,
       input.file.name,

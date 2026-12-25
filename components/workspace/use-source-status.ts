@@ -7,6 +7,8 @@ import { getFirebaseDb } from "@/lib/firebase/client";
 import { toSourceSummary } from "@/lib/projects/dto";
 import type { SourceSummary } from "@/lib/projects/types";
 
+const POLL_INTERVAL_MS = 3_000;
+
 interface UseSourceStatusOptions {
   enabled: boolean;
   uid: string | null;
@@ -48,6 +50,9 @@ export function useSourceStatus({
     return onSnapshot(
       sourcesRef,
       (snapshot) => {
+        // Offline, the listener first reports an empty cache. That is not an
+        // answer, and must not clear the list loaded from the API.
+        if (snapshot.empty && snapshot.metadata.fromCache) return;
         const next = snapshot.docs
           .map((doc) => toSourceSummary(doc.id, doc.data()))
           .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -66,6 +71,10 @@ export function useSourceStatus({
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     const poll = async () => {
+      if (document.hidden) {
+        timer = setTimeout(() => void poll(), POLL_INTERVAL_MS);
+        return;
+      }
       try {
         const response = await apiFetch(`/api/projects/${projectId}/sources`);
         const body = (await response.json()) as { sources?: SourceSummary[] };
@@ -83,7 +92,7 @@ export function useSourceStatus({
         }
         setWarning("Live progress is temporarily unavailable. Retrying…");
       } finally {
-        if (!cancelled) timer = setTimeout(() => void poll(), 1500);
+        if (!cancelled) timer = setTimeout(() => void poll(), POLL_INTERVAL_MS);
       }
     };
 

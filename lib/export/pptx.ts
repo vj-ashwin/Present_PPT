@@ -1,4 +1,5 @@
 import PptxGenJS from "pptxgenjs";
+import { columnItems, unusedColumnBullets } from "@/lib/slides/boxes";
 import type { SlideDeck, Citation } from "@/lib/validation/slide-schema";
 import type { SlideTheme } from "@/lib/validation/theme-schema";
 import {
@@ -37,6 +38,9 @@ type Borders = [PptxGenJS.BorderProps, PptxGenJS.BorderProps, PptxGenJS.BorderPr
 
 const MIN_BODY_PT = 14;
 const COVER_TEXT_SHARE = 0.55;
+const MAX_COVER_CARDS = 4;
+const COVER_LIST_Y = 4.85;
+const COVER_LIST_H = 1.9;
 
 function hexToRgb(hex: string): { r: number; g: number; b: number } {
   const clean = hex.replace("#", "");
@@ -197,6 +201,30 @@ function planTable(rows: string[][], colW: number[], availableH: number): TableP
     }
   }
   return { fontSize: 12, headerHeight: TABLE_HEADER_H, chunks: [{ rows, heights: rows.map(() => TABLE_MIN_ROW_H) }] };
+}
+
+/**
+ * Bullets the layout has no room for. They go to the speaker notes, so no text
+ * is lost in the exported file.
+ */
+function undrawnBullets(slide: DeckSlide): string[] {
+  if (slide.boxes?.length) {
+    if (slide.boxes.some((box) => box.kind === "body")) return [];
+    // A deleted column keeps its text in the notes, so nothing is lost silently.
+    const { left, right } = columnItems(slide);
+    const has = (kind: string) => slide.boxes?.some((box) => box.kind === kind);
+    return slide.layout === "TwoColumn"
+      ? [...unusedColumnBullets(slide), ...(has("left") ? [] : left), ...(has("right") ? [] : right)]
+      : slide.bullets;
+  }
+  if (slide.layout === "ComparisonTable" && slide.table) {
+    const rowCount = slide.table.rows?.length ?? 0;
+    return rowCount < 4 ? slide.bullets.slice(1) : slide.bullets;
+  }
+  if (slide.layout === "TwoColumn") {
+    return unusedColumnBullets(slide);
+  }
+  return [];
 }
 
 interface RenderUnit {
@@ -437,8 +465,8 @@ export async function buildPptxBuffer(options: ExportOptions): Promise<Buffer> {
     return 16;
   }
 
-  function renderBulletCard(slide: PptxGenJS.Slide, x: number, y: number, w: number, h: number, bullets: string[], options?: { fontSize?: number }): void {
-    const fontSize = fitFontSize(bullets, w - 0.3 - 0.25, h - 0.24, options?.fontSize ?? getBulletFontSize(bullets.length));
+  function renderBulletCard(slide: PptxGenJS.Slide, x: number, y: number, w: number, h: number, bullets: string[], options?: { fontSize?: number; minFontSize?: number }): void {
+    const fontSize = fitFontSize(bullets, w - 0.3 - 0.25, h - 0.24, options?.fontSize ?? getBulletFontSize(bullets.length), options?.minFontSize);
 
     slide.addShape(pres.ShapeType.rect, { x, y, w, h, fill: { color: surfaceColor }, line: { color: surfaceBorderColor, width: 0.75 } });
     slide.addShape(pres.ShapeType.rect, { x, y, w: 0.12, h, fill: { color: accentColor } });
@@ -603,8 +631,7 @@ export async function buildPptxBuffer(options: ExportOptions): Promise<Buffer> {
           const bh = (box.h / 100) * SLIDE_HEIGHT_IN;
           const listFor = (): string[] => {
             if (box.kind === "body") return slide.bullets;
-            if (box.kind === "left") return slide.leftColumn ?? [];
-            if (box.kind === "right") return slide.rightColumn ?? [];
+            if (box.kind === "left" || box.kind === "right") return columnItems(slide)[box.kind];
             return box.bullets ?? [];
           };
           if (box.kind === "title") {
@@ -638,8 +665,15 @@ export async function buildPptxBuffer(options: ExportOptions): Promise<Buffer> {
           const size = fitFontSize([slide.subtitle], textW * 0.7, 1.4, 20, 14);
           pptxSlide.addText(slide.subtitle, { x: contentX + textW * 0.15, y: 3.3, w: textW * 0.7, h: 1.4, fontSize: size, color: mutedColor, fontFace: bodyFont.name, align: "center", valign: "top", lineSpacingMultiple: 1.2 });
         }
-        if (slide.bullets.length > 0) {
-          const cardCount = Math.min(slide.bullets.length, 4);
+        if (slide.bullets.length > MAX_COVER_CARDS) {
+          // Cards get too narrow to read, so longer lists use two columns.
+          const mid = Math.ceil(slide.bullets.length / 2);
+          const colW = (contentW - 0.3) / 2;
+          const listOptions = { fontSize: 16, minFontSize: 11 };
+          renderBulletCard(pptxSlide, contentX, COVER_LIST_Y, colW, COVER_LIST_H, slide.bullets.slice(0, mid), listOptions);
+          renderBulletCard(pptxSlide, contentX + colW + 0.3, COVER_LIST_Y, colW, COVER_LIST_H, slide.bullets.slice(mid), listOptions);
+        } else if (slide.bullets.length > 0) {
+          const cardCount = slide.bullets.length;
           const gap = 0.2;
           const cardW = (contentW - (cardCount - 1) * gap) / cardCount;
           const cardH = 1.3;
@@ -754,12 +788,7 @@ export async function buildPptxBuffer(options: ExportOptions): Promise<Buffer> {
       }
 
       case "TwoColumn": {
-        const leftItems = slide.leftColumn?.filter(i => i.trim()) ?? [];
-        const rightItems = slide.rightColumn?.filter(i => i.trim()) ?? [];
-        const bullets = slide.bullets ?? [];
-        const half = Math.ceil(bullets.length / 2);
-        const leftBullets = leftItems.length > 0 ? leftItems : bullets.slice(0, half);
-        const rightBullets = rightItems.length > 0 ? rightItems : bullets.slice(half);
+        const { left: leftBullets, right: rightBullets } = columnItems(slide);
         const hasVisual = slideHasVisual(slide);
         // With a picture, the columns share the left 60% and the visual sits right.
         const columnsW = hasVisual ? contentW * 0.6 : contentW;
@@ -790,6 +819,13 @@ export async function buildPptxBuffer(options: ExportOptions): Promise<Buffer> {
       const citationText = formatAllCitations(slide.citations, sourceTitles);
       const notesParts: string[] = [];
       if (slide.speakerNotes) notesParts.push(slide.speakerNotes);
+      if (customBoxes && slide.subtitle) {
+        notesParts.push(`Subtitle: ${slide.subtitle}`);
+      }
+      const undrawn = undrawnBullets(slide);
+      if (undrawn.length > 0) {
+        notesParts.push(`Also on this slide:\n${undrawn.map((bullet) => `- ${bullet}`).join("\n")}`);
+      }
       if (citationText) notesParts.push(citationText);
       if (notesParts.length > 0) {
         pptxSlide.addNotes(notesParts.join("\n\n"));

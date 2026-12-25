@@ -82,7 +82,6 @@ function createFakeDb(initial: Record<string, DocData>) {
 const NOW = new Date("2026-12-16T10:00:00.000Z");
 const DATE = "2026-12-16";
 const NESTED = `users/user-1/usage/${DATE}`;
-const LEGACY = `usage/user-1_${DATE}`;
 const GLOBAL = `usage_global/${DATE}`;
 
 describe("quota refunds", () => {
@@ -90,76 +89,52 @@ describe("quota refunds", () => {
     vi.clearAllMocks();
   });
 
-  it("refunds a reserved outline credit across diagnostic mirrors", async () => {
-    const { db, writes } = createFakeDb({
-      [NESTED]: { outlineCount: 1 },
-      [LEGACY]: { outlineCount: 1 },
-    });
-    hoisted.getAdminDb.mockReturnValue(db);
-
-    await refundQuota("user-1", "outline", NOW);
-
-    expect(writes).toHaveLength(2);
-    expect(writes[0]).toMatchObject({
-      path: NESTED,
-      data: { outlineCount: 0 },
-    });
-    expect(writes[1]).toMatchObject({
-      path: LEGACY,
-      data: { outlineCount: 0 },
-    });
-  });
-
-  it("never drives a counter below zero when a mirror is already empty", async () => {
-    const { db, writes } = createFakeDb({
-      [NESTED]: { outlineCount: 0 },
-      [LEGACY]: { outlineCount: 1 },
-    });
+  it("refunds a reserved outline credit with one write", async () => {
+    const { db, writes } = createFakeDb({ [NESTED]: { outlineCount: 1 } });
     hoisted.getAdminDb.mockReturnValue(db);
 
     await refundQuota("user-1", "outline", NOW);
 
     expect(writes).toEqual([
       expect.objectContaining({
-        path: LEGACY,
+        path: NESTED,
         data: expect.objectContaining({ outlineCount: 0 }),
       }),
     ]);
   });
 
-  it("is idempotent when a refund runs twice for the same reserved credit", async () => {
-    const { db, writes } = createFakeDb({
-      [NESTED]: { outlineCount: 1 },
-      [LEGACY]: { outlineCount: 1 },
-    });
+  it("never drives a counter below zero when it is already empty", async () => {
+    const { db, writes } = createFakeDb({ [NESTED]: { outlineCount: 0 } });
     hoisted.getAdminDb.mockReturnValue(db);
 
     await refundQuota("user-1", "outline", NOW);
-    expect(writes).toHaveLength(2);
+
+    expect(writes).toEqual([]);
+  });
+
+  it("is idempotent when a refund runs twice for the same reserved credit", async () => {
+    const { db, writes } = createFakeDb({ [NESTED]: { outlineCount: 1 } });
+    hoisted.getAdminDb.mockReturnValue(db);
 
     await refundQuota("user-1", "outline", NOW);
-    expect(writes).toHaveLength(2);
-    expect(writes.every((write) => write.data.outlineCount === 0)).toBe(true);
+    await refundQuota("user-1", "outline", NOW);
+
+    expect(writes).toHaveLength(1);
+    expect(writes[0].data.outlineCount).toBe(0);
   });
 
   it("refunds aiCall credits including the global counter", async () => {
     const { db, writes } = createFakeDb({
       [NESTED]: { aiCalls: 2 },
-      [LEGACY]: { aiCalls: 2 },
       [GLOBAL]: { aiCalls: 5 },
     });
     hoisted.getAdminDb.mockReturnValue(db);
 
     await refundQuota("user-1", "aiCall", NOW);
 
-    expect(writes).toHaveLength(3);
     expect(writes).toEqual([
       expect.objectContaining({
         path: NESTED,
-        data: expect.objectContaining({ aiCalls: 1 }),
-      }),
-      expect.objectContaining({
-        path: LEGACY,
         data: expect.objectContaining({ aiCalls: 1 }),
       }),
       expect.objectContaining({

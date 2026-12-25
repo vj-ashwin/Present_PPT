@@ -103,16 +103,36 @@ test("mobile 390x844 switches between panes without horizontal scrollbar", async
   expect(toggleCount).toBeGreaterThan(0);
 });
 
-// ── File Splitter Unit Tests (browser-side) ─────────────────────────────
-test("PDF splitter produces valid parts under size limit", async ({ page }) => {
-  // Test the client-file-splitter via direct import in the page
-  const result = await page.evaluate(async () => {
-    // This would need the actual module loaded in the page context
-    // For now, test the upload-limits constants
-    return true; // placeholder - real test would use the actual splitter
+// Header layout. The splitter itself is covered by tests/unit/client-file-splitter.test.ts.
+for (const width of [360, 390, 820, 1100]) {
+  test(`header items do not overlap at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto("/");
+    await page.waitForLoadState("networkidle");
+
+    const overlaps = await page.evaluate(() => {
+      const items = [...document.querySelectorAll("header a, header button")]
+        .map((element) => ({
+          name: element.textContent?.trim() || element.getAttribute("aria-label"),
+          box: element.getBoundingClientRect(),
+        }))
+        .filter(({ box }) => box.width > 0 && box.height > 0);
+      return items.flatMap((first, index) =>
+        items
+          .slice(index + 1)
+          .filter(
+            ({ box }) =>
+              first.box.left < box.right - 1 &&
+              box.left < first.box.right - 1 &&
+              first.box.top < box.bottom - 1 &&
+              box.top < first.box.bottom - 1,
+          )
+          .map((second) => `${first.name} / ${second.name}`),
+      );
+    });
+    expect(overlaps).toEqual([]);
   });
-  expect(result).toBe(true);
-});
+}
 
 // ── Error Boundary Tests ────────────────────────────────────────────────
 test("non-existent project shows error state, not blank page", async ({ page }) => {

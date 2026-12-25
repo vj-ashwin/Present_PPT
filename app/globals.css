@@ -185,12 +185,12 @@ body.theme-page {
     background-color: var(--theme-surface);
   }
 
-  .bg-blue-700,
-  .bg-blue-600 {
+  .bg-blue-700:not(:disabled),
+  .bg-blue-600:not(:disabled) {
     background-color: var(--theme-button-bg);
   }
 
-  .hover\:bg-blue-800:hover {
+  .hover\:bg-blue-800:hover:not(:disabled) {
     background-color: var(--theme-button-hover);
   }
 }

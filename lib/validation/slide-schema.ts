@@ -187,6 +187,8 @@ export interface DeckWithMeta extends SlideDeck {
   generationProvider?: string | null;
   generationModel?: string | null;
   slideCount: number;
+  /** Rises with every stored change; sent with saves to detect other tabs. */
+  revision?: number;
 }
 
 const LAYOUT_ALIASES: Record<string, LayoutType> = {

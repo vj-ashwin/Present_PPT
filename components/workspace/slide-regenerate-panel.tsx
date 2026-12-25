@@ -62,7 +62,7 @@ export function SlideRegeneratePanel({
             type="button"
             onClick={onRegenerate}
             disabled={!instruction.trim() || regenerating || regenGate.blocked}
-            className="inline-flex items-center gap-2 rounded-md bg-blue-700 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
+            className="inline-flex items-center gap-2 rounded-md bg-blue-700 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-600"
           >
             {regenerating ? (
               <>

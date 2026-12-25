@@ -147,6 +147,7 @@ describe("Phase 9C appearance theme", () => {
   it("keeps slide preview and Mermaid output isolated from the app palette", () => {
     const previewSource = readFileSync("components/workspace/slide-preview.tsx", "utf8");
     const mermaidSource = readFileSync("components/workspace/mermaid-renderer.tsx", "utf8");
+    const mermaidConfig = readFileSync("lib/visuals/mermaid-config.ts", "utf8");
     const styles = readFileSync("app/globals.css", "utf8");
 
     expect(previewSource).toContain('data-slide-theme="light"');
@@ -155,7 +156,7 @@ describe("Phase 9C appearance theme", () => {
     expect(styles).toContain("--color-slate-900: #0f172a");
     expect(styles).toContain("--theme-button-bg: #2563eb");
     expect(styles).toContain("background-color: var(--theme-button-bg)");
-    expect(mermaidSource).toContain('theme: "neutral"');
+    expect(mermaidConfig).toContain('theme: "neutral"');
     expect(mermaidSource).toContain('data-slide-theme={slideVariant ? "light" : undefined}');
   });
 

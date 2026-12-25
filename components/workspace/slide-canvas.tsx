@@ -21,12 +21,21 @@ import {
   setTableCell,
   setTableHeader,
 } from "@/lib/slides/table-edit";
+import {
+  CONTENT_WIDTH_IN,
+  CONTENT_ZONE_Y,
+  HEADER,
+  inchesToCqw,
+  MARGIN_IN,
+} from "@/lib/design/slide-geometry";
 import { resolveSlideVisual } from "@/lib/visuals/resolve-slide-visual";
 import {
   boxesForSlide,
   canDeleteBox,
   canMoveBoxToSlide,
   clampRect,
+  columnItems,
+  columnPatch,
   updateBox,
 } from "@/lib/slides/boxes";
 import type { Slide, SlideBox } from "@/lib/validation/slide-schema";
@@ -65,7 +74,18 @@ export interface SlideCanvasProps {
   onHoverSlide: (slideId: string | null) => void;
   onDropOnSlide: (boxId: string, slideId: string) => void;
   onDeleteBox: (boxId: string) => void;
+  onReplaceImage: () => void;
+  /** Shown above the title, as in the exported file. */
+  deckTitle: string;
 }
+
+const cqw = (inches: number) => `${inchesToCqw(inches).toFixed(3)}cqw`;
+/** The export never goes below 14 pt for body text. */
+const MIN_BODY_CQW = inchesToCqw(14 / 72);
+const TITLE_CQW = inchesToCqw(28 / 72);
+const COVER_TITLE_CQW = inchesToCqw(40 / 72);
+/** The export shows up to this many cover points side by side. */
+const MAX_COVER_CARDS = 4;
 
 function resizeRect(
   origin: DragState["origin"],
@@ -109,11 +129,18 @@ export function SlideCanvas({
   onHoverSlide,
   onDropOnSlide,
   onDeleteBox,
+  onReplaceImage,
+  deckTitle,
 }: SlideCanvasProps) {
   const stageRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<DragState | null>(null);
   const [live, setLive] = useState<{ id: string; rect: DragState["origin"] } | null>(null);
   const boxes = boxesForSlide(slide);
+  // The export centres covers until the teacher arranges the slide by hand.
+  const centredCover = slide.layout === "Title" && !slide.boxes?.length;
+  // Hand-arranged slides place only their boxes; the export then puts the
+  // subtitle in the notes.
+  const showSubtitle = Boolean(slide.subtitle?.trim()) && !slide.boxes?.length;
   const visual = pendingImage
     ? ({
         kind: "image",
@@ -121,6 +148,8 @@ export function SlideCanvas({
         alt: slide.title,
       } as const)
     : resolveSlideVisual(slide);
+
+  const coverTextIn = CONTENT_WIDTH_IN * (visual.kind === "none" ? 1 : 0.55);
 
   const boxesRef = useRef(boxes);
   useEffect(() => {
@@ -233,14 +262,15 @@ export function SlideCanvas({
       box.kind === "body"
         ? slide.bullets
         : box.kind === "left"
-          ? slide.leftColumn ?? []
+          ? columnItems(slide).left
           : box.kind === "right"
-            ? slide.rightColumn ?? []
+            ? columnItems(slide).right
             : box.bullets ?? [];
     const chars = items.reduce((sum, item) => sum + item.length + 28, 0);
     const capacity = (box.w * 0.92 * box.h * 0.9) / 2.1;
-    const scale = chars > capacity ? Math.max(0.55, Math.sqrt(capacity / chars)) : 1;
-    return { fontSize: `${(base * scale).toFixed(2)}cqw`, lineHeight: 1.35 };
+    const scale = chars > capacity ? Math.sqrt(capacity / chars) : 1;
+    const size = Math.max(MIN_BODY_CQW, base * scale);
+    return { fontSize: `${size.toFixed(2)}cqw`, lineHeight: 1.35 };
   };
 
   const bulletRows = (
@@ -249,10 +279,30 @@ export function SlideCanvas({
     base: number,
     box: SlideBox,
     label: string,
+    columns = 1,
   ): ReactNode => (
-    <ul className="space-y-[0.9cqw]" style={textStyle(box, base)}>
+    <ul
+      className="grid min-h-full content-center"
+      style={{
+        gap: "0.9cqw 2cqw",
+        gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+        ...textStyle(box, base),
+        padding: "0.9cqw 1.2cqw 0.9cqw 1.8cqw",
+        backgroundColor: theme.surface,
+        borderLeft: `0.9cqw solid ${theme.accent}`,
+      }}
+    >
       {items.map((point, index) => (
-        <li key={`${box.id}-${index}`} className="flex items-start" style={{ gap: "1cqw" }}>
+        <li
+          key={`${box.id}-${index}`}
+          className="flex items-start"
+          style={{
+            gap: "1cqw",
+            // Columns fill downwards, as in the export.
+            gridColumn: Math.floor(index / Math.ceil(items.length / columns)) + 1,
+            gridRow: (index % Math.ceil(items.length / columns)) + 1,
+          }}
+        >
           <span
             aria-hidden="true"
             className="shrink-0"
@@ -279,7 +329,7 @@ export function SlideCanvas({
         </li>
       ))}
       {selectedBoxId === box.id && items.length < 7 ? (
-        <li>
+        <li style={{ gridColumn: "1 / -1" }}>
           <button
             type="button"
             onPointerDown={(event) => event.stopPropagation()}
@@ -299,10 +349,15 @@ export function SlideCanvas({
       case "title": {
         const length = slide.title.trim().length;
         const scale = length > 70 ? 0.7 : length > 45 ? 0.85 : 1;
-        const size = Math.min(6.2, Math.max(2.4, box.h * 0.33)) * scale;
+        const size =
+          (slide.layout === "Title" ? COVER_TITLE_CQW : TITLE_CQW) * scale;
         return (
           <h3
-            className="flex h-full items-center"
+            className={`flex h-full ${
+              centredCover
+                ? "items-end justify-center text-center"
+                : "items-center"
+            }`}
             style={{
               fontFamily: theme.headingFont,
               color: theme.primary,
@@ -326,19 +381,24 @@ export function SlideCanvas({
           1.75,
           box,
           "Bullet",
+          !centredCover
+            ? 1
+            : slide.bullets.length > MAX_COVER_CARDS
+              ? 2
+              : Math.max(1, slide.bullets.length),
         );
       case "left":
         return bulletRows(
-          slide.leftColumn ?? [],
-          (leftColumn) => onSlidePatch({ leftColumn }),
+          columnItems(slide).left,
+          (items) => onSlidePatch(columnPatch(slide, "left", items)),
           1.6,
           box,
           "Left bullet",
         );
       case "right":
         return bulletRows(
-          slide.rightColumn ?? [],
-          (rightColumn) => onSlidePatch({ rightColumn }),
+          columnItems(slide).right,
+          (items) => onSlidePatch(columnPatch(slide, "right", items)),
           1.6,
           box,
           "Right bullet",
@@ -444,7 +504,12 @@ export function SlideCanvas({
                     ? visual.source.displayUrl
                     : visual.source.url;
                 return src ? (
-                  <PreviewImage src={getDisplayImageUrl(src)} alt={visual.alt} theme={theme} />
+                  <PreviewImage
+                    src={getDisplayImageUrl(src)}
+                    alt={visual.alt}
+                    theme={theme}
+                    onReplace={onReplaceImage}
+                  />
                 ) : (
                   <p className="px-[2cqw] text-center italic" style={{ fontSize: "1.4cqw", color: theme.muted }}>
                     Image could not be loaded.
@@ -494,12 +559,78 @@ export function SlideCanvas({
       >
         {theme.headerStyle === "bar" ? (
           <>
-            <div aria-hidden="true" className="absolute inset-x-0 top-0" style={{ height: "1.15cqw", backgroundColor: theme.primary }} />
-            <div aria-hidden="true" className="absolute inset-x-0" style={{ top: "1.15cqw", height: "0.3cqw", backgroundColor: theme.accent }} />
+            <div aria-hidden="true" className="absolute inset-x-0 top-0" style={{ height: cqw(HEADER.barHeight), backgroundColor: theme.primary }} />
+            <div aria-hidden="true" className="absolute inset-x-0" style={{ top: cqw(HEADER.barHeight), height: cqw(HEADER.accentHeight), backgroundColor: theme.accent }} />
           </>
         ) : null}
         {theme.headerStyle === "side" ? (
-          <div aria-hidden="true" className="absolute inset-y-0 left-0" style={{ width: "1.1cqw", backgroundColor: theme.primary }} />
+          <div aria-hidden="true" className="absolute inset-y-0 left-0" style={{ width: cqw(HEADER.sideWidth), backgroundColor: theme.primary }} />
+        ) : null}
+
+        {theme.headerStyle === "rule" && slide.layout !== "Title" && !slide.boxes?.length ? (
+          <div
+            aria-hidden="true"
+            className="absolute"
+            style={{
+              left: cqw(MARGIN_IN),
+              top: cqw(HEADER.ruleY),
+              width: cqw(CONTENT_WIDTH_IN * HEADER.ruleWidthShare),
+              height: cqw(HEADER.ruleHeight),
+              backgroundColor: theme.accent,
+            }}
+          />
+        ) : null}
+        {slide.layout !== "Title" || slide.boxes?.length ? (
+          <p
+            className="pointer-events-none absolute truncate"
+            style={{
+              left: cqw(MARGIN_IN),
+              top: cqw(HEADER.breadcrumbY),
+              width: cqw(CONTENT_WIDTH_IN),
+              fontSize: cqw(11 / 72),
+              lineHeight: cqw(HEADER.breadcrumbHeight),
+              color: theme.muted,
+            }}
+          >
+            {deckTitle}
+          </p>
+        ) : null}
+
+        {centredCover ? (
+          <div
+            aria-hidden="true"
+            className="absolute"
+            style={{
+              left: cqw(MARGIN_IN + coverTextIn * 0.25),
+              top: cqw(3.05),
+              width: cqw(coverTextIn * 0.5),
+              height: cqw(0.04),
+              backgroundColor: theme.accent,
+            }}
+          />
+        ) : null}
+        {showSubtitle ? (
+          <div
+            className={`absolute ${centredCover ? "text-center" : ""}`}
+            style={{
+              left: cqw(MARGIN_IN + (centredCover ? coverTextIn * 0.15 : 0)),
+              top: cqw(centredCover ? 3.3 : CONTENT_ZONE_Y),
+              width: cqw(centredCover ? coverTextIn * 0.7 : CONTENT_WIDTH_IN),
+              fontSize: cqw((centredCover ? 20 : 16) / 72),
+              lineHeight: 1.2,
+              color: theme.muted,
+              zIndex: 2,
+            }}
+          >
+            <InlineText
+              value={slide.subtitle ?? ""}
+              label="Subtitle"
+              allowEmpty
+              onCommit={(text) =>
+                onSlidePatch({ subtitle: text.trim().slice(0, 300) || undefined })
+              }
+            />
+          </div>
         ) : null}
 
         {boxes.map((box) => {
@@ -533,7 +664,13 @@ export function SlideCanvas({
                 overflow: box.kind === "visual" ? "hidden" : "visible",
               }}
             >
-              <div className="h-full w-full overflow-hidden">{renderBox(box)}</div>
+              <div
+                className={`h-full w-full ${
+                  box.kind === "visual" ? "overflow-hidden" : ""
+                }`}
+              >
+                {renderBox(box)}
+              </div>
 
               {selected ? (
                 <>

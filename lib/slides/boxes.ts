@@ -4,8 +4,10 @@ import type { Slide, SlideBox, SlideBoxKind } from "@/lib/validation/slide-schem
 /** Geometry is in percent of the slide. Margins mirror the preview/export. */
 const MARGIN_X = 4.8;
 const CONTENT_W = 90.4;
-const TITLE_BOX = { x: MARGIN_X, y: 5, w: CONTENT_W, h: 13 };
+const TITLE_BOX = { x: MARGIN_X, y: 10.6, w: CONTENT_W, h: 8.2 };
 const BODY_Y = 22;
+/** Room a subtitle takes above the content, as in the export. */
+const SUBTITLE_H = 8;
 const BODY_H = 68;
 const MIN_SIZE = 4;
 
@@ -30,6 +32,44 @@ function hasContent(items: string[] | undefined): boolean {
   return Boolean(items?.some((item) => item.trim()));
 }
 
+/**
+ * Text of a two-column slide. A column without its own text shows its half of
+ * the bullets, on the canvas and in the export alike.
+ */
+export function columnItems(slide: Pick<Slide, "layout" | "bullets" | "leftColumn" | "rightColumn">): {
+  left: string[];
+  right: string[];
+} {
+  const bullets = slide.layout === "TwoColumn" ? slide.bullets : [];
+  const half = Math.ceil(bullets.length / 2);
+  const filled = (items: string[] | undefined) => (items ?? []).filter((item) => item.trim());
+  const left = filled(slide.leftColumn);
+  const right = filled(slide.rightColumn);
+  return {
+    left: left.length > 0 ? left : bullets.slice(0, half),
+    right: right.length > 0 ? right : bullets.slice(half),
+  };
+}
+
+/** Stores an edited column; borrowed bullets become the columns' own text. */
+export function columnPatch(slide: Slide, side: "left" | "right", items: string[]): Partial<Slide> {
+  const shown = { ...columnItems(slide), [side]: items };
+  return {
+    leftColumn: shown.left,
+    rightColumn: shown.right,
+    ...(slide.layout === "TwoColumn" ? { bullets: unusedColumnBullets(slide) } : {}),
+  };
+}
+
+/** Bullets hidden because a column has its own text. */
+export function unusedColumnBullets(slide: Pick<Slide, "bullets" | "leftColumn" | "rightColumn">): string[] {
+  const half = Math.ceil(slide.bullets.length / 2);
+  return [
+    ...(hasContent(slide.leftColumn) ? slide.bullets.slice(0, half) : []),
+    ...(hasContent(slide.rightColumn) ? slide.bullets.slice(half) : []),
+  ];
+}
+
 /** Boxes derived from a slide's layout, matching how the draft renders it. */
 export function defaultBoxes(slide: Slide): SlideBox[] {
   const boxes: SlideBox[] = [];
@@ -39,12 +79,12 @@ export function defaultBoxes(slide: Slide): SlideBox[] {
   const bodyW = sideVisual ? 52 : CONTENT_W;
 
   if (isCover) {
-    boxes.push({ id: "title", kind: "title", x: 6, y: 18, w: sideVisual ? 50 : 88, h: 26 });
+    boxes.push({ id: "title", kind: "title", x: MARGIN_X, y: 17.3, w: sideVisual ? 49.7 : CONTENT_W, h: 21.4 });
     if (hasContent(slide.bullets)) {
-      boxes.push({ id: "body", kind: "body", x: 6, y: 56, w: 88, h: 34 });
+      boxes.push({ id: "body", kind: "body", x: MARGIN_X, y: 64.6, w: CONTENT_W, h: 25.4 });
     }
     if (sideVisual) {
-      boxes.push({ id: "visual", kind: "visual", x: 60, y: 10, w: 34, h: 40 });
+      boxes.push({ id: "visual", kind: "visual", x: 56.8, y: 13.3, w: 38.4, h: 50 });
     }
     return boxes;
   }
@@ -52,27 +92,29 @@ export function defaultBoxes(slide: Slide): SlideBox[] {
   boxes.push({ id: "title", kind: "title", ...TITLE_BOX });
 
   const equationH = slide.equation?.trim() ? 9 : 0;
-  const bodyH = BODY_H - (equationH ? equationH + 2 : 0);
+  const subtitleH = slide.subtitle?.trim() ? SUBTITLE_H : 0;
+  const bodyY = BODY_Y + subtitleH;
+  const bodyH = BODY_H - subtitleH - (equationH ? equationH + 2 : 0);
 
   if (slide.layout === "ComparisonTable" && slide.table) {
-    boxes.push({ id: "table", kind: "table", x: MARGIN_X, y: BODY_Y, w: CONTENT_W, h: hasContent(slide.bullets) ? 52 : bodyH });
+    boxes.push({ id: "table", kind: "table", x: MARGIN_X, y: bodyY, w: CONTENT_W, h: hasContent(slide.bullets) ? 52 - subtitleH : bodyH });
     if (hasContent(slide.bullets)) {
       boxes.push({ id: "body", kind: "body", x: MARGIN_X, y: 77, w: CONTENT_W, h: 13 });
     }
   } else if (slide.layout === "TwoColumn") {
     const columnsW = sideVisual ? 58 : CONTENT_W;
     const colW = (columnsW - 2.4) / 2;
-    boxes.push({ id: "left", kind: "left", x: MARGIN_X, y: BODY_Y, w: round(colW), h: bodyH });
-    boxes.push({ id: "right", kind: "right", x: round(MARGIN_X + colW + 2.4), y: BODY_Y, w: round(colW), h: bodyH });
+    boxes.push({ id: "left", kind: "left", x: MARGIN_X, y: bodyY, w: round(colW), h: bodyH });
+    boxes.push({ id: "right", kind: "right", x: round(MARGIN_X + colW + 2.4), y: bodyY, w: round(colW), h: bodyH });
   } else if (hasContent(slide.bullets) || !sideVisual) {
-    boxes.push({ id: "body", kind: "body", x: MARGIN_X, y: BODY_Y, w: bodyW, h: bodyH });
+    boxes.push({ id: "body", kind: "body", x: MARGIN_X, y: bodyY, w: bodyW, h: bodyH });
   }
 
   if (sideVisual) {
-    boxes.push({ id: "visual", kind: "visual", x: 58.5, y: BODY_Y, w: 36.7, h: bodyH });
+    boxes.push({ id: "visual", kind: "visual", x: 58.5, y: bodyY, w: 36.7, h: bodyH });
   }
   if (equationH) {
-    boxes.push({ id: "equation", kind: "equation", x: MARGIN_X, y: round(BODY_Y + bodyH + 2), w: CONTENT_W, h: equationH });
+    boxes.push({ id: "equation", kind: "equation", x: MARGIN_X, y: round(bodyY + bodyH + 2), w: CONTENT_W, h: equationH });
   }
   return boxes;
 }
@@ -131,8 +173,7 @@ export interface BoxMovePatch {
 
 function bulletsOf(slide: Slide, box: SlideBox): string[] {
   if (box.kind === "body") return slide.bullets;
-  if (box.kind === "left") return slide.leftColumn ?? [];
-  if (box.kind === "right") return slide.rightColumn ?? [];
+  if (box.kind === "left" || box.kind === "right") return columnItems(slide)[box.kind];
   return box.bullets ?? [];
 }
 
@@ -156,8 +197,9 @@ export function planTextBoxMove(
   const remaining = sourceBoxes.filter((candidate) => candidate.id !== boxId);
   const sourcePatch: Partial<Slide> = { boxes: remaining };
   if (box.kind === "body") sourcePatch.bullets = [];
-  if (box.kind === "left") sourcePatch.leftColumn = [];
-  if (box.kind === "right") sourcePatch.rightColumn = [];
+  if (box.kind === "left" || box.kind === "right") {
+    Object.assign(sourcePatch, columnPatch(source, box.kind, []));
+  }
 
   const targetBoxes = boxesForSlide(target);
   const moved = makeTextBox(bullets, { x: box.x, y: box.y, w: box.w, h: box.h });

@@ -1,6 +1,8 @@
 "use client";
 
 import {
+  useCallback,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -11,6 +13,8 @@ interface PaneState {
   rightCollapsed: boolean;
   leftWidth: number;
   rightWidth: number;
+  /** The user opened Studio on a screen where it starts collapsed. */
+  rightForcedOpen: boolean;
 }
 
 const STORAGE_KEY = "project-workspace-pane-state";
@@ -21,6 +25,7 @@ const DEFAULT_PANE_STATE: PaneState = {
   rightCollapsed: false,
   leftWidth: 320,
   rightWidth: 320,
+  rightForcedOpen: false,
 };
 
 function clampPaneWidth(value: unknown, fallback: number): number {
@@ -45,6 +50,7 @@ function readStoredPaneState(): PaneState {
     return {
       leftCollapsed: parsed.leftCollapsed === true,
       rightCollapsed: parsed.rightCollapsed === true,
+      rightForcedOpen: parsed.rightForcedOpen === true,
       leftWidth: clampPaneWidth(parsed.leftWidth, DEFAULT_PANE_STATE.leftWidth),
       rightWidth: clampPaneWidth(
         parsed.rightWidth,
@@ -94,6 +100,8 @@ export function usePaneState() {
     });
   const setLeft = (collapsed: boolean) => update({ leftCollapsed: collapsed });
   const setRight = (collapsed: boolean) => update({ rightCollapsed: collapsed });
+  const setRightForcedOpen = (open: boolean) =>
+    update({ rightForcedOpen: open });
   const setLeftWidth = (width: number) =>
     setState((prev) => {
       const next = {
@@ -120,6 +128,7 @@ export function usePaneState() {
     toggleRight,
     setLeft,
     setRight,
+    setRightForcedOpen,
     setLeftWidth,
     setRightWidth,
   };
@@ -132,17 +141,22 @@ export function usePaneState() {
  */
 export const PANE_WIDTH_RANGE = { min: MIN_PANE_WIDTH, max: MAX_PANE_WIDTH } as const;
 
-const NARROW_DESKTOP_QUERY = "(max-width: 1279px)";
-const subscribeToNarrow = (notify: () => void) => {
-  const query = window.matchMedia(NARROW_DESKTOP_QUERY);
-  query.addEventListener("change", notify);
-  return () => query.removeEventListener("change", notify);
-};
-const getNarrow = () => window.matchMedia(NARROW_DESKTOP_QUERY).matches;
-
-/** True below 1280px, where three open panes leave the editor too narrow. */
-export function useNarrowDesktop(): boolean {
-  return useSyncExternalStore(subscribeToNarrow, getNarrow, () => false);
+/** True up to the given window width, where three open panes do not fit well. */
+export function useNarrowDesktop(maxWidth: number): boolean {
+  const query = `(max-width: ${maxWidth}px)`;
+  const subscribe = useCallback(
+    (notify: () => void) => {
+      const list = window.matchMedia(query);
+      list.addEventListener("change", notify);
+      return () => list.removeEventListener("change", notify);
+    },
+    [query],
+  );
+  return useSyncExternalStore(
+    subscribe,
+    () => window.matchMedia(query).matches,
+    () => false,
+  );
 }
 
 export function PaneResizeHandle({
@@ -161,28 +175,28 @@ export function PaneResizeHandle({
   /** Current pane width in px, exposed to assistive technology. */
   value?: number;
 }) {
-  // Listeners are attached directly on mousedown (not in an effect) so the
-  // first mousemove after the press already resizes the pane.
-  const beginDrag = (startX: number, startY: number) => {
-    const handleMove = (event: MouseEvent) => {
-      const delta = vertical ? event.clientX - startX : event.clientY - startY;
-      onDrag(delta);
-    };
-    const handleUp = () => {
-      window.removeEventListener("mousemove", handleMove);
-      window.removeEventListener("mouseup", handleUp);
-    };
-    window.addEventListener("mousemove", handleMove);
-    window.addEventListener("mouseup", handleUp);
+  const startRef = useRef<number | null>(null);
+  const endDrag = () => {
+    startRef.current = null;
   };
 
   return (
     <div
-      onMouseDown={(e) => {
-        onDragStart?.();
-        beginDrag(e.clientX, e.clientY);
+      // Capturing the pointer keeps the drag alive outside the handle and works
+      // the same for mouse, touch and pen.
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
         e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        startRef.current = vertical ? e.clientX : e.clientY;
+        onDragStart?.();
       }}
+      onPointerMove={(e) => {
+        if (startRef.current === null) return;
+        onDrag((vertical ? e.clientX : e.clientY) - startRef.current);
+      }}
+      onPointerUp={endDrag}
+      onPointerCancel={endDrag}
       onKeyDown={(e) => {
         if (!vertical) return;
         if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
@@ -190,7 +204,7 @@ export function PaneResizeHandle({
         onDragStart?.();
         onDrag(e.key === "ArrowRight" ? 16 : -16);
       }}
-      className={`absolute top-0 z-20 hidden h-full w-1.5 cursor-col-resize bg-transparent transition-colors hover:bg-blue-200/60 focus:outline-none focus-visible:bg-blue-400 lg:block ${
+      className={`absolute top-0 z-20 hidden h-full w-4 cursor-col-resize touch-none bg-transparent transition-colors hover:bg-blue-200/60 focus:outline-none focus-visible:bg-blue-400 lg:block ${
         side === "right" ? "right-0" : "left-0"
       }`}
       role="separator"
@@ -202,7 +216,11 @@ export function PaneResizeHandle({
       title="Drag or use the arrow keys to resize"
       tabIndex={0}
     >
-      <div className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-slate-200" />
+      <div
+        className={`pointer-events-none absolute inset-y-0 w-px bg-slate-200 ${
+          side === "right" ? "right-0" : "left-0"
+        }`}
+      />
     </div>
   );
 }

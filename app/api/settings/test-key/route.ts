@@ -4,11 +4,13 @@ import {
   errorResponse,
   requireVerifiedToken,
 } from "@/lib/firebase/api-auth";
+import { enforceRateLimit } from "@/lib/security/rate-limit";
 import { testByokKey } from "@/lib/auth/key-test";
 
 export async function POST(request: NextRequest) {
   try {
-    await requireVerifiedToken(request);
+    const token = await requireVerifiedToken(request);
+    enforceRateLimit("testKey", token.uid);
 
     let body: unknown;
     try {

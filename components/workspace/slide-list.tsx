@@ -1,7 +1,8 @@
 "use client";
 
 import type { Slide } from "@/lib/validation/slide-schema";
-import { LAYOUT_LABELS, LAYOUT_TYPES } from "@/lib/validation/slide-schema";
+import { LAYOUT_LABELS } from "@/lib/validation/slide-schema";
+import { resolveSlideVisual } from "@/lib/visuals/resolve-slide-visual";
 
 interface SlideListProps {
   slides: Slide[];
@@ -36,7 +37,7 @@ export function SlideList({ slides, selectedId, onSelect, dropTargetId }: SlideL
 
   return (
     <aside className="flex w-full shrink-0 flex-col border-b border-slate-200 bg-slate-50 xl:w-52 xl:border-b-0 xl:border-r">
-      <div className="flex items-baseline justify-between gap-3 px-3 py-2 xl:block xl:py-3">
+      <div className="hidden px-3 py-3 xl:block">
         <h2 className="text-sm font-semibold text-slate-900">Slides</h2>
         <p className="mt-0 text-xs text-slate-600 xl:mt-0.5">
           {slides.length} {slides.length === 1 ? "slide" : "slides"}
@@ -45,11 +46,15 @@ export function SlideList({ slides, selectedId, onSelect, dropTargetId }: SlideL
       <ol
         aria-label="Slides"
         onKeyDown={handleKeyDown}
-        className="flex gap-1 overflow-x-auto p-2 max-xl:[scrollbar-width:none] max-xl:[&::-webkit-scrollbar]:hidden xl:block xl:flex-1 xl:space-y-1 xl:overflow-y-auto"
+        className="flex items-center gap-1 overflow-x-auto p-1.5 max-xl:[scrollbar-width:none] max-xl:[&::-webkit-scrollbar]:hidden xl:block xl:flex-1 xl:space-y-1 xl:overflow-y-auto"
       >
+        <li className="shrink-0 px-1.5 text-xs tabular-nums text-slate-600 xl:hidden">
+          {Math.max(0, slides.findIndex((slide) => slide.id === selectedId)) + 1}/
+          {slides.length}
+        </li>
         {slides.map((slide) => {
           const selected = slide.id === selectedId;
-          const hasVisual = Boolean(slide.image || slide.mermaidCode);
+          const hasVisual = resolveSlideVisual(slide).kind !== "none";
 
           return (
             <li key={slide.id} data-slide-drop={slide.id}>

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isBlockedHostname } from "@/lib/security/blocked-ip";
 import {
   SOURCE_MAX_FILE_BYTES,
   SOURCE_MAX_PARTS,
@@ -76,35 +77,9 @@ export const youtubeUrlSchema = z
 // --- Article URL Schema ---
 // Requirements:
 // - http: or https: only (reject file:, javascript:, data:)
-// - Block localhost / private IP ranges against SSRF
+// - Block localhost / private IP ranges against SSRF (the server also checks
+//   the resolved address before connecting)
 // - Reject YouTube domains with message to use YouTube input instead
-
-const privateIpPrefixes = [
-  "127.",
-  "10.",
-  "192.168.",
-  "169.254.",
-  "172.16",
-  "172.17",
-  "172.18",
-  "172.19",
-  "172.20",
-  "172.21",
-  "172.22",
-  "172.23",
-  "172.24",
-  "172.25",
-  "172.26",
-  "172.27",
-  "172.28",
-  "172.29",
-  "172.30",
-  "172.31",
-];
-
-function isPrivateIpHostname(hostname: string): boolean {
-  return privateIpPrefixes.some((prefix) => hostname.startsWith(prefix));
-}
 
 export const articleUrlSchema = z
   .string()
@@ -118,16 +93,10 @@ export const articleUrlSchema = z
           return false;
         }
         // Block localhost / private IPs (SSRF protection)
-        if (isPrivateIpHostname(parsed.hostname)) {
+        if (isBlockedHostname(parsed.hostname)) {
           return false;
         }
         // Reject YouTube domains - tell user to use YouTube input instead
-        const youtubeHostnames = new Set([
-          "youtube.com",
-          "www.youtube.com",
-          "m.youtube.com",
-          "youtu.be",
-        ]);
         if (youtubeHostnames.has(parsed.hostname)) {
           return false;
         }

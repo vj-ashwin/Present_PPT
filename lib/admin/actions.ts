@@ -164,7 +164,6 @@ export async function performUserAction(
     case "resetToday":
       await Promise.all([
         db.collection("users").doc(uid).collection("usage").doc(date).delete(),
-        db.collection("usage").doc(`${uid}_${date}`).delete(),
       ]);
       message = "Today's usage reset.";
       break;

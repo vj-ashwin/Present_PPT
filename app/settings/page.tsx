@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import { Monitor, Moon, Sun } from "lucide-react";
 import { ApiClientError, apiFetch } from "@/lib/api/client";
+import { fetchAccount } from "@/lib/api/account";
+import { QUOTA_EVENT } from "@/components/ui/quota-chip";
 import { useTheme } from "@/lib/theme/theme-provider";
 import type { ThemePreference } from "@/lib/theme/theme";
 import { Alert } from "@/components/ui/alert";
@@ -114,10 +116,9 @@ export default function SettingsPage() {
     if (loading || !user) return;
     let cancelled = false;
 
-    void apiFetch("/api/settings")
-      .then(async (response) => {
-        const body = (await response.json()) as SettingsResponse;
-        if (!cancelled) setSettings(body);
+    void fetchAccount({ fresh: true })
+      .then((body) => {
+        if (!cancelled) setSettings(body as unknown as SettingsResponse);
       })
       .catch((caught: unknown) => {
         if (!cancelled) {
@@ -137,8 +138,9 @@ export default function SettingsPage() {
   const reloadSettings = async () => {
     setError(null);
     try {
-      const response = await apiFetch("/api/settings");
-      setSettings((await response.json()) as SettingsResponse);
+      const body = await fetchAccount({ fresh: true });
+      setSettings(body as unknown as SettingsResponse);
+      window.dispatchEvent(new CustomEvent(QUOTA_EVENT, { detail: body.quota }));
     } catch (caught) {
       setError(caught instanceof ApiClientError ? caught.message : "Could not load settings.");
     }
@@ -204,14 +206,14 @@ export default function SettingsPage() {
 
   if (loading || !user) {
     return (
-      <main className="mx-auto flex min-h-[calc(100dvh-3.5rem)] max-w-3xl items-center justify-center px-6">
+      <div className="mx-auto flex min-h-[calc(100dvh-3.5rem)] max-w-3xl items-center justify-center px-6">
         <LoadingState label="Loading settings…" />
-      </main>
+      </div>
     );
   }
 
   return (
-    <main className="mx-auto max-w-5xl px-6 py-12">
+    <div className="mx-auto max-w-5xl px-6 py-12">
       <h1 className="text-3xl font-semibold tracking-tight text-slate-900">Settings</h1>
 
       <section className="mt-8" aria-labelledby="appearance-heading">
@@ -462,6 +464,6 @@ export default function SettingsPage() {
       ) : !error ? (
         <div className="mt-8"><LoadingState label="Loading quota…" /></div>
       ) : null}
-    </main>
+    </div>
   );
 }

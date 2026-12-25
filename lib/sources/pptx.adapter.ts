@@ -1,6 +1,6 @@
 import type { NormalizedChunk, SourceAdapter, SourceMetadata } from "./types";
 import type { SourceInput } from "./types";
-import JSZip from "jszip";
+import { loadZipWithinLimits } from "./zip-limits";
 import { parseStringPromise } from "xml2js";
 import { chunkPlainText } from "./html-chunker";
 
@@ -44,7 +44,7 @@ export class PptxAdapter implements SourceAdapter {
 
     const arrayBuffer = await input.file.arrayBuffer();
     const pageOffset = Math.max(0, input.pageOffset ?? 0);
-    const zip = await JSZip.loadAsync(arrayBuffer);
+    const zip = await loadZipWithinLimits(arrayBuffer);
     const slideNames = Object.keys(zip.files)
       .filter((name) => /^ppt\/slides\/slide\d+\.xml$/.test(name))
       .sort((left, right) => {

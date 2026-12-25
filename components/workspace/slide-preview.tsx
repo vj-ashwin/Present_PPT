@@ -108,10 +108,13 @@ export function PreviewImage({
   src,
   alt,
   theme,
+  onReplace,
 }: {
   src: string;
   alt: string;
   theme: SlideTheme;
+  /** Opens the image picker from the placeholder. */
+  onReplace?: () => void;
 }) {
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const failed = failedSrc === src;
@@ -125,7 +128,16 @@ export function PreviewImage({
         <span style={{ fontSize: "1.5cqw", fontWeight: 600 }}>
           Image unavailable
         </span>
-        <span style={{ fontSize: "1.2cqw", lineHeight: 1.4 }}>{alt}</span>
+        {onReplace ? (
+          <button
+            type="button"
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={onReplace}
+            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+          >
+            Replace image
+          </button>
+        ) : null}
       </div>
     );
   }

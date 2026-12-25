@@ -16,7 +16,7 @@ export function publicMetadata({
   const adsenseAccount = getAdsenseAccount();
 
   return {
-    title: fullTitle,
+    title: { absolute: fullTitle },
     description,
     alternates: { canonical: url },
     openGraph: {

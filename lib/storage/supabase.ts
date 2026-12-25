@@ -9,6 +9,8 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
  */
 const DEFAULT_BUCKET = "present-ppt-assets";
 const SIGNED_URL_TTL_SECONDS = 6 * 60 * 60;
+const DOWNLOAD_URL_TTL_SECONDS = 10 * 60;
+const LIST_PAGE_SIZE = 1000;
 
 let client: SupabaseClient | null = null;
 
@@ -66,27 +68,53 @@ export async function downloadObject(path: string): Promise<Buffer> {
 
 /** Removing a missing object is not an error. */
 export async function removeObjects(paths: string[]): Promise<void> {
-  if (paths.length === 0) return;
-  const { error } = await bucket().remove(paths);
-  if (error) throw new Error(`Supabase remove failed: ${error.message}`);
+  for (let start = 0; start < paths.length; start += LIST_PAGE_SIZE) {
+    const { error } = await bucket().remove(
+      paths.slice(start, start + LIST_PAGE_SIZE),
+    );
+    if (error) throw new Error(`Supabase remove failed: ${error.message}`);
+  }
 }
 
 async function listFiles(prefix: string): Promise<string[]> {
   const folder = prefix.replace(/\/+$/, "");
   const found: string[] = [];
-  const { data, error } = await bucket().list(folder, { limit: 1000 });
-  if (error) throw new Error(`Supabase list failed: ${error.message}`);
-  for (const entry of data ?? []) {
-    const child = `${folder}/${entry.name}`;
-    // Folders have no id; files do.
-    if (entry.id) found.push(child);
-    else found.push(...(await listFiles(child)));
+  for (let offset = 0; ; offset += LIST_PAGE_SIZE) {
+    const { data, error } = await bucket().list(folder, {
+      limit: LIST_PAGE_SIZE,
+      offset,
+      sortBy: { column: "name", order: "asc" },
+    });
+    if (error) throw new Error(`Supabase list failed: ${error.message}`);
+    for (const entry of data ?? []) {
+      const child = `${folder}/${entry.name}`;
+      // Folders have no id; files do.
+      if (entry.id) found.push(child);
+      else found.push(...(await listFiles(child)));
+    }
+    if ((data ?? []).length < LIST_PAGE_SIZE) break;
   }
   return found;
 }
 
 export async function removePrefix(prefix: string): Promise<void> {
   await removeObjects(await listFiles(prefix));
+}
+
+/** A short-lived link that downloads the file under the given name. */
+export async function createDownloadUrl(
+  path: string,
+  filename: string,
+): Promise<string> {
+  const { data, error } = await bucket().createSignedUrl(
+    path,
+    DOWNLOAD_URL_TTL_SECONDS,
+    { download: filename },
+  );
+  if (error || !data) {
+    throw new Error(`Supabase signing failed: ${error?.message ?? "no data"}`);
+  }
+  return data.signedUrl;
 }
 
 export async function createSignedUrls(

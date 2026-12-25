@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { API_KEY_SETTINGS_HREF } from "@/config/limit-copy";
-import { apiFetch } from "@/lib/api/client";
+import { fetchAccount } from "@/lib/api/account";
 import {
   describeQuotaBanner,
   type QuotaSnapshot,
@@ -22,9 +22,8 @@ export function QuotaChip() {
   const [quota, setQuota] = useState<QuotaSnapshot | null>(null);
 
   const load = useCallback(() => {
-    void apiFetch("/api/settings")
-      .then(async (response) => {
-        const body = (await response.json()) as { quota?: QuotaSnapshot };
+    void fetchAccount()
+      .then((body) => {
         if (body.quota) setQuota(body.quota);
       })
       .catch(() => {

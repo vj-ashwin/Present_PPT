@@ -181,10 +181,9 @@ describe("pptx export with images", () => {
     expect(xml).toContain("Right one");
   });
 
-  it("re-resolves an expired hotlink and persists the fresh copy", async () => {
+  it("re-resolves an expired hotlink", async () => {
     const deck = await makeDeck({ image: remoteImage });
     const fetched: string[] = [];
-    const persisted: string[] = [];
     const { images, warnings } = await loadSlideImages("p1", deck, new Set(), {
       readStored: async () => Buffer.alloc(0),
       fetchRemote: async (url) => {
@@ -193,14 +192,10 @@ describe("pptx export with images", () => {
         return pngBytes(20, 20);
       },
       refreshRemote: async () => ["https://fresh.example/a.png"],
-      persistRemote: async (_slideId, _bytes, url) => {
-        persisted.push(url);
-      },
     });
     expect(warnings).toEqual([]);
     expect(images.s1).toBeDefined();
     expect(fetched.at(-1)).toBe("https://fresh.example/a.png");
-    expect(persisted).toEqual(["https://fresh.example/a.png"]);
   });
 
   it("rejects a stored path outside the project", async () => {

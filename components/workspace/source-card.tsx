@@ -29,6 +29,11 @@ interface SourceCardProps {
   onRemove: (source: SourceSummary) => void;
 }
 
+/** Similar files often differ only at the end, so the middle is cut instead. */
+function shortenMiddle(name: string): string {
+  return name.length > 72 ? `${name.slice(0, 40).trimEnd()}\u2026${name.slice(-28).trimStart()}` : name;
+}
+
 export function SourceCard({
   source,
   now,
@@ -99,10 +104,10 @@ export function SourceCard({
           </div>
   
           <p
-            className="mt-1 truncate text-sm font-medium text-slate-900"
+            className="mt-1 break-words text-sm font-medium text-slate-900"
             title={source.name}
           >
-            {source.name}
+            {shortenMiddle(source.name)}
           </p>
   
           <p className="mt-0.5 text-xs text-slate-600">
@@ -115,7 +120,7 @@ export function SourceCard({
               : source.status === "queued"
               ? "Waiting to be processed"
               : partial
-              ? `${source.chunkCount} chunks saved. ${source.error ?? "Choose the same file to resume."}`
+              ? `${source.partsCompleted} of ${source.totalParts} parts are ready and can be used. Resume with the same file to process the rest.`
               : `Processing failed${partsLabel ? ` · ${partsLabel}` : ""}`}
           </p>
   
@@ -161,7 +166,14 @@ export function SourceCard({
             </div>
           ) : null}
   
-          {source.error ? (
+          {source.error && (partial || source.status === "ready") ? (
+            <details className="mt-1 text-xs text-slate-600">
+              <summary className="cursor-pointer py-1">
+                {partial ? "Why it stopped" : "The last update did not finish"}
+              </summary>
+              <p className="break-words">{source.error}</p>
+            </details>
+          ) : source.error ? (
             <p className="mt-2 rounded-md bg-red-50 px-3 py-2 text-sm text-red-800">
               {source.error}
             </p>
@@ -180,7 +192,7 @@ export function SourceCard({
           onClick={() => onRemove(source)}
           disabled={busy}
           title={`Remove ${source.name}`}
-          className="shrink-0 text-xs font-medium text-slate-600 transition-colors hover:text-red-700 disabled:cursor-not-allowed disabled:text-slate-300"
+          className="-mr-2 inline-flex min-h-8 shrink-0 items-center rounded px-2 text-xs font-medium text-slate-600 transition-colors pointer-coarse:min-h-11 hover:text-red-700 disabled:cursor-not-allowed disabled:text-slate-300"
         >
           {deleting ? (
             <>

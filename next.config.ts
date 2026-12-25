@@ -1,7 +1,46 @@
 import type { NextConfig } from "next";
 import { unpublishedRewrites } from "./lib/public/routing";
 
+const ENFORCED_CSP = [
+  "frame-ancestors 'none'",
+  "base-uri 'self'",
+  "object-src 'none'",
+].join("; ");
+
+// Report-only until the browser console stays clean on the live site. Scripts
+// keep 'unsafe-inline': pages are prerendered, so a per-request nonce cannot be
+// added to the inline scripts Next.js writes.
+const REPORT_ONLY_CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' https://apis.google.com https://media.ethicalads.io",
+  "style-src 'self' 'unsafe-inline' https://media.ethicalads.io",
+  "img-src 'self' data: blob: https:",
+  "font-src 'self' data:",
+  "connect-src 'self' https://*.googleapis.com https://*.supabase.co https://server.ethicalads.io",
+  "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com",
+  "worker-src 'self' blob:",
+  "form-action 'self'",
+  ENFORCED_CSP,
+].join("; ");
+
+const SECURITY_HEADERS = [
+  { key: "X-Content-Type-Options", value: "nosniff" },
+  { key: "X-Frame-Options", value: "DENY" },
+  { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+  {
+    key: "Permissions-Policy",
+    value: "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+  },
+  { key: "Content-Security-Policy", value: ENFORCED_CSP },
+  ...(process.env.NODE_ENV === "production"
+    ? [{ key: "Content-Security-Policy-Report-Only", value: REPORT_ONLY_CSP }]
+    : []),
+];
+
 const nextConfig: NextConfig = {
+  async headers() {
+    return [{ source: "/:path*", headers: SECURITY_HEADERS }];
+  },
   cacheComponents: true,
   // The dev-only route badge overlaps the workspace panes.
   devIndicators: false,
@@ -38,6 +77,7 @@ const nextConfig: NextConfig = {
   // `[projectId]` as a character class instead of a literal route segment.
   outputFileTracingIncludes: {
     // Guide and gallery pages read these files if they render on the server.
+    "/": ["./content/**/*"],
     "/guides/**": ["./content/guides/**/*"],
     "/gallery/**": ["./content/gallery/**/*"],
     "/sitemap.xml": ["./content/**/*"],

@@ -1,11 +1,8 @@
-import {
-  deleteImagePrefix,
-  projectImagePrefix,
-} from "@/lib/images/slide-image-storage";
 import { NextResponse, type NextRequest } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { ApiError, errorResponse, requireUserId } from "@/lib/firebase/api-auth";
 import { getAdminDb } from "@/lib/firebase/admin";
+import { deleteProject } from "@/lib/projects/delete-project";
 import { toProjectSummary } from "@/lib/projects/dto";
 import {
   CUSTOM_SLIDE_THEME_ID,
@@ -20,9 +17,9 @@ type RouteContext = {
   params: Promise<{ projectId: string }>;
 };
 
-async function getProjectRef(uid: string, projectId: string) {
-  const db = getAdminDb();
-  return db
+/** Reference only; unlike getProjectRef it does not check that the project exists. */
+function projectDocument(uid: string, projectId: string) {
+  return getAdminDb()
     .collection("users")
     .doc(uid)
     .collection("projects")
@@ -33,7 +30,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
   try {
     const uid = await requireUserId(request);
     const { projectId } = await context.params;
-    const snapshot = await (await getProjectRef(uid, projectId)).get();
+    const snapshot = await projectDocument(uid, projectId).get();
 
     if (!snapshot.exists) {
       throw new ApiError("Project not found.", 404);
@@ -67,7 +64,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       );
     }
 
-    const projectRef = await getProjectRef(uid, projectId);
+    const projectRef = projectDocument(uid, projectId);
     const snapshot = await projectRef.get();
 
     if (!snapshot.exists) {
@@ -116,28 +113,16 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
 
 export async function DELETE(request: NextRequest, context: RouteContext) {
   try {
-    const uid = await requireUserId(request);
+    const uid = await requireUserId(request, { checkRevoked: true });
     const { projectId } = await context.params;
-    const projectRef = await getProjectRef(uid, projectId);
+    const projectRef = projectDocument(uid, projectId);
     const snapshot = await projectRef.get();
 
     if (!snapshot.exists) {
       throw new ApiError("Project not found.", 404);
     }
 
-    const db = getAdminDb();
-    try {
-      await deleteImagePrefix(projectImagePrefix(projectId));
-    } catch (cleanupError) {
-      console.error(
-        JSON.stringify({
-          event: "project_image_cleanup_failed",
-          errorName:
-            cleanupError instanceof Error ? cleanupError.name : typeof cleanupError,
-        }),
-      );
-    }
-    await db.recursiveDelete(projectRef);
+    await deleteProject(projectRef);
     return NextResponse.json({ success: true, projectId });
   } catch (error) {
     return errorResponse(error);

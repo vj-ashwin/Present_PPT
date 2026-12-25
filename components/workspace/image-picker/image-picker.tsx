@@ -591,7 +591,7 @@ export function WikimediaImagePicker({
               <button
                 type="submit"
                 disabled={loading || !searchQuery.trim()}
-                className="rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
+                className="rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-600"
               >
                 {loading && results.length === 0 ? <Spinner className="h-4 w-4" /> : "Search"}
               </button>
@@ -772,7 +772,7 @@ export function WikimediaImagePicker({
               <button
                 type="submit"
                 disabled={stockLoading || !searchQuery.trim()}
-                className="rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
+                className="rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-600"
               >
                 {stockLoading ? <Spinner className="h-4 w-4" /> : "Search"}
               </button>
@@ -840,7 +840,7 @@ export function WikimediaImagePicker({
               <button
                 type="submit"
                 disabled={googleLoading || !searchQuery.trim()}
-                className="rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
+                className="rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-600"
               >
                 {googleLoading ? <Spinner className="h-4 w-4" /> : "Search"}
               </button>
@@ -921,7 +921,7 @@ export function WikimediaImagePicker({
           type="button"
           onClick={() => void handleConfirm()}
           disabled={!canConfirm}
-          className="rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
+          className="rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-600"
         >
           {activeTab === "url"
             ? "Attach pasted image"

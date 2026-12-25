@@ -39,6 +39,9 @@ import { SlideItem } from "./slide-item";
 interface OutlineTabProps {
   projectId: string;
   projectSubject?: string;
+  /** Source names by ID, for readable citations. */
+  /** Null until the sources are loaded. */
+  sourceNames: Record<string, string> | null;
   outline: OutlineWithMeta | null;
   onApprove?: () => void;
   onOutlineChange?: (outline: OutlineWithMeta | null) => void;
@@ -47,13 +50,29 @@ interface OutlineTabProps {
   onQuotaRefresh?: () => void;
 }
 
-function formatCitation(citation: { sourceId: string; location: { kind: string; page?: number; seconds?: number; url?: string }; headingPath: string[] }): string {
-  let loc = "";
-  if (citation.location.kind === "page") loc = `p.${citation.location.page}`;
-  else if (citation.location.kind === "timestamp") loc = `${citation.location.seconds}s`;
-  else if (citation.location.kind === "url") loc = citation.location.url ?? "";
-  const heading = citation.headingPath.length ? ` › ${citation.headingPath.join(" › ")}` : "";
-  return `${citation.sourceId.slice(0, 8)} ${loc}${heading}`;
+function formatCitation(
+  citation: SlideOutline["sourceCitations"][number],
+  sourceNames: Record<string, string> | null,
+): string {
+  const { location, headingPath, sourceId } = citation;
+  const place =
+    location.kind === "page"
+      ? `p. ${location.page}`
+      : location.kind === "timestamp"
+        ? formatTimestamp(location.seconds)
+        : location.url.startsWith("file://")
+          ? ""
+          : location.url;
+  // The ID is only useful once the source itself is gone.
+  const name = sourceNames
+    ? (sourceNames[sourceId] ?? `Removed source ${sourceId.slice(0, 8)}`)
+    : "Source";
+  return [name, place, headingPath.join(" > ")].filter(Boolean).join(", ");
+}
+
+function formatTimestamp(seconds: number): string {
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
 }
 
 function moveSlide(slides: SlideOutline[], fromIndex: number, toIndex: number): SlideOutline[] {
@@ -87,7 +106,7 @@ function outlineEditSignature(outline: OutlineWithMeta | null): string {
   });
 }
 
-export const OutlineTab = ({ projectId, projectSubject, outline, onApprove, onOutlineChange, onHistoryChange, quota, onQuotaRefresh }: OutlineTabProps) => {
+export const OutlineTab = ({ projectId, projectSubject, sourceNames, outline, onApprove, onOutlineChange, onHistoryChange, quota, onQuotaRefresh }: OutlineTabProps) => {
   const router = useRouter();
   const outlineGate = quotaActionGate(quota, "outline");
 
@@ -406,7 +425,7 @@ export const OutlineTab = ({ projectId, projectSubject, outline, onApprove, onOu
           <button
             onClick={handleGenerate}
             disabled={generating || outlineGate.blocked}
-            className="inline-flex items-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
+            className="inline-flex items-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-600"
           >
             {generating ? (
               <Spinner />
@@ -456,7 +475,7 @@ export const OutlineTab = ({ projectId, projectSubject, outline, onApprove, onOu
             <button
               onClick={handleApprove}
               disabled={approving}
-              className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-emerald-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-slate-400 sm:w-auto"
+              className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-emerald-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-600 sm:w-auto"
             >
               {approving ? <Spinner className="h-3.5 w-3.5" /> : "Approve Outline"}
             </button>
@@ -512,7 +531,7 @@ export const OutlineTab = ({ projectId, projectSubject, outline, onApprove, onOu
               canMoveUp={index > 0}
               canMoveDown={index < outline.slides.length - 1}
               canDelete={outline.slides.length > 1}
-              formatCitation={formatCitation}
+              formatCitation={(citation) => formatCitation(citation, sourceNames)}
               projectId={projectId}
               projectSubject={projectSubject}
               onSlideUpdate={updateSlide}
@@ -557,7 +576,7 @@ export const OutlineTab = ({ projectId, projectSubject, outline, onApprove, onOu
             onClick={handleSaveEdits}
             disabled={!isDirty || saving}
             title={!isDirty ? "No unsaved changes" : undefined}
-            className="inline-flex items-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
+            className="inline-flex items-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-600"
           >
             {saving ? <Spinner /> : "Save Edits"}
           </button>

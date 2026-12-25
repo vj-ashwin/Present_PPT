@@ -33,7 +33,12 @@ import {
 } from "@/lib/slides/boxes";
 import type { SlideBox } from "@/lib/validation/slide-schema";
 import { SlideEditorForm } from "./slide-editor-form";
-import { useSlideImage } from "./use-slide-image";
+import {
+  useSlideImage,
+  type RunDeckChange,
+  type SlideImageBody,
+} from "./use-slide-image";
+import { useStoreRemoteImages } from "./use-store-remote-images";
 import { useDeckExport } from "./use-deck-export";
 import { ExportProgressBar } from "./export-progress-bar";
 import { isEditableTarget } from "@/lib/images/client-image";
@@ -71,6 +76,8 @@ interface SlidesTabProps {
   progressNow: number;
   quota?: QuotaSnapshot | null;
   onQuotaRefresh?: () => void;
+  /** Loads the stored deck again after another tab changed it. */
+  onReloadDeck: () => Promise<void>;
 }
 
 interface SavedSnapshot {
@@ -108,6 +115,10 @@ function slideEditSignature(slide: Slide): unknown {
   };
 }
 
+function deckKey(deck: DeckWithMeta | null): string {
+  return deck ? `${deck.versionId}:${deck.revision ?? 0}` : "";
+}
+
 function deckEditSignature(deck: DeckWithMeta | null): string {
   if (!deck) return "";
   return JSON.stringify({
@@ -116,6 +127,31 @@ function deckEditSignature(deck: DeckWithMeta | null): string {
     subtitle: deck.subtitle ?? null,
     slides: deck.slides.map(slideEditSignature),
   });
+}
+
+const HELP_SEEN_KEY = "present_ppt_editor_help_seen";
+
+/** Editing instructions, shown until the first edit in this browser. */
+function useEditorHelp(): [boolean, () => void] {
+  const [visible, setVisible] = useState(() => {
+    try {
+      return (
+        typeof window !== "undefined" &&
+        localStorage.getItem(HELP_SEEN_KEY) !== "1"
+      );
+    } catch {
+      return true;
+    }
+  });
+  const dismiss = useCallback(() => {
+    setVisible(false);
+    try {
+      localStorage.setItem(HELP_SEEN_KEY, "1");
+    } catch {
+      // Without storage the hint simply returns on the next visit.
+    }
+  }, []);
+  return [visible, dismiss];
 }
 
 export function SlidesTab({
@@ -135,6 +171,7 @@ export function SlidesTab({
   progressNow,
   quota,
   onQuotaRefresh,
+  onReloadDeck,
 }: SlidesTabProps) {
   const router = useRouter();
   const regenGate = quotaActionGate(quota, "regen");
@@ -179,11 +216,25 @@ export function SlidesTab({
     setSavedSnapshot(snapshot);
   }, []);
 
+  // The stored revision this tab last saw. Local edits keep the revision the
+  // deck was loaded with, so a different one means the deck was loaded again.
+  const revisionRef = useRef(deck?.revision ?? 0);
+  const loadedKeyRef = useRef(deckKey(deck));
+  const [conflictRevision, setConflictRevision] = useState<number | null>(null);
+  const [reloading, setReloading] = useState(false);
+
   useEffect(() => {
-    if (!deck) return;
-    if (savedRef.current.versionId === deck.versionId) return;
+    if (!deck || loadedKeyRef.current === deckKey(deck)) return;
+    loadedKeyRef.current = deckKey(deck);
+    revisionRef.current = deck.revision ?? 0;
     markSaved(deck);
   }, [deck, markSaved]);
+
+  // Skipping a revision means another tab saved in between. Keeping the old
+  // number lets the next save report that conflict.
+  const adoptRevision = useCallback((revision: number | undefined) => {
+    if (revision === revisionRef.current + 1) revisionRef.current = revision;
+  }, []);
 
   const selectedSlide = deck?.slides.find((slide) => slide.id === selectedSlideId) ?? deck?.slides[0] ?? null;
 
@@ -194,11 +245,14 @@ export function SlidesTab({
     });
   }, []);
 
+  const [showHelp, dismissHelp] = useEditorHelp();
+
   const updateSlide = useCallback(
     (slideId: string, patch: Partial<Slide>) => {
       const current = latestDeckRef.current;
       if (!current) return;
 
+      dismissHelp();
       historyRef.current = pushHistory(historyRef.current, current, slideId);
       syncHistorySize();
 
@@ -217,7 +271,35 @@ export function SlidesTab({
       latestDeckRef.current = next;
       onDeckChange(next);
     },
-    [onDeckChange, syncHistorySize],
+    [dismissHelp, onDeckChange, syncHistorySize],
+  );
+
+  // The server already holds this change, so it is neither an edit to undo nor
+  // something to save again.
+  const applyStoredImage = useCallback(
+    (slideId: string, storedImage: Slide["storedImage"]) => {
+      const current = latestDeckRef.current;
+      if (!current) return;
+      const wasSaved = savedRef.current.signature === deckEditSignature(current);
+      const next: DeckWithMeta = {
+        ...current,
+        slides: current.slides.map((slide) =>
+          slide.id === slideId
+            ? {
+                ...slide,
+                storedImage,
+                image: undefined,
+                visualPreference: "image",
+                visual: { activeMode: "image" },
+              }
+            : slide,
+        ),
+      };
+      latestDeckRef.current = next;
+      onDeckChange(next);
+      if (wasSaved) markSaved(next);
+    },
+    [markSaved, onDeckChange],
   );
 
   const applyHistoryStep = useCallback(
@@ -241,18 +323,11 @@ export function SlidesTab({
   );
 
   // A different deck version (regeneration, history restore) starts fresh.
-  const deckVersionId = deck?.versionId ?? null;
+  const loadedDeckKey = deckKey(deck);
   useEffect(() => {
     historyRef.current = emptyHistory();
     syncHistorySize();
-  }, [deckVersionId, syncHistorySize]);
-
-  const slideImage = useSlideImage(
-    projectId,
-    selectedSlide?.id ?? null,
-    updateSlide,
-    () => router.replace("/signin"),
-  );
+  }, [loadedDeckKey, syncHistorySize]);
 
   const performSave = useCallback(async (): Promise<boolean> => {
     const current = latestDeckRef.current;
@@ -273,14 +348,18 @@ export function SlidesTab({
     setSaveError(null);
 
     try {
-      await apiFetch(`/api/projects/${projectId}/slides`, {
+      const response = await apiFetch(`/api/projects/${projectId}/slides`, {
         method: "PUT",
         body: JSON.stringify({
           action: "save-edits",
+          revision: revisionRef.current,
           deck: current,
         }),
       });
+      const body = (await response.json()) as { revision?: number };
 
+      adoptRevision(body.revision);
+      setConflictRevision(null);
       markSaved(current);
       return true;
     } catch (error) {
@@ -288,19 +367,69 @@ export function SlidesTab({
         router.replace("/signin");
         return false;
       }
+      if (error instanceof ApiClientError && error.code === "DECK_CONFLICT") {
+        const stored = (error.body as { revision?: unknown }).revision;
+        setConflictRevision(typeof stored === "number" ? stored : 0);
+        return false;
+      }
       setSaveError(error instanceof Error ? error.message : "Autosave failed. Try again.");
       return false;
     } finally {
       setSaving(false);
     }
-  }, [markSaved, projectId, router]);
+  }, [adoptRevision, markSaved, projectId, router]);
 
-  const saveQueueRef = useRef<Promise<boolean>>(Promise.resolve(true));
-  const saveCurrentDeck = useCallback((): Promise<boolean> => {
-    const run = saveQueueRef.current.then(performSave, performSave);
-    saveQueueRef.current = run.catch(() => false);
+  // Every request that changes the stored deck waits its turn here, so each one
+  // sees the revision left by the one before.
+  const queueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const enqueue = useCallback(<T,>(task: () => Promise<T>): Promise<T> => {
+    const run = queueRef.current.then(task, task);
+    queueRef.current = run.catch(() => undefined);
     return run;
-  }, [performSave]);
+  }, []);
+  const saveCurrentDeck = useCallback(
+    () => enqueue(performSave),
+    [enqueue, performSave],
+  );
+  const runDeckChange: RunDeckChange = useCallback(
+    <T extends { revision?: number }>(request: () => Promise<Response>) =>
+      enqueue(async () => {
+        const body = (await (await request()).json()) as T;
+        adoptRevision(body.revision);
+        return body;
+      }),
+    [adoptRevision, enqueue],
+  );
+
+  const slideImage = useSlideImage(
+    projectId,
+    selectedSlide?.id ?? null,
+    updateSlide,
+    () => router.replace("/signin"),
+    runDeckChange,
+  );
+
+  const reloadDeck = async () => {
+    setReloading(true);
+    setSaveError(null);
+    try {
+      await onReloadDeck();
+      setConflictRevision(null);
+    } catch (error) {
+      setSaveError(
+        error instanceof Error ? error.message : "The deck could not be reloaded.",
+      );
+    } finally {
+      setReloading(false);
+    }
+  };
+
+  const keepLocalDeck = () => {
+    if (conflictRevision === null) return;
+    revisionRef.current = conflictRevision;
+    setConflictRevision(null);
+    void saveCurrentDeck();
+  };
 
   const currentSignature = deckEditSignature(deck);
   const isDirty =
@@ -309,14 +438,30 @@ export function SlidesTab({
     currentSignature !== savedSnapshot.signature;
 
   useEffect(() => {
-    if (!active || !deck || !isDirty) return;
+    if (!active || !deck || !isDirty || conflictRevision !== null) return;
 
     const timer = setTimeout(() => {
       void saveCurrentDeck();
     }, AUTOSAVE_DELAY_MS);
 
     return () => clearTimeout(timer);
-  }, [active, isDirty, deck, saveCurrentDeck]);
+  }, [active, conflictRevision, isDirty, deck, saveCurrentDeck]);
+
+  useEffect(() => {
+    if (!isDirty) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [isDirty]);
+
+  useStoreRemoteImages({
+    projectId,
+    deck,
+    enabled: active && !isDirty && conflictRevision === null,
+    latestDeckRef,
+    runDeckChange,
+    onStored: applyStoredImage,
+  });
 
   const wasActiveRef = useRef(active);
   useEffect(() => {
@@ -383,6 +528,7 @@ export function SlidesTab({
 
   const [selectedBoxId, setSelectedBoxId] = useState<string | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+  const [pickerSlideId, setPickerSlideId] = useState<string | null>(null);
   const [moveNotice, setMoveNotice] = useState<string | null>(null);
 
   const handleDeleteBox = (boxId: string) => {
@@ -436,10 +582,11 @@ export function SlidesTab({
       const form = new FormData();
       form.set("file", new File([blob], "moved-image", { type: stored.contentType }));
       form.set("source", "upload");
-      const response = await apiFetch(targetEndpoint, { method: "POST", body: form });
-      const body = (await response.json()) as { slide?: Slide };
+      const body = await runDeckChange<SlideImageBody>(() =>
+        apiFetch(targetEndpoint, { method: "POST", body: form }),
+      );
       if (!body.slide) throw new Error("The server returned no slide.");
-      await apiFetch(sourceEndpoint, { method: "DELETE" });
+      await runDeckChange(() => apiFetch(sourceEndpoint, { method: "DELETE" }));
       const slot = boxesForSlide(source).find((box) => box.kind === "visual");
       updateSlide(target.id, {
         storedImage: body.slide.storedImage,
@@ -531,21 +678,24 @@ export function SlidesTab({
         return;
       }
 
-      const response = await apiFetch(`/api/projects/${projectId}/slides`, {
-        method: "PUT",
-        body: JSON.stringify({
-          action: "regenerate-slide",
-          slideId: targetId,
-          instruction: instruction.trim(),
-        }),
+      const data = await enqueue(async () => {
+        const response = await apiFetch(`/api/projects/${projectId}/slides`, {
+          method: "PUT",
+          body: JSON.stringify({
+            action: "regenerate-slide",
+            slideId: targetId,
+            instruction: instruction.trim(),
+          }),
+        });
+        const body = (await response.json()) as {
+          deck?: unknown;
+          provider?: string;
+          model?: string;
+          passagesUsed?: number;
+        };
+        adoptRevision((body.deck as { revision?: number } | undefined)?.revision);
+        return body;
       });
-
-      const data = (await response.json()) as {
-        deck?: unknown;
-        provider?: string;
-        model?: string;
-        passagesUsed?: number;
-      };
 
       const parsed = SlideDeckSchema.safeParse(data.deck);
       if (!parsed.success) {
@@ -578,7 +728,9 @@ export function SlidesTab({
 
       latestDeckRef.current = next;
       onDeckChange(next);
-      markSaved(next);
+      // Edits made to other slides meanwhile are not stored yet, so compare
+      // against what the server returned.
+      markSaved({ ...latest, slides: parsed.data.slides });
       setInstruction("");
 
       const providerLabel =
@@ -691,52 +843,55 @@ export function SlidesTab({
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <div className="border-b border-slate-200 bg-white px-4 py-2">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <p className="text-sm text-slate-600">
-              {selectedSlide ? (
-                <>
-                  Slide {selectedSlide.order + 1} of {deck.slides.length}
-                </>
-              ) : (
-                "Select a slide"
-              )}
-            </p>
-
-            <ThemeControls
-              projectId={projectId}
-              themeId={themeId}
-              customTheme={customTheme}
-              onThemeChange={onThemeChange}
-            />
-
-            <div className="ml-auto flex items-center gap-2">
-              <>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => applyHistoryStep("undo")}
-                    disabled={historySize.undo === 0}
-                    aria-label="Undo"
-                    title="Undo (Ctrl+Z)"
-                  >
-                    Undo
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => applyHistoryStep("redo")}
-                    disabled={historySize.redo === 0}
-                    aria-label="Redo"
-                    title="Redo (Ctrl+Y)"
-                  >
-                    Redo
-                  </Button>
-                </>
+          <ThemeControls
+            projectId={projectId}
+            themeId={themeId}
+            customTheme={customTheme}
+            onThemeChange={onThemeChange}
+            leading={
+              <p className="shrink-0 pr-1 text-sm text-slate-600 max-xl:hidden">
+                {selectedSlide
+                  ? `Slide ${selectedSlide.order + 1} of ${deck.slides.length}`
+                  : "Select a slide"}
+              </p>
+            }
+          >
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={handleAddTextBox}
+              disabled={!selectedSlide}
+            >
+              + Text box
+            </Button>
+            <div className="ml-auto flex shrink-0 items-center gap-2 max-xl:order-first max-xl:ml-0">
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => applyHistoryStep("undo")}
+                disabled={historySize.undo === 0}
+                aria-label="Undo"
+                title="Undo (Ctrl+Z)"
+              >
+                Undo
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => applyHistoryStep("redo")}
+                disabled={historySize.redo === 0}
+                aria-label="Redo"
+                title="Redo (Ctrl+Y)"
+              >
+                Redo
+              </Button>
               {saving ? (
                 <span className="flex items-center gap-1.5 text-xs text-slate-600">
                   <Spinner className="h-3.5 w-3.5" />
                   Saving…
                 </span>
+              ) : conflictRevision !== null ? (
+                <StatusChip tone="error">Not saved</StatusChip>
               ) : saveError ? (
                 <StatusChip tone="error">Autosave failed</StatusChip>
               ) : isDirty ? (
@@ -745,22 +900,40 @@ export function SlidesTab({
                 <StatusChip tone="success">Saved</StatusChip>
               )}
             </div>
-          </div>
+          </ThemeControls>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          <div className="space-y-4 p-4">
-            {slideGeneration && (
-              <div
-                role="status"
-                className="rounded-md border border-emerald-200 bg-emerald-50 px-4 py-3"
+        {conflictRevision !== null || saveError ? (
+          <div className="space-y-2 border-b border-slate-200 bg-white px-4 py-2">
+            {conflictRevision !== null ? (
+              <Alert
+                tone="warning"
+                action={
+                  <span className="flex flex-wrap gap-x-4 gap-y-1">
+                    <button
+                      type="button"
+                      onClick={() => void reloadDeck()}
+                      disabled={reloading}
+                      className="font-medium underline underline-offset-4 disabled:opacity-60"
+                    >
+                      Reload the other version
+                    </button>
+                    <button
+                      type="button"
+                      onClick={keepLocalDeck}
+                      disabled={reloading}
+                      className="font-medium underline underline-offset-4 disabled:opacity-60"
+                    >
+                      Keep mine
+                    </button>
+                  </span>
+                }
               >
-                <SlideGenerationProgressView
-                  progress={slideGeneration}
-                  now={progressNow}
-                />
-              </div>
-            )}
+                This deck was changed in another tab or window, so your latest
+                edits are not saved. Reloading discards them; keeping yours
+                replaces the other changes.
+              </Alert>
+            ) : null}
 
             {saveError && (
               <Alert
@@ -777,6 +950,22 @@ export function SlidesTab({
               >
                 {saveError}
               </Alert>
+            )}
+          </div>
+        ) : null}
+
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <div className="space-y-4 p-4">
+            {slideGeneration && (
+              <div
+                role="status"
+                className="rounded-md border border-emerald-200 bg-emerald-50 px-4 py-3"
+              >
+                <SlideGenerationProgressView
+                  progress={slideGeneration}
+                  now={progressNow}
+                />
+              </div>
             )}
 
             {selectedSlide ? (
@@ -801,24 +990,15 @@ export function SlidesTab({
                   </div>
                 ) : null}
 
-                <p className="text-xs text-slate-500">
-                  Click text to edit it. Changes save automatically.
-                </p>
+                {showHelp ? (
+                  <p className="text-xs text-slate-500">
+                    Click text to edit it. Drag a box to move it, drag its
+                    handles to resize it, or drop it on another slide in the
+                    list. Changes save automatically.
+                  </p>
+                ) : null}
 
                 <>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={handleAddTextBox}
-                        className="rounded-md border border-slate-300 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
-                      >
-                        + Text box
-                      </button>
-                      <span className="text-xs text-slate-500">
-                        Drag to move, drag handles to resize. Drop a box on a
-                        slide in the list to move it there.
-                      </span>
-                    </div>
                     {moveNotice ? (
                       <p role="status" className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
                         {moveNotice}
@@ -835,6 +1015,8 @@ export function SlidesTab({
                       onHoverSlide={setDropTargetId}
                       onDropOnSlide={handleDropOnSlide}
                       onDeleteBox={handleDeleteBox}
+                      onReplaceImage={() => setPickerSlideId(selectedSlide.id)}
+                      deckTitle={deck.title}
                     />
                   </>
 
@@ -845,6 +1027,10 @@ export function SlidesTab({
                     slide={selectedSlide}
                     onChange={handleSlideChange}
                     imageController={slideImage}
+                    showImagePicker={pickerSlideId === selectedSlide.id}
+                    onShowImagePicker={(show) =>
+                      setPickerSlideId(show ? selectedSlide.id : null)
+                    }
                   />
 
 <SlideRegeneratePanel

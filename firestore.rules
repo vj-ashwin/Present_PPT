@@ -6,17 +6,19 @@ service cloud.firestore {
       return request.auth != null && request.auth.uid == uid;
     }
 
-    // User profile document. Only the signed-in owner can read or write it.
+    // User profile document (preferences). Written only by server routes.
     match /users/{uid} {
-      allow read, write: if isOwner(uid);
+      allow read: if isOwner(uid);
+      allow write: if false;
     }
 
-    // Project metadata. Only the owner can read or write it.
-    // Sources and chunks are nested below this document and are intentionally
-    // closed to clients: every write goes through a verified server route that
-    // checks ownership before using the Admin SDK.
+    // Project metadata is readable by its owner. Writes are server-only because
+    // the server relies on fields such as imageStorageBytes. Sources and chunks
+    // are nested below this document and stay closed to clients: every change
+    // goes through a verified server route that checks ownership first.
     match /users/{uid}/projects/{projectId} {
-      allow read, write: if isOwner(uid);
+      allow read: if isOwner(uid);
+      allow write: if false;
     }
 
     // Source status documents hold metadata only (name, status, progress), so

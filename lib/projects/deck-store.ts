@@ -1,20 +1,11 @@
 import "server-only";
 
+import { FieldValue, type DocumentReference } from "firebase-admin/firestore";
 import { getAdminDb } from "@/lib/firebase/admin";
+import { ApiError } from "@/lib/firebase/api-auth";
 import type { SlideDeck } from "@/lib/validation/slide-schema";
 
 const ACTIVE_DECK_ID = "active";
-
-async function toIsoString(value: unknown): Promise<string | null> {
-  if (!value || typeof value !== "object" || !("toDate" in value)) {
-    return null;
-  }
-  const toDate = (value as { toDate?: unknown }).toDate;
-  if (typeof toDate === "function") {
-    return (toDate as () => Date).call(value).toISOString();
-  }
-  return null;
-}
 
 export async function loadActiveDeck(
   uid: string,
@@ -133,4 +124,127 @@ export async function loadActiveDeck(
   };
 
   return deck;
+}
+
+type DeckData = Record<string, unknown>;
+
+export interface ActiveDeckRecord {
+  versionId: string;
+  revision: number;
+  data: DeckData;
+}
+
+/** The deck changed after the caller loaded it. */
+export class DeckConflictError extends Error {
+  readonly code = "DECK_CONFLICT";
+
+  constructor(readonly revision: number) {
+    super(
+      "This deck was changed in another tab or window. Reload it, or keep your version.",
+    );
+    this.name = "DeckConflictError";
+  }
+}
+
+/** Decks saved before revisions existed count as revision 0. */
+export function readRevision(data: DeckData | undefined): number {
+  const value = data?.revision;
+  return typeof value === "number" && Number.isInteger(value) && value >= 0
+    ? value
+    : 0;
+}
+
+function toRecord(data: DeckData): ActiveDeckRecord {
+  return {
+    versionId:
+      typeof data.versionId === "string" && data.versionId.trim()
+        ? data.versionId
+        : ACTIVE_DECK_ID,
+    revision: readRevision(data),
+    data,
+  };
+}
+
+/** Stored so the version list never has to read whole decks. */
+function slideCountOf(data: DeckData): number {
+  return Array.isArray(data.slides) ? data.slides.length : 0;
+}
+
+/**
+ * The only way to change the active deck. The change is applied to the deck as
+ * it is inside the transaction, so parallel edits never overwrite each other,
+ * and the matching version document stays in step.
+ *
+ * `expectedRevision` is for callers that replace whole slides from their own
+ * copy: a newer stored deck then raises DeckConflictError.
+ *
+ * `keepRevision` is for upkeep the teacher did not ask for, which must not look
+ * like an edit to other open tabs.
+ */
+export async function updateActiveDeck(
+  projectRef: DocumentReference,
+  change: (active: ActiveDeckRecord) => DeckData,
+  options: { expectedRevision?: number; keepRevision?: boolean } = {},
+): Promise<ActiveDeckRecord> {
+  const decks = projectRef.collection("decks");
+  const activeRef = decks.doc(ACTIVE_DECK_ID);
+
+  return getAdminDb().runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(activeRef);
+    const data = snapshot.data();
+    if (!snapshot.exists || !data || !Array.isArray(data.slides)) {
+      throw new ApiError("No active deck found. Generate one first.", 404);
+    }
+    const active = toRecord(data);
+    if (
+      options.expectedRevision !== undefined &&
+      options.expectedRevision !== active.revision
+    ) {
+      throw new DeckConflictError(active.revision);
+    }
+
+    const revision = active.revision + (options.keepRevision ? 0 : 1);
+    const changed = change(active);
+    const next = {
+      ...changed,
+      slideCount: slideCountOf(changed),
+      versionId: active.versionId,
+      revision,
+      updatedAt: FieldValue.serverTimestamp(),
+    };
+    if (active.versionId !== ACTIVE_DECK_ID) {
+      transaction.set(decks.doc(active.versionId), next);
+    }
+    transaction.set(activeRef, next);
+    return { versionId: active.versionId, revision, data: next };
+  });
+}
+
+/**
+ * Makes another deck active. The revision keeps rising, so a tab still holding
+ * the previous deck gets a conflict instead of overwriting the new one.
+ */
+export async function activateDeck(
+  projectRef: DocumentReference,
+  versionId: string,
+  deck: DeckData,
+  options: { createVersion?: boolean } = {},
+): Promise<ActiveDeckRecord> {
+  const decks = projectRef.collection("decks");
+  const activeRef = decks.doc(ACTIVE_DECK_ID);
+
+  return getAdminDb().runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(activeRef);
+    const revision = readRevision(snapshot.data()) + 1;
+    const next = {
+      ...deck,
+      slideCount: slideCountOf(deck),
+      versionId,
+      revision,
+      updatedAt: FieldValue.serverTimestamp(),
+    };
+    if (options.createVersion) transaction.set(decks.doc(versionId), next);
+    transaction.set(activeRef, next);
+    return { versionId, revision, data: next };
+  });
 }

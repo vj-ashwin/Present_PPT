@@ -103,14 +103,14 @@ export default function ProjectsPage() {
 
   if (authLoading || loading) {
     return (
-      <main className="mx-auto flex min-h-[calc(100dvh-3.5rem)] max-w-3xl items-center justify-center px-6">
+      <div className="mx-auto flex min-h-[calc(100dvh-3.5rem)] max-w-3xl items-center justify-center px-6">
         <LoadingState label="Loading projects…" />
-      </main>
+      </div>
     );
   }
 
   return (
-    <main className="mx-auto max-w-5xl px-6 py-12">
+    <div className="mx-auto max-w-5xl px-6 py-12">
       <ConfirmDialog
         open={pendingDelete !== null}
         title="Delete project"
@@ -212,6 +212,6 @@ export default function ProjectsPage() {
           ))}
         </ul>
       )}
-    </main>
+    </div>
   );
 }

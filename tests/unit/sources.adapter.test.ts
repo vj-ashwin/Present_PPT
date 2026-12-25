@@ -1,4 +1,10 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
+
+const fetchMocks = vi.hoisted(() => ({ publicFetch: vi.fn() }));
+vi.mock("@/lib/security/public-fetch", () => fetchMocks);
+vi.mock("node:dns/promises", () => ({
+  lookup: async () => [{ address: "93.184.216.34" }],
+}));
 import JSZip from "jszip";
 import { PDFDocument, StandardFonts } from "pdf-lib";
 import type { NormalizedChunk, SourceAdapter, SourceInput } from "@/lib/sources/types";
@@ -209,18 +215,15 @@ describe("chunkPlainText", () => {
   });
 
   it("returns a clear error when an article has no readable text", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(
-        async () =>
-          new Response(
-            "<!doctype html><html><head><title>Empty</title></head><body><script>render()</script></body></html>",
-            {
-              status: 200,
-              headers: { "content-type": "text/html; charset=utf-8" },
-            },
-          ),
-      ),
+    fetchMocks.publicFetch.mockImplementation(
+      async () =>
+        new Response(
+          "<!doctype html><html><head><title>Empty</title></head><body><script>render()</script></body></html>",
+          {
+            status: 200,
+            headers: { "content-type": "text/html; charset=utf-8" },
+          },
+        ),
     );
 
     await expect(

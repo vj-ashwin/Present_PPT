@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   boxesForSlide,
   clampRect,
+  columnItems,
+  columnPatch,
   defaultBoxes,
   planDiagramMove,
   planTextBoxMove,
@@ -52,6 +54,20 @@ describe("slide boxes", () => {
     expect(plan.source.bullets).toEqual([]);
     const moved = plan.target.boxes!.find((b) => b.kind === "text")!;
     expect(moved.bullets).toEqual(["one", "two"]);
+  });
+
+  it("splits bullets over empty columns and keeps them when one is edited", () => {
+    const two = slide({ layout: "TwoColumn", bullets: ["a", "b", "c"] });
+    expect(columnItems(two)).toEqual({ left: ["a", "b"], right: ["c"] });
+    const edited = { ...two, ...columnPatch(two, "left", ["a2", "b"]) };
+    expect(columnItems(edited)).toEqual({ left: ["a2", "b"], right: ["c"] });
+    expect(edited.bullets).toEqual([]);
+  });
+
+  it("does not bring a moved column back", () => {
+    const two = slide({ layout: "TwoColumn", bullets: ["a", "b"] });
+    const plan = planTextBoxMove(two, slide({ id: "s2", order: 1 }), "left")!;
+    expect(columnItems({ ...two, ...plan.source })).toEqual({ left: [], right: ["b"] });
   });
 
   it("moves a diagram and clears it from the source", () => {

@@ -22,8 +22,8 @@ insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_typ
 values (
   'present-ppt-assets',
   'present-ppt-assets',
-  true,
-  10485760, -- 10 MB per file limit
+  false, -- private: the app shows files through short-lived signed links
+  52428800, -- 50 MB per file: large exports are downloaded from here
   array[
     'image/png',
     'image/jpeg',
@@ -32,13 +32,9 @@ values (
     'application/vnd.openxmlformats-officedocument.presentationml.presentation'
   ]
 )
-on conflict (id) do nothing;
+on conflict (id) do update
+  set public = false, file_size_limit = excluded.file_size_limit;
 
--- Public read of objects in the bucket. Uploads and deletes go through the
--- Next.js server using SUPABASE_SECRET_KEY, which bypasses RLS.
+-- No storage policy is needed. The Next.js server uses SUPABASE_SECRET_KEY,
+-- which bypasses RLS; everyone else is denied. This removes the old open policy.
 drop policy if exists "Allow public read on present-ppt-assets" on storage.objects;
-create policy "Allow public read on present-ppt-assets"
-on storage.objects
-for select
-to public
-using (bucket_id = 'present-ppt-assets');

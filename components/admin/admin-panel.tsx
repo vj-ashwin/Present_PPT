@@ -552,14 +552,14 @@ export function AdminPanel() {
 
   if (loading || !user) {
     return (
-      <main className="mx-auto max-w-5xl px-4 py-8">
+      <div className="mx-auto max-w-5xl px-4 py-8">
         <LoadingState label="Loading admin." />
-      </main>
+      </div>
     );
   }
 
   return (
-    <main className="mx-auto max-w-5xl space-y-6 px-4 py-8">
+    <div className="mx-auto max-w-5xl space-y-6 px-4 py-8">
       <header>
         <h1 className="text-xl font-semibold text-slate-900">Admin</h1>
         <p className="text-sm text-slate-600">
@@ -587,6 +587,6 @@ export function AdminPanel() {
       {tab === "users" ? <Users /> : null}
       {tab === "logs" ? <Logs /> : null}
       {tab === "audit" ? <Audit /> : null}
-    </main>
+    </div>
   );
 }

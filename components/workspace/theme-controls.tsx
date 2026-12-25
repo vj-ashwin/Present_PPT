@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -22,6 +22,9 @@ interface ThemeControlsProps {
   themeId: string;
   customTheme: SlideTheme | null;
   onThemeChange: (themeId: string, customTheme: SlideTheme | null) => void;
+  /** Other toolbar controls, shown in the same row. */
+  leading?: ReactNode;
+  children?: ReactNode;
 }
 
 const firstFamily = (stack: string) =>
@@ -54,6 +57,8 @@ export function ThemeControls({
   themeId,
   customTheme,
   onThemeChange,
+  leading,
+  children,
 }: ThemeControlsProps) {
   const router = useRouter();
   const fileRef = useRef<HTMLInputElement>(null);
@@ -161,9 +166,11 @@ export function ThemeControls({
   };
 
   return (
-    <div className="contents">
-      <div className="flex flex-wrap items-center gap-2">
-        <label htmlFor="slide-theme-select" className="whitespace-nowrap text-xs text-slate-600">
+    <div className="flex w-full flex-wrap gap-2">
+      {/* One scrollable row on compact screens keeps the slide in view. */}
+      <div className="flex w-full items-center gap-2 overflow-x-auto whitespace-nowrap max-xl:[scrollbar-width:none] xl:flex-wrap xl:overflow-visible">
+        {leading}
+        <label htmlFor="slide-theme-select" className="whitespace-nowrap text-xs text-slate-600 max-xl:sr-only">
           Theme
         </label>
         <select
@@ -180,7 +187,7 @@ export function ThemeControls({
             void persistTheme(next);
           }}
           disabled={saving}
-          className="min-w-[11rem] max-w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200 disabled:opacity-50"
+          className="min-w-[8.5rem] max-w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200 disabled:opacity-50"
         >
           {options.map((theme) => (
             <option key={theme.id} value={theme.id}>
@@ -188,7 +195,9 @@ export function ThemeControls({
             </option>
           ))}
         </select>
-        <ThemeSwatches theme={activeTheme} />
+        <span className="hidden shrink-0 xl:inline-flex">
+          <ThemeSwatches theme={activeTheme} />
+        </span>
         {saving ? <Spinner className="h-3.5 w-3.5" /> : null}
         <Button
           size="sm"
@@ -210,6 +219,7 @@ export function ThemeControls({
           disabled={importing}
           aria-label="Import .pptx theme file"
         />
+        {children}
       </div>
 
       {pending ? (

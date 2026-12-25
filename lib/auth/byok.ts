@@ -28,7 +28,7 @@ export async function loadByokKeys(
 
   if (isEncryptedSecret(credentials.geminiApiKey)) {
     try {
-      keys.geminiApiKey = decryptSecret(credentials.geminiApiKey);
+      keys.geminiApiKey = decryptSecret(credentials.geminiApiKey, uid);
     } catch {
       // Invalid or rotated credentials fall back to server limits.
     }
@@ -36,7 +36,7 @@ export async function loadByokKeys(
 
   if (isEncryptedSecret(credentials.nvidiaApiKey)) {
     try {
-      keys.nvidiaApiKey = decryptSecret(credentials.nvidiaApiKey);
+      keys.nvidiaApiKey = decryptSecret(credentials.nvidiaApiKey, uid);
     } catch {
       // Invalid or rotated credentials fall back to server limits.
     }

@@ -7,21 +7,13 @@ import {
 } from "@/lib/firebase/api-auth";
 import { getQuotaStatus } from "@/lib/auth/quota";
 import { getAdminDb } from "@/lib/firebase/admin";
+import { loadByokKeys, type ByokCredentials } from "@/lib/auth/byok";
+import { enforceRateLimit } from "@/lib/security/rate-limit";
 import { testByokKey } from "@/lib/auth/key-test";
 import {
-  decryptSecret,
   encryptSecret,
-  isEncryptedSecret,
   maskApiKey,
-  type EncryptedSecret,
 } from "@/lib/security/crypto";
-
-interface ByokCredentials {
-  geminiApiKey?: EncryptedSecret;
-  nvidiaApiKey?: EncryptedSecret;
-  keyVersion?: number;
-  updatedAt?: unknown;
-}
 
 function credentialRef(uid: string) {
   return getAdminDb()
@@ -36,60 +28,11 @@ async function loadCredentials(uid: string): Promise<ByokCredentials> {
   return (snapshot.data() ?? {}) as ByokCredentials;
 }
 
-export async function hasByokKey(uid: string): Promise<boolean> {
-  const credentials = await loadCredentials(uid);
-  return (
-    isEncryptedSecret(credentials.geminiApiKey) ||
-    isEncryptedSecret(credentials.nvidiaApiKey)
-  );
-}
-
-export async function loadByokKeys(
-  uid: string,
-): Promise<{ geminiApiKey?: string; nvidiaApiKey?: string }> {
-  const credentials = await loadCredentials(uid);
-  const keys: { geminiApiKey?: string; nvidiaApiKey?: string } = {};
-
-  if (isEncryptedSecret(credentials.geminiApiKey)) {
-    try {
-      keys.geminiApiKey = decryptSecret(credentials.geminiApiKey);
-    } catch {
-      // An invalid/rotated credential is not usable and falls back to server limits.
-    }
-  }
-  if (isEncryptedSecret(credentials.nvidiaApiKey)) {
-    try {
-      keys.nvidiaApiKey = decryptSecret(credentials.nvidiaApiKey);
-    } catch {
-      // An invalid/rotated credential is not usable and falls back to server limits.
-    }
-  }
-
-  return keys;
-}
-
 export async function GET(request: NextRequest) {
   try {
     const token = await requireVerifiedToken(request);
     const quota = await getQuotaStatus(token.uid, token);
-    const credentials = await loadCredentials(token.uid);
-
-    let geminiApiKey = "";
-    let nvidiaApiKey = "";
-    if (isEncryptedSecret(credentials.geminiApiKey)) {
-      try {
-        geminiApiKey = decryptSecret(credentials.geminiApiKey);
-      } catch {
-        geminiApiKey = "";
-      }
-    }
-    if (isEncryptedSecret(credentials.nvidiaApiKey)) {
-      try {
-        nvidiaApiKey = decryptSecret(credentials.nvidiaApiKey);
-      } catch {
-        nvidiaApiKey = "";
-      }
-    }
+    const { geminiApiKey, nvidiaApiKey } = await loadByokKeys(token.uid);
 
     const role = token.email_verified === true && quota.role === "Admin"
       ? "admin"
@@ -135,6 +78,7 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     const token = await requireVerifiedToken(request);
+    enforceRateLimit("saveKey", token.uid);
     let body: unknown;
     try {
       body = await request.json();
@@ -168,8 +112,8 @@ export async function POST(request: NextRequest) {
     await ref.set(
       {
         ...current,
-        [field]: encryptSecret(apiKey),
-        keyVersion: 1,
+        [field]: encryptSecret(apiKey, token.uid),
+        keyVersion: 2,
         updatedAt: new Date().toISOString(),
       },
       { merge: true },

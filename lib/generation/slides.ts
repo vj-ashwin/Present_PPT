@@ -16,7 +16,7 @@ import {
 import { generateJson } from "@/lib/generation/provider";
 import { isTypedProviderError } from "@/lib/generation/errors";
 import {
-  getChunksBySourceIds,
+  getChunksForCitations,
   getProjectEmbeddingProviders,
   searchChunks,
   type RetrievedChunk,
@@ -529,18 +529,10 @@ export async function generateSlideDeck(
 
   const totalBatches = Math.ceil(totalSlides / SLIDE_BATCH_SIZE);
 
-  const allSourceIds = [
-    ...new Set(
-      outline.slides.flatMap((slide) =>
-        slide.sourceCitations.map((citation) => citation.sourceId),
-      ),
-    ),
-  ];
+  const allCitations = outline.slides.flatMap((slide) => slide.sourceCitations);
 
   const [chunks, providers] = await Promise.all([
-    allSourceIds.length > 0
-      ? getChunksBySourceIds(uid, projectId, allSourceIds)
-      : Promise.resolve([]),
+    getChunksForCitations(uid, projectId, allCitations),
     getProjectEmbeddingProviders(uid, projectId),
   ]);
 
@@ -823,12 +815,8 @@ export async function regenerateSlide(
   const slide = deck.slides.find((candidate) => candidate.id === slideId);
   if (!slide) throw new Error("Slide not found in deck.");
 
-  const sourceIds = [...new Set(slide.citations.map((citation) => citation.sourceId))];
-
   const [chunks, providers] = await Promise.all([
-    sourceIds.length > 0
-      ? getChunksBySourceIds(uid, projectId, sourceIds)
-      : Promise.resolve([]),
+    getChunksForCitations(uid, projectId, slide.citations),
     getProjectEmbeddingProviders(uid, projectId),
   ]);
 

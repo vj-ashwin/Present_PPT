@@ -1,3 +1,4 @@
+import { createCipheriv, createHash, randomBytes } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
@@ -16,11 +17,36 @@ describe("Phase 9B BYOK vault", () => {
 
   it("round-trips Gemini and NVIDIA secrets with AES-256-GCM", () => {
     for (const raw of ["AIzaTestGeminiKey1234", "nvapi-TestNvidiaKey1234"]) {
-      const encrypted = encryptSecret(raw);
+      const encrypted = encryptSecret(raw, "user-1");
       expect(isEncryptedSecret(encrypted)).toBe(true);
       expect(encrypted.ciphertext).not.toContain(raw);
-      expect(decryptSecret(encrypted)).toBe(raw);
+      expect(decryptSecret(encrypted, "user-1")).toBe(raw);
+      expect(() => decryptSecret(encrypted, "user-2")).toThrow();
     }
+  });
+
+  it("still reads values saved before the key was tied to a user", () => {
+    const secret = "legacy-firebase-private-key";
+    const iv = randomBytes(12);
+    const cipher = createCipheriv(
+      "aes-256-gcm",
+      createHash("sha256").update(secret).digest(),
+      iv,
+    );
+    const ciphertext = Buffer.concat([cipher.update("AIzaOld"), cipher.final()]);
+    vi.stubEnv("FIREBASE_ADMIN_PRIVATE_KEY", secret);
+    expect(
+      decryptSecret(
+        {
+          ciphertext: ciphertext.toString("base64"),
+          iv: iv.toString("base64"),
+          authTag: cipher.getAuthTag().toString("base64"),
+          keyVersion: 1,
+        },
+        "user-1",
+      ),
+    ).toBe("AIzaOld");
+    vi.unstubAllEnvs();
   });
 
   it("masks keys and never exposes raw values", () => {

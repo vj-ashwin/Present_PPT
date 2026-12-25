@@ -30,6 +30,29 @@ function safeLogValue(value: unknown): string | number | null {
   return null;
 }
 
+const REVOCATION_CACHE_MS = 60_000;
+const REVOCATION_CACHE_MAX = 1_000;
+const REJECTED_ACCOUNT_CODES = new Set([
+  "auth/id-token-revoked",
+  "auth/user-disabled",
+  "auth/user-not-found",
+]);
+const accountCheckedAt = new Map<string, number>();
+
+function errorCodeOf(error: unknown): string | number | null {
+  return error && typeof error === "object" && "code" in error
+    ? safeLogValue((error as { code?: unknown }).code)
+    : null;
+}
+
+export interface TokenOptions {
+  /**
+   * Ask Firebase on every call whether the account was suspended or signed out.
+   * Other routes reuse an answer for up to a minute.
+   */
+  checkRevoked?: boolean;
+}
+
 /**
  * Verifies the Firebase ID token supplied by the browser and returns the
  * authenticated user's uid. Every API route uses this instead of accepting a
@@ -37,6 +60,7 @@ function safeLogValue(value: unknown): string | number | null {
  */
 export async function requireVerifiedToken(
   request: NextRequest,
+  { checkRevoked = false }: TokenOptions = {},
 ): Promise<DecodedIdToken> {
   const authorization = request.headers.get("authorization") ?? "";
   const [scheme, token] = authorization.split(" ");
@@ -45,25 +69,73 @@ export async function requireVerifiedToken(
     throw new ApiError("Missing or invalid Authorization bearer token.", 401);
   }
 
+  let decoded: DecodedIdToken;
   try {
-    return await getAdminAuth().verifyIdToken(token);
+    decoded = await getAdminAuth().verifyIdToken(token);
   } catch (error) {
-    const code =
-      error && typeof error === "object" && "code" in error
-        ? safeLogValue((error as { code?: unknown }).code)
-        : null;
     console.warn(
       JSON.stringify({
         event: "auth_token_verification_failed",
-        errorCode: code,
+        errorCode: errorCodeOf(error),
       }),
     );
     throw new ApiError("Your sign-in session is invalid or has expired.", 401);
   }
+
+  await assertAccountActive(token, decoded, checkRevoked);
+  return decoded;
 }
 
-export async function requireUserId(request: NextRequest): Promise<string> {
-  const decoded = await requireVerifiedToken(request);
+async function assertAccountActive(
+  token: string,
+  decoded: DecodedIdToken,
+  always: boolean,
+): Promise<void> {
+  // A new sign-in has a new auth_time, so it never reuses an old answer.
+  const key = `${decoded.uid}:${decoded.auth_time}`;
+  const checkedAt = accountCheckedAt.get(key);
+  if (
+    !always &&
+    checkedAt !== undefined &&
+    Date.now() - checkedAt < REVOCATION_CACHE_MS
+  ) {
+    return;
+  }
+
+  try {
+    await getAdminAuth().verifyIdToken(token, true);
+  } catch (error) {
+    accountCheckedAt.delete(key);
+    const code = errorCodeOf(error);
+    console.warn(
+      JSON.stringify({ event: "auth_account_check_failed", errorCode: code }),
+    );
+    if (typeof code === "string" && REJECTED_ACCOUNT_CODES.has(code)) {
+      throw new ApiError(
+        "Your session has ended or this account is suspended. Sign in again.",
+        401,
+      );
+    }
+    // The token itself is valid. An outage of the account lookup blocks only
+    // the routes that asked for a definite answer.
+    if (always) {
+      throw new ApiError(
+        "Your account could not be checked. Please try again in a moment.",
+        503,
+      );
+    }
+    return;
+  }
+
+  if (accountCheckedAt.size >= REVOCATION_CACHE_MAX) accountCheckedAt.clear();
+  accountCheckedAt.set(key, Date.now());
+}
+
+export async function requireUserId(
+  request: NextRequest,
+  options?: TokenOptions,
+): Promise<string> {
+  const decoded = await requireVerifiedToken(request, options);
   return decoded.uid;
 }
 

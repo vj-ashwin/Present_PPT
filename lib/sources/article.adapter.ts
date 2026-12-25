@@ -5,9 +5,27 @@ import type {
   SourceInput,
 } from "./types";
 import { articleUrlSchema } from "@/lib/validation/source-schema";
+import { publicFetch } from "@/lib/security/public-fetch";
+import { assertPublicHttpUrl, readCapped } from "@/lib/security/safe-fetch";
 import { chunkHtmlDocument } from "./html-chunker";
 
 const MAX_REDIRECTS = 5;
+const MAX_HTML_BYTES = 5 * 1024 * 1024;
+
+/** Uses the declared charset; unknown labels fall back to UTF-8. */
+function decodeHtml(bytes: Buffer, contentType: string): string {
+  const charset =
+    /charset=["']?([\w-]+)/i.exec(contentType)?.[1] ??
+    /<meta[^>]+charset=["']?([\w-]+)/i.exec(
+      bytes.subarray(0, 2048).toString("latin1"),
+    )?.[1] ??
+    "utf-8";
+  try {
+    return new TextDecoder(charset).decode(bytes);
+  } catch {
+    return new TextDecoder().decode(bytes);
+  }
+}
 
 interface ArticleResponse {
   html: string;
@@ -16,19 +34,18 @@ interface ArticleResponse {
 
 /**
  * Fetches the article without letting the runtime follow redirects blindly.
- * Every redirect target is re-validated with the same public-URL schema so an
- * external page cannot bounce the server into localhost or a private network.
+ * Every hop is re-validated, including its resolved address, so an external
+ * page cannot bounce the server into localhost or a private network.
  */
 async function fetchArticle(
   url: string,
   signal: AbortSignal,
 ): Promise<ArticleResponse> {
-  let currentUrl = new URL(url);
+  let currentUrl = await assertPublicHttpUrl(url);
 
   for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects += 1) {
-    const response = await fetch(currentUrl, {
+    const response = await publicFetch(currentUrl, {
       signal,
-      redirect: "manual",
       headers: {
         "User-Agent":
           "Mozilla/5.0 (compatible; Present_PPT/1.0; +https://github.com/vj-ashwin/Present_PPT)",
@@ -56,7 +73,7 @@ async function fetchArticle(
         );
       }
 
-      currentUrl = new URL(validated.data);
+      currentUrl = await assertPublicHttpUrl(validated.data);
       continue;
     }
 
@@ -77,7 +94,10 @@ async function fetchArticle(
     }
 
     return {
-      html: await response.text(),
+      html: decodeHtml(
+        await readCapped(response, MAX_HTML_BYTES, "article page"),
+        contentType,
+      ),
       finalUrl: currentUrl.href,
     };
   }

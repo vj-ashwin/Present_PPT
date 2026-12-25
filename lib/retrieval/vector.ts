@@ -3,6 +3,8 @@ import "server-only";
 import { FieldValue, type DocumentReference } from "firebase-admin/firestore";
 import { getAdminDb } from "@/lib/firebase/admin";
 import type { EmbeddingProvider } from "@/lib/projects/types";
+import type { Citation } from "@/lib/validation/outline-schema";
+import { PAGE_TOLERANCE } from "./citations";
 import { packVectors, unpackVectors, vectorsPerPack } from "./pack";
 import { rankByProvider, type VectorEntry } from "./ranking";
 
@@ -29,6 +31,8 @@ interface ProjectIndex {
 // a few packed documents (see pack.ts), so a cold search costs about one read
 // per pack plus one per returned passage; both are cached briefly in memory and
 // dropped whenever sources change.
+/** Firestore allows up to 30 values in one `in` filter. */
+const MAX_IN_VALUES = 30;
 const INDEX_CACHE_TTL_MS = 2 * 60 * 1000;
 const indexCache = new Map<string, { at: number; index: ProjectIndex }>();
 const TEXT_CACHE_MAX = 600;
@@ -42,6 +46,9 @@ export function invalidateChunkCache(uid: string, projectId: string): void {
 export function invalidateAllChunkCaches(projectId: string): void {
   for (const key of indexCache.keys()) {
     if (key.endsWith(`/${projectId}`)) indexCache.delete(key);
+  }
+  for (const key of sourceChunkCache.keys()) {
+    if (key.includes(`/${projectId}/`)) sourceChunkCache.delete(key);
   }
 }
 
@@ -315,38 +322,87 @@ export async function searchChunks(
   return results;
 }
 
-export async function getChunksBySourceIds(
+const SOURCE_CACHE_MAX = 20;
+const sourceChunkCache = new Map<
+  string,
+  { at: number; chunks: RetrievedChunk[] }
+>();
+
+function toChunk(doc: FirebaseFirestore.QueryDocumentSnapshot): RetrievedChunk {
+  const data = doc.data();
+  return {
+    chunkId: doc.id,
+    text: data.text,
+    sourceId: data.sourceId,
+    location: data.location,
+    headingPath: Array.isArray(data.headingPath) ? data.headingPath : [],
+    score: 1,
+  };
+}
+
+/**
+ * Chunks that can support the given citations. Page citations read only the
+ * nearby pages; the equality and `in` filters need no composite index. Other
+ * locations need the whole source, which is cached briefly.
+ */
+export async function getChunksForCitations(
   uid: string,
   projectId: string,
-  sourceIds: string[],
+  citations: Citation[],
 ): Promise<RetrievedChunk[]> {
-  const db = getAdminDb();
-  const projectRef = db
+  const chunks = getAdminDb()
     .collection("users")
     .doc(uid)
     .collection("projects")
-    .doc(projectId);
+    .doc(projectId)
+    .collection("chunks");
 
-  const scored: RetrievedChunk[] = [];
-
-  for (const sourceId of sourceIds) {
-    const chunksSnap = await projectRef
-      .collection("chunks")
-      .where("sourceId", "==", sourceId)
-      .get();
-
-    for (const doc of chunksSnap.docs) {
-      const data = doc.data();
-      scored.push({
-        chunkId: doc.id,
-        text: data.text,
-        sourceId: data.sourceId,
-        location: data.location,
-        headingPath: Array.isArray(data.headingPath) ? data.headingPath : [],
-        score: 1,
-      });
+  const pages = new Map<string, Set<number>>();
+  const wholeSources = new Set<string>();
+  for (const { sourceId, location } of citations) {
+    if (location.kind !== "page") {
+      wholeSources.add(sourceId);
+      continue;
     }
+    const wanted = pages.get(sourceId) ?? new Set<number>();
+    for (let offset = -PAGE_TOLERANCE; offset <= PAGE_TOLERANCE; offset += 1) {
+      if (location.page + offset > 0) wanted.add(location.page + offset);
+    }
+    pages.set(sourceId, wanted);
   }
 
-  return scored;
+  const loadSource = async (sourceId: string): Promise<RetrievedChunk[]> => {
+    const key = `${uid}/${projectId}/${sourceId}`;
+    const hit = sourceChunkCache.get(key);
+    if (hit && Date.now() - hit.at < INDEX_CACHE_TTL_MS) return hit.chunks;
+    const snapshot = await chunks.where("sourceId", "==", sourceId).get();
+    const loaded = snapshot.docs.map(toChunk);
+    if (sourceChunkCache.size >= SOURCE_CACHE_MAX) {
+      const oldest = sourceChunkCache.keys().next().value;
+      if (oldest !== undefined) sourceChunkCache.delete(oldest);
+    }
+    sourceChunkCache.set(key, { at: Date.now(), chunks: loaded });
+    return loaded;
+  };
+
+  const loadPages = async (
+    sourceId: string,
+    numbers: number[],
+  ): Promise<RetrievedChunk[]> => {
+    const snapshot = await chunks
+      .where("sourceId", "==", sourceId)
+      .where("location.page", "in", numbers)
+      .get();
+    return snapshot.docs.map(toChunk);
+  };
+
+  const loads: Array<Promise<RetrievedChunk[]>> = [...wholeSources].map(loadSource);
+  for (const [sourceId, wanted] of pages) {
+    if (wholeSources.has(sourceId)) continue;
+    const numbers = [...wanted];
+    for (let start = 0; start < numbers.length; start += MAX_IN_VALUES) {
+      loads.push(loadPages(sourceId, numbers.slice(start, start + MAX_IN_VALUES)));
+    }
+  }
+  return (await Promise.all(loads)).flat();
 }

@@ -60,7 +60,10 @@ vi.mock("@/lib/generation/slides", () => ({
   SLIDE_BATCH_SIZE: 4,
 }));
 
-vi.mock("@/lib/outline/store", () => ({
+vi.mock("@/lib/outline/store", async () => ({
+  ...(await vi.importActual<typeof import("@/lib/outline/store")>(
+    "@/lib/outline/store",
+  )),
   loadActiveOutline: hoisted.loadActiveOutline,
 }));
 
@@ -70,7 +73,7 @@ vi.mock("@/lib/outline/route-helpers", () => ({
 
 vi.mock("@/lib/retrieval/vector", () => ({
   getProjectEmbeddingProviders: hoisted.getProjectEmbeddingProviders,
-  getChunksBySourceIds: hoisted.getChunksBySourceIds,
+  getChunksForCitations: hoisted.getChunksBySourceIds,
   searchChunks: hoisted.searchChunks,
 }));
 
@@ -164,6 +167,9 @@ function createFakeDb(initial: Record<string, DocData>) {
       return {
         limit() {
           return {
+            select() {
+              return this;
+            },
             async get() {
               return { docs: [] };
             },

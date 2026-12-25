@@ -8,6 +8,8 @@ import {
 } from "@/lib/firebase/api-auth";
 import { refundQuota, reserveQuota } from "@/lib/auth/quota";
 import { getAdminDb } from "@/lib/firebase/admin";
+import { getProjectRef } from "@/lib/outline/store";
+import { enforceRateLimit } from "@/lib/security/rate-limit";
 import { stripUndefined } from "@/lib/firebase/strip-undefined";
 import {
   OutlineSchema,
@@ -47,22 +49,6 @@ type RouteContext = {
 
 const ACTIVE_OUTLINE_ID = "active";
 const MAX_IMAGE_LIMIT = 24;
-
-async function getProjectRef(uid: string, projectId: string) {
-  const db = getAdminDb();
-  const projectRef = db
-    .collection("users")
-    .doc(uid)
-    .collection("projects")
-    .doc(projectId);
-
-  const projectSnap = await projectRef.get();
-  if (!projectSnap.exists) {
-    throw new ApiError("Project not found.", 404);
-  }
-
-  return projectRef;
-}
 
 async function loadActiveOutline(
   projectRef: FirebaseFirestore.DocumentReference,
@@ -135,6 +121,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
     const { searchParams } = new URL(request.url);
 
     const action = searchParams.get("action");
+    if (action?.startsWith("search-")) enforceRateLimit("imageSearch", uid);
 
     if (action === "image-sources") {
       return NextResponse.json(
@@ -279,6 +266,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
     const payload = body as Record<string, unknown>;
     const action = typeof payload.action === "string" ? payload.action : "";
     const slideId = typeof payload.slideId === "string" ? payload.slideId : "";
+    if (action.startsWith("search-")) enforceRateLimit("imageSearch", uid);
 
     if (!slideId && action !== "search-images" && action !== "search-stock") {
       throw new ApiError("slideId is required.", 400);

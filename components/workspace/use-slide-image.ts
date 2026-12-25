@@ -34,10 +34,19 @@ export interface SlideImageController {
   clearError: () => void;
 }
 
+export type RunDeckChange = <T extends { revision?: number }>(
+  request: () => Promise<Response>,
+) => Promise<T>;
+
 interface ExternalInput {
   url: string;
   attribution?: string;
   alt?: string;
+}
+
+export interface SlideImageBody {
+  slide?: Slide;
+  revision?: number;
 }
 
 interface Scoped<T> {
@@ -63,6 +72,8 @@ export function useSlideImage(
   slideId: string | null,
   onApplied: (slideId: string, patch: Partial<SlideImagePatch>) => void,
   onUnauthorized: () => void,
+  /** Runs a deck change after pending saves; see `runDeckChange` in SlidesTab. */
+  runDeckChange: RunDeckChange,
 ): SlideImageController {
   const [pendingState, setPendingState] = useState<
     Scoped<PendingSlideImage | null>
@@ -112,8 +123,9 @@ export function useSlideImage(
         const form = new FormData();
         form.set("file", prepared);
         form.set("source", source);
-        const response = await apiFetch(endpoint, { method: "POST", body: form });
-        const body = (await response.json()) as { slide?: Slide };
+        const body = await runDeckChange<SlideImageBody>(() =>
+          apiFetch(endpoint, { method: "POST", body: form }),
+        );
         if (!body.slide) throw new Error("The server returned no slide.");
         onApplied(slideId, {
           storedImage: body.slide.storedImage,
@@ -142,7 +154,7 @@ export function useSlideImage(
         setBusy(false);
       }
     },
-    [busy, endpoint, onApplied, onUnauthorized, releaseUrl, slideId],
+    [busy, endpoint, onApplied, onUnauthorized, releaseUrl, runDeckChange, slideId],
   );
 
   const importExternal = useCallback(
@@ -151,11 +163,12 @@ export function useSlideImage(
       setErrorState({ slideId, value: null });
       setBusy(true);
       try {
-        const response = await apiFetch(endpoint, {
-          method: "POST",
-          body: JSON.stringify({ action: "import-external", ...input }),
-        });
-        const body = (await response.json()) as { slide?: Slide };
+        const body = await runDeckChange<SlideImageBody>(() =>
+          apiFetch(endpoint, {
+            method: "POST",
+            body: JSON.stringify({ action: "import-external", ...input }),
+          }),
+        );
         if (!body.slide) throw new Error("The server returned no slide.");
         onApplied(slideId, {
           storedImage: body.slide.storedImage,
@@ -184,7 +197,7 @@ export function useSlideImage(
         setBusy(false);
       }
     },
-    [endpoint, onApplied, onUnauthorized, slideId],
+    [endpoint, onApplied, onUnauthorized, runDeckChange, slideId],
   );
 
   const remove = useCallback(async (): Promise<boolean> => {
@@ -192,7 +205,7 @@ export function useSlideImage(
     setErrorState({ slideId, value: null });
     setBusy(true);
     try {
-      await apiFetch(endpoint, { method: "DELETE" });
+      await runDeckChange(() => apiFetch(endpoint, { method: "DELETE" }));
       onApplied(slideId, {
         storedImage: undefined,
         visualPreference: undefined,
@@ -215,7 +228,7 @@ export function useSlideImage(
     } finally {
       setBusy(false);
     }
-  }, [endpoint, onApplied, onUnauthorized, slideId]);
+  }, [endpoint, onApplied, onUnauthorized, runDeckChange, slideId]);
 
   useEffect(() => {
     actionsRef.current = { upload, importExternal, remove };

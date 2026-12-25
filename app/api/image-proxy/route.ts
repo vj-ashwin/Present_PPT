@@ -1,15 +1,12 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { clientIp, isRateLimited, RATE_LIMITS } from "@/lib/security/rate-limit";
+import { readCapped, RemoteImageError } from "@/lib/security/safe-fetch";
 
 export const maxDuration = 30;
 
-const PROXIED_HOSTS = new Set([
-  "pixabay.com",
-  "www.pixabay.com",
-  "cdn.pixabay.com",
-  "images.pexels.com",
-]);
-
-const PIXABAY_HOSTS = new Set(["pixabay.com", "www.pixabay.com", "cdn.pixabay.com"]);
+const PROXIED_DOMAINS = ["pixabay.com", "pexels.com"];
+const MAX_REDIRECTS = 3;
+const FETCH_TIMEOUT_MS = 8_000;
 const MAX_BYTES = 8 * 1024 * 1024;
 const MAX_ATTEMPTS = 4;
 const CACHE_MAX_ENTRIES = 60;
@@ -68,6 +65,41 @@ function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function isProxiedUrl(url: URL): boolean {
+  const host = url.hostname.toLowerCase();
+  return (
+    url.protocol === "https:" &&
+    PROXIED_DOMAINS.some(
+      (domain) => host === domain || host.endsWith(`.${domain}`),
+    )
+  );
+}
+
+/** Follows redirects by hand so every hop stays on an allowed host. */
+async function fetchAllowed(
+  target: URL,
+  headers: Record<string, string>,
+): Promise<Response | null> {
+  const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+  let current = target;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+    const response = await fetch(current, {
+      headers,
+      signal,
+      redirect: "manual",
+      cache: "no-store",
+    });
+    if (response.status < 300 || response.status >= 400) return response;
+
+    const location = response.headers.get("location");
+    await response.body?.cancel().catch(() => undefined);
+    if (!location) return null;
+    current = new URL(location, current);
+    if (!isProxiedUrl(current)) return null;
+  }
+  return null;
+}
+
 async function fetchImage(
   target: URL,
 ): Promise<{ buffer: ArrayBuffer; contentType: string } | null> {
@@ -75,29 +107,30 @@ async function fetchImage(
     "User-Agent": USER_AGENT,
     Accept: "image/*",
   };
-  if (PIXABAY_HOSTS.has(target.hostname.toLowerCase())) {
+  if (target.hostname.toLowerCase().endsWith("pixabay.com")) {
     // Pixabay rejects a share of hotlink requests without a referer.
     headers.Referer = "https://pixabay.com/";
   }
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
     try {
-      const response = await fetch(target, { headers, cache: "no-store" });
+      const response = await fetchAllowed(target, headers);
+      if (!response) return null;
       const contentType = response.headers.get("content-type") ?? "";
 
       if (response.ok && contentType.toLowerCase().startsWith("image/")) {
-        const declaredLength = Number(response.headers.get("content-length") ?? 0);
-        if (declaredLength > MAX_BYTES) return null;
-
-        const bytes = await response.arrayBuffer();
-        if (bytes.byteLength > MAX_BYTES) return null;
-
-        return { buffer: bytes, contentType };
+        const bytes = await readCapped(response, MAX_BYTES);
+        return {
+          buffer: new Uint8Array(bytes).buffer,
+          contentType,
+        };
       }
 
       const retryable = response.status === 429 || response.status >= 500;
       if (!retryable) return null;
-    } catch {
+    } catch (error) {
+      // An image over the size limit will not shrink on a retry.
+      if (error instanceof RemoteImageError) return null;
       // Network failures are retried below.
     }
 
@@ -116,6 +149,12 @@ async function fetchImage(
  * allowed and only image responses are returned.
  */
 export async function GET(request: NextRequest) {
+  if (isRateLimited(`imageProxy:${clientIp(request)}`, RATE_LIMITS.imageProxy, 60_000)) {
+    return new NextResponse("Too many image requests.", {
+      status: 429,
+      headers: { "Retry-After": "60" },
+    });
+  }
   const rawUrl = request.nextUrl.searchParams.get("url");
   if (!rawUrl) {
     return new NextResponse("Missing image URL.", { status: 400 });
@@ -128,10 +167,7 @@ export async function GET(request: NextRequest) {
     return new NextResponse("Invalid image URL.", { status: 400 });
   }
 
-  if (
-    target.protocol !== "https:" ||
-    !PROXIED_HOSTS.has(target.hostname.toLowerCase())
-  ) {
+  if (!isProxiedUrl(target)) {
     return new NextResponse("Image host is not allowed.", { status: 400 });
   }
 

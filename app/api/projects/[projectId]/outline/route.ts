@@ -17,7 +17,10 @@ import {
   repairOutline,
   type Outline,
 } from "@/lib/validation/outline-schema";
-import type { TeacherIntake, GapAnswer } from "@/lib/validation/intake-schema";
+import { getProjectRef, toIsoString } from "@/lib/outline/store";
+import { loadIntakeAndGaps } from "@/lib/outline/route-helpers";
+import { readDeckSlideCount } from "@/lib/projects/deck-summary";
+import { listVersions } from "@/lib/projects/versions";
 
 export const maxDuration = 120;
 
@@ -26,7 +29,6 @@ type RouteContext = {
 };
 
 const ACTIVE_OUTLINE_ID = "active";
-const HISTORY_LIMIT = 20;
 
 interface OutlineVersionSummary {
   id: string;
@@ -36,92 +38,6 @@ interface OutlineVersionSummary {
   createdAt: string;
   generationProvider: string | null;
   generationModel: string | null;
-}
-
-async function getProjectRef(uid: string, projectId: string) {
-  const db = getAdminDb();
-  const projectRef = db
-    .collection("users")
-    .doc(uid)
-    .collection("projects")
-    .doc(projectId);
-
-  const projectSnap = await projectRef.get();
-  if (!projectSnap.exists) {
-    throw new ApiError("Project not found.", 404);
-  }
-
-  return projectRef;
-}
-
-async function loadIntakeAndGaps(projectRef: FirebaseFirestore.DocumentReference): Promise<{
-  intake: TeacherIntake | null;
-  gapAnswers: GapAnswer[];
-}> {
-  const [intakeSnap, gapsSnap] = await Promise.all([
-    projectRef.collection("intake").doc("answers").get(),
-    projectRef.collection("intake").doc("gaps").get(),
-  ]);
-
-  let intake: TeacherIntake | null = null;
-  let gapAnswers: GapAnswer[] = [];
-
-  if (intakeSnap.exists) {
-    const data = intakeSnap.data();
-    if (data) {
-      // The saved intake already matches TeacherIntakeSchema
-      intake = data as TeacherIntake;
-    }
-  }
-
-  if (gapsSnap.exists) {
-    const data = gapsSnap.data();
-    if (data && Array.isArray((data as { questions?: unknown }).questions)) {
-      gapAnswers = (data as { questions?: GapAnswer[] }).questions ?? [];
-    }
-  }
-
-  return { intake, gapAnswers };
-}
-
-/**
- * Firestore Timestamps (and serverTimestamp() sentinels) cannot be returned
- * straight from a route handler: `JSON.stringify` turns the sentinel into `{}`
- * and the client then stores an unusable `updatedAt`. Convert every timestamp
- * field to an ISO string before it leaves the server.
- */
-function toIsoString(value: unknown): string | null {
-  if (typeof value === "string") {
-    return value || null;
-  }
-
-  if (!value || typeof value !== "object") {
-    return null;
-  }
-
-  const timestamp = value as {
-    toDate?: () => Date;
-    _seconds?: number;
-    seconds?: number;
-  };
-
-  if (typeof timestamp.toDate === "function") {
-    try {
-      const date = timestamp.toDate();
-      if (date instanceof Date && !Number.isNaN(date.getTime())) {
-        return date.toISOString();
-      }
-    } catch {
-      return null;
-    }
-  }
-
-  const seconds = timestamp._seconds ?? timestamp.seconds;
-  if (typeof seconds === "number") {
-    return new Date(seconds * 1000).toISOString();
-  }
-
-  return null;
 }
 
 function serializeOutline(
@@ -140,37 +56,22 @@ function serializeOutline(
 
 async function loadOutlineHistory(
   projectRef: FirebaseFirestore.DocumentReference,
+  options?: { prune?: boolean },
 ): Promise<OutlineVersionSummary[]> {
-  // `outlines/active` is a pointer copy of the currently selected version, not
-  // a version of its own. It must never appear in History, otherwise the list
-  // shows the same outline twice with the same server timestamp.
-  const snapshot = await projectRef
-    .collection("outlines")
-    .orderBy("createdAt", "desc")
-    .limit(HISTORY_LIMIT + 1)
-    .get();
-
-  return snapshot.docs
-    .filter((doc) => doc.id !== ACTIVE_OUTLINE_ID)
-    .slice(0, HISTORY_LIMIT)
-    .map((doc) => {
-      const data = doc.data();
-      return {
-        id: doc.id,
-        title: typeof data.title === "string" ? data.title : "Untitled outline",
-        slideCount: Array.isArray(data.slides) ? data.slides.length : 0,
-        approved: data.approved === true,
-        createdAt: toIsoString(data.createdAt) ?? "",
-        generationProvider:
-          typeof data.generationProvider === "string"
-            ? data.generationProvider
-            : null,
-        generationModel:
-          typeof data.generationModel === "string"
-            ? data.generationModel
-            : null,
-      };
-    });
+  const versions = await listVersions(projectRef, "outlines", options);
+  return versions.map(({ id, data }) => ({
+    id,
+    title: typeof data.title === "string" ? data.title : "Untitled outline",
+    slideCount: readDeckSlideCount(data),
+    approved: data.approved === true,
+    createdAt: toIsoString(data.createdAt) ?? "",
+    generationProvider:
+      typeof data.generationProvider === "string"
+        ? data.generationProvider
+        : null,
+    generationModel:
+      typeof data.generationModel === "string" ? data.generationModel : null,
+  }));
 }
 
 async function loadActiveOutline(
@@ -238,7 +139,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
 
 export async function POST(request: NextRequest, context: RouteContext) {
   try {
-    const token = await requireVerifiedToken(request);
+    const token = await requireVerifiedToken(request, { checkRevoked: true });
     const uid = token.uid;
     const { projectId } = await context.params;
 
@@ -294,6 +195,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       outlineDoc = {
         ...stripUndefined(outline),
         id: outlineId,
+        slideCount: outline.slides.length,
         approved: false,
         createdAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp(),
@@ -304,7 +206,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       batch.set(projectRef.collection("outlines").doc(ACTIVE_OUTLINE_ID), outlineDoc);
       await batch.commit();
 
-      history = await loadOutlineHistory(projectRef);
+      history = await loadOutlineHistory(projectRef, { prune: true });
     } catch (error) {
       if (shouldRefund) {
         try {
@@ -402,6 +304,7 @@ export async function PUT(request: NextRequest, context: RouteContext) {
           // fields) while replacing the validated outline content.
           ...active.data,
           ...parsed.data,
+          slideCount: parsed.data.slides.length,
           id: active.id,
           approved: currentOutline.approved === true,
           createdAt: active.data.createdAt ?? FieldValue.serverTimestamp(),
@@ -422,12 +325,9 @@ export async function PUT(request: NextRequest, context: RouteContext) {
       );
       await batch.commit();
 
-      const history = await loadOutlineHistory(projectRef);
-
       return NextResponse.json(
         {
           outline: serializeOutline(updatedOutline, active.id),
-          history,
           message:
             action === "approve"
               ? "Outline approved. Slides tab unlocked."
@@ -536,6 +436,7 @@ export async function PUT(request: NextRequest, context: RouteContext) {
         outlineDoc = {
           ...stripUndefined(outline),
           id: outlineId,
+          slideCount: outline.slides.length,
           approved: false,
           createdAt: FieldValue.serverTimestamp(),
           updatedAt: FieldValue.serverTimestamp(),
@@ -546,7 +447,7 @@ export async function PUT(request: NextRequest, context: RouteContext) {
         batch.set(projectRef.collection("outlines").doc(ACTIVE_OUTLINE_ID), outlineDoc);
         await batch.commit();
 
-        history = await loadOutlineHistory(projectRef);
+        history = await loadOutlineHistory(projectRef, { prune: true });
       } catch (error) {
         if (shouldRefund) {
           try {

@@ -10,14 +10,14 @@ export default function DashboardPage() {
 
   if (loading || !user) {
     return (
-      <main className="mx-auto flex min-h-[calc(100dvh-3.5rem)] max-w-3xl items-center justify-center px-6">
+      <div className="mx-auto flex min-h-[calc(100dvh-3.5rem)] max-w-3xl items-center justify-center px-6">
         <LoadingState label="Loading dashboard…" />
-      </main>
+      </div>
     );
   }
 
   return (
-    <main className="mx-auto max-w-5xl px-6 py-12">
+    <div className="mx-auto max-w-5xl px-6 py-12">
       <p className="text-sm font-medium text-slate-500">
         Present_PPT
       </p>
@@ -49,6 +49,6 @@ export default function DashboardPage() {
         </Link>
       </div>
       <EthicalAd className="mt-8 max-w-md" />
-    </main>
+    </div>
   );
 }

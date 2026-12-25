@@ -5,7 +5,7 @@ import {
   errorResponse,
   requireVerifiedToken,
 } from "@/lib/firebase/api-auth";
-import { getAdminDb } from "@/lib/firebase/admin";
+import { getProjectRef } from "@/lib/outline/store";
 import {
   ImageValidationError,
   prepareStoredImage,
@@ -16,6 +16,8 @@ import {
   removeSlideImage,
   setSlideImage,
 } from "@/lib/projects/slide-image-service";
+import { storeRemoteSlideImage } from "@/lib/projects/store-remote-image";
+import { enforceRateLimit } from "@/lib/security/rate-limit";
 import { MAX_IMAGE_UPLOAD_BYTES } from "@/config/image-limits";
 
 export const maxDuration = 30;
@@ -27,17 +29,6 @@ type RouteContext = {
 const MAX_EXTERNAL_BYTES = 8 * 1024 * 1024;
 // Multipart framing adds a little overhead on top of the file itself.
 const MAX_REQUEST_BYTES = MAX_IMAGE_UPLOAD_BYTES + 64 * 1024;
-
-async function getProjectRef(uid: string, projectId: string) {
-  const projectRef = getAdminDb()
-    .collection("users")
-    .doc(uid)
-    .collection("projects")
-    .doc(projectId);
-  const snapshot = await projectRef.get();
-  if (!snapshot.exists) throw new ApiError("Project not found.", 404);
-  return projectRef;
-}
 
 function imageErrorResponse(error: unknown): NextResponse {
   if (error instanceof ImageValidationError) {
@@ -69,12 +60,13 @@ function hostOf(url: string): string {
 
 /**
  * Uploads a slide image (multipart `file`) or imports an external image
- * (JSON `{ action: "import-external", url }`). Images are stored under
+ * (JSON `{ action: "import-external", url }`). `{ action: "store-remote" }`
+ * copies the image the slide already links to. Images are stored under
  * projects/{projectId}/slides/{slideId}/ and referenced by path only.
  */
 export async function POST(request: NextRequest, context: RouteContext) {
   try {
-    const token = await requireVerifiedToken(request);
+    const token = await requireVerifiedToken(request, { checkRevoked: true });
     const { projectId, slideId } = await context.params;
     const projectRef = await getProjectRef(token.uid, projectId);
     const contentType = request.headers.get("content-type") ?? "";
@@ -88,6 +80,16 @@ export async function POST(request: NextRequest, context: RouteContext) {
       }
       const payload =
         body && typeof body === "object" ? (body as Record<string, unknown>) : {};
+      if (payload.action === "store-remote") {
+        enforceRateLimit("storeImage", token.uid);
+        const result = await storeRemoteSlideImage({
+          uid: token.uid,
+          projectRef,
+          projectId,
+          slideId,
+        });
+        return NextResponse.json(result, { status: 201 });
+      }
       if (payload.action !== "import-external") {
         throw new ApiError("Unknown image action.", 400);
       }
@@ -101,7 +103,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
           ? payload.attribution.trim()
           : `External image from ${hostOf(url)}`;
 
-      const slide = await setSlideImage({
+      const result = await setSlideImage({
         uid: token.uid,
         projectRef,
         projectId,
@@ -115,7 +117,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
           sourceUrl: url,
         },
       });
-      return NextResponse.json({ slide }, { status: 201 });
+      return NextResponse.json(result, { status: 201 });
     }
 
     const declared = Number(request.headers.get("content-length") ?? "");
@@ -143,7 +145,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
     const source = sourceField === "paste" ? "paste" : "upload";
     const image = await prepareStoredImage(Buffer.from(await file.arrayBuffer()));
 
-    const slide = await setSlideImage({
+    const result = await setSlideImage({
       uid: token.uid,
       projectRef,
       projectId,
@@ -151,7 +153,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       image,
       metadata: { source, alt: textField(form, "alt", 300) },
     });
-    return NextResponse.json({ slide }, { status: 201 });
+    return NextResponse.json(result, { status: 201 });
   } catch (error) {
     return imageErrorResponse(error);
   }
@@ -159,11 +161,11 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
 export async function DELETE(request: NextRequest, context: RouteContext) {
   try {
-    const token = await requireVerifiedToken(request);
+    const token = await requireVerifiedToken(request, { checkRevoked: true });
     const { projectId, slideId } = await context.params;
     const projectRef = await getProjectRef(token.uid, projectId);
-    const slide = await removeSlideImage({ projectRef, projectId, slideId });
-    return NextResponse.json({ slide });
+    const result = await removeSlideImage({ projectRef, projectId, slideId });
+    return NextResponse.json(result);
   } catch (error) {
     return errorResponse(error);
   }

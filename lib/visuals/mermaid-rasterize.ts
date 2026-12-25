@@ -4,6 +4,7 @@
  * slideId -> PNG data URL. This allows server-side PPTX export to include
  * crisp diagrams without requiring headless Chromium.
  */
+import { MERMAID_CONFIG, sanitizeDiagramSvg } from "@/lib/visuals/mermaid-config";
 import { prepareMermaidCode } from "@/lib/visuals/mermaid-svg";
 
 /**
@@ -113,10 +114,11 @@ export async function rasterizeAllDeckDiagrams(deck: {
     try {
       // Render mermaid to SVG
       const renderId = `present-ppt-export-${slide.id}-${Date.now()}`;
-      const { svg } = await mermaid.render(
+      const rendered = await mermaid.render(
         renderId,
         prepareMermaidCode(slide.mermaidCode),
       );
+      const svg = await sanitizeDiagramSvg(rendered.svg);
 
       // Parse the SVG to get dimensions
       const parser = new DOMParser();
@@ -171,24 +173,40 @@ export async function rasterizeAllDeckDiagrams(deck: {
   return result;
 }
 
+/**
+ * Shrinks diagram images until they fit the upload limit together. Every round
+ * redraws them from the originals, so quality is lost only once.
+ */
+export async function fitPngBudget(
+  images: Record<string, string>,
+  maxChars: number,
+): Promise<Record<string, string>> {
+  const size = (set: Record<string, string>) =>
+    Object.values(set).reduce((sum, url) => sum + url.length, 0);
+
+  let current = images;
+  for (let scale = 0.75; size(current) > maxChars && scale > 0.2; scale *= 0.75) {
+    const entries = await Promise.all(
+      Object.entries(images).map(async ([id, url]) => {
+        const image = await loadImage(url);
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(image.width * scale));
+        canvas.height = Math.max(1, Math.round(image.height * scale));
+        const context = canvas.getContext("2d");
+        if (!context) return [id, url] as const;
+        context.imageSmoothingQuality = "high";
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        return [id, canvas.toDataURL("image/png")] as const;
+      }),
+    );
+    current = Object.fromEntries(entries);
+  }
+  return current;
+}
+
 async function loadMermaid() {
   const mermaid = await import("mermaid");
-  mermaid.default.initialize({
-    startOnLoad: false,
-    securityLevel: "loose",
-    theme: "neutral",
-    // HTML labels use <foreignObject> and taint the canvas, which breaks
-    // canvas.toDataURL() during PPTX export.
-    htmlLabels: false,
-    fontFamily: '"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
-    // Wider wrapping keeps long labels such as "Re-contamination" on one line
-    // instead of breaking mid-word.
-    flowchart: {
-      wrappingWidth: 260,
-      nodeSpacing: 40,
-      rankSpacing: 55,
-    },
-  });
+  mermaid.default.initialize(MERMAID_CONFIG);
   return mermaid.default;
 }
 

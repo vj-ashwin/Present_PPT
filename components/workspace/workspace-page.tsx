@@ -10,6 +10,7 @@ import {
 import { useSearchParams, useRouter } from "next/navigation";
 import { LoadingState } from "@/components/ui/loading-state";
 import { useRequireAuth } from "@/components/ui/use-auth";
+import { fetchAccount } from "@/lib/api/account";
 import { apiFetch, ApiClientError } from "@/lib/api/client";
 import { OutlineSchema, type Outline } from "@/lib/validation/outline-schema";
 import { SlideDeckSchema, type DeckWithMeta } from "@/lib/validation/slide-schema";
@@ -113,8 +114,12 @@ function toDeckWithMeta(raw: unknown): DeckWithMeta | null {
         ? record.generationModel
         : null,
     slideCount: Array.isArray(record.slides) ? record.slides.length : 0,
+    revision: typeof record.revision === "number" ? record.revision : 0,
   };
 }
+
+const DOCUMENT_TITLE_SUFFIX = " | Present_PPT";
+const PROGRESS_POLL_MS = 3_000;
 
 export function WorkspacePage({ projectId }: { projectId: string }) {
   const router = useRouter();
@@ -128,6 +133,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
   const [deckHistory, setDeckHistory] = useState<DeckEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [activeTab, setActiveTab] = useState<CenterTab>("intake");
   const [activeGeneration, setActiveGeneration] =
     useState<ActiveGeneration | null>(null);
@@ -142,6 +148,9 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
   >(null);
   const [mobilePane, setMobilePane] = useState<MobilePane>("center");
   const [sourceCount, setSourceCount] = useState(0);
+  const [sourceNames, setSourceNames] = useState<Record<string, string> | null>(
+    null,
+  );
   const [quota, setQuota] = useState<QuotaSnapshot | null>(null);
 
   const {
@@ -150,16 +159,17 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
     leftWidth,
     rightWidth,
     hydrated,
+    rightForcedOpen,
+    setRightForcedOpen,
     setLeft,
     setRight,
     setLeftWidth,
     setRightWidth,
   } = usePaneState();
 
-  // Below 1280px the Studio pane starts collapsed so the editor keeps its width;
-  // opening it by hand overrides that until the pane is collapsed again.
-  const narrowDesktop = useNarrowDesktop();
-  const [rightForcedOpen, setRightForcedOpen] = useState(false);
+  // Three open panes leave the editor too narrow on laptops, most of all on the
+  // Slides tab. Studio then starts collapsed until it is opened by hand.
+  const narrowDesktop = useNarrowDesktop(activeTab === "slides" ? 1599 : 1279);
   const rightClosed = rightCollapsed || (narrowDesktop && !rightForcedOpen);
   const expandRight = () => {
     setRightForcedOpen(true);
@@ -179,9 +189,8 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
   const rightWidthStart = useRef(rightWidth);
 
   const refreshQuota = useCallback(() => {
-    void apiFetch("/api/settings")
-      .then(async (response) => {
-        const body = (await response.json()) as { quota?: QuotaSnapshot };
+    void fetchAccount({ fresh: true })
+      .then((body) => {
         if (body.quota) {
           setQuota(body.quota);
           window.dispatchEvent(new CustomEvent(QUOTA_EVENT, { detail: body.quota }));
@@ -195,6 +204,9 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
 
   const handleSourcesChange = useCallback((sources: SourceSummary[]) => {
     setSourceCount(sources.length);
+    setSourceNames(
+      Object.fromEntries(sources.map((source) => [source.id, source.name])),
+    );
   }, []);
 
   const handleIntakeSaved = useCallback(() => {
@@ -225,6 +237,10 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     const poll = async () => {
+      if (document.hidden) {
+        timer = setTimeout(() => void poll(), PROGRESS_POLL_MS);
+        return;
+      }
       try {
         const response = await apiFetch(
           `/api/projects/${projectId}/slides?progress=1`,
@@ -245,7 +261,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
         // A progress read must never interrupt the generation request.
       } finally {
         if (!cancelled) {
-          timer = setTimeout(() => void poll(), 1500);
+          timer = setTimeout(() => void poll(), PROGRESS_POLL_MS);
         }
       }
     };
@@ -362,7 +378,21 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
     return () => {
       cancelled = true;
     };
-  }, [authLoading, projectId, refreshQuota, router, user]);
+  }, [authLoading, loadAttempt, projectId, refreshQuota, router, user]);
+
+  // Next.js sets the generic title; the project name is known only here.
+  const projectTitle = project?.title;
+  useEffect(() => {
+    if (projectTitle) document.title = `${projectTitle}${DOCUMENT_TITLE_SUFFIX}`;
+  }, [projectTitle, activeTab]);
+
+  const handleReloadDeck = useCallback(async () => {
+    const response = await apiFetch(`/api/projects/${projectId}/slides`);
+    const body = (await response.json()) as { deck?: unknown };
+    const parsed = toDeckWithMeta(body.deck);
+    if (!parsed) throw new Error("The stored deck could not be read.");
+    setDeck(parsed);
+  }, [projectId]);
 
   const handleTabChange = (tab: CenterTab) => {
     setActiveTab(tab);
@@ -628,6 +658,11 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
     // The OutlineTab calls the API and reports the approved outline back.
     if (outline) {
       setOutline({ ...outline, approved: true });
+      setHistory((entries) =>
+        entries.map((entry) =>
+          entry.id === outline.id ? { ...entry, approved: true } : entry,
+        ),
+      );
     }
   };
 
@@ -635,23 +670,23 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
 
   if (authLoading || loading) {
     return (
-      <main className="mx-auto max-w-full px-6 py-8">
+      <div className="mx-auto max-w-full px-6 py-8">
         <LoadingState label="Loading workspace…" />
-      </main>
+      </div>
     );
   }
 
   if (!hydrated) {
     return (
-      <main className="mx-auto max-w-full px-6 py-8">
+      <div className="mx-auto max-w-full px-6 py-8">
         <LoadingState label="Restoring layout…" />
-      </main>
+      </div>
     );
   }
 
   if (error) {
     return (
-      <main className="mx-auto max-w-full px-6 py-8">
+      <div className="mx-auto max-w-full px-6 py-8">
         <div
           role="alert"
           className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
@@ -659,13 +694,13 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
           {error}
           <button
             type="button"
-            onClick={() => router.refresh()}
-            className="mt-3 font-medium underline underline-offset-4"
+            onClick={() => setLoadAttempt((attempt) => attempt + 1)}
+            className="mt-3 block font-medium underline underline-offset-4"
           >
             Try again
           </button>
         </div>
-      </main>
+      </div>
     );
   }
 
@@ -687,7 +722,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
   );
 
   return (
-    <main className="flex h-[calc(100dvh-3.5rem)] flex-col overflow-hidden">
+    <div className="flex h-[calc(100dvh-3.5rem)] flex-col overflow-hidden">
       <MobileWorkspaceHeader
         project={project}
         outlineApproved={outlineApproved}
@@ -837,6 +872,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
                 projectSubject={
                   project?.subject?.trim() || project?.title?.trim() || ""
                 }
+                sourceNames={sourceNames}
                 outline={outline}
                 onApprove={handleApprove}
                 onOutlineChange={setOutline}
@@ -881,6 +917,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
                 progressNow={now}
                 quota={quota}
                 onQuotaRefresh={refreshQuota}
+                onReloadDeck={handleReloadDeck}
               />
             </div>
           </div>
@@ -946,6 +983,6 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
           )}
         </aside>
       </div>
-    </main>
+    </div>
   );
 }

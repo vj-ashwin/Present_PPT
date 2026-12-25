@@ -49,6 +49,33 @@ export function totalsFrom(data: Data | undefined): UsageTotals {
   };
 }
 
+const TOTAL_FIELDS = Object.keys(totalsFrom(undefined)) as Array<
+  keyof UsageTotals
+>;
+
+/** One day's usage document: metered actions plus own-key and admin actions. */
+export function dayTotalsFrom(data: Data | undefined): UsageTotals {
+  const metered = totalsFrom(data);
+  const unmetered = totalsFrom(data?.unmetered as Data | undefined);
+  return Object.fromEntries(
+    TOTAL_FIELDS.map((field) => [field, metered[field] + unmetered[field]]),
+  ) as unknown as UsageTotals;
+}
+
+function combineTotals(
+  first: UsageTotals,
+  second: UsageTotals,
+  pick: (a: number, b: number) => number,
+): UsageTotals {
+  return Object.fromEntries(
+    TOTAL_FIELDS.map((field) => [field, pick(first[field], second[field])]),
+  ) as unknown as UsageTotals;
+}
+
+function usageRef(uid: string, date: string) {
+  return getAdminDb().collection("users").doc(uid).collection("usage").doc(date);
+}
+
 const emptyTotals = (): UsageTotals => totalsFrom(undefined);
 
 function startOfIstDay(now = new Date()): Date {
@@ -78,10 +105,9 @@ export async function getOverview(now = new Date()): Promise<OverviewData> {
   const since = Timestamp.fromDate(startOfIstDay(now));
   void purgeExpiredLogs();
 
-  const [daily, active, tracked, failures, blocked, tiers, settings] =
+  const [active, tracked, failures, blocked, tiers, settings] =
     await Promise.all([
-      db.collection("admin_daily").doc(date).get(),
-      db.collection("admin_users").where("lastActiveAt", ">=", since).count().get(),
+      db.collection("admin_users").where("lastActiveAt", ">=", since).select().get(),
       db.collection("admin_users").count().get(),
       db
         .collection("activity_logs")
@@ -101,10 +127,19 @@ export async function getOverview(now = new Date()): Promise<OverviewData> {
       getAdminSettings(),
     ]);
 
+  const usage =
+    active.docs.length > 0
+      ? await db.getAll(...active.docs.map((doc) => usageRef(doc.id, date)))
+      : [];
+
   return {
     date,
-    today: totalsFrom(daily.data()),
-    activeUsersToday: active.data().count,
+    today: usage.reduce(
+      (sum, doc) =>
+        combineTotals(sum, dayTotalsFrom(doc.data()), (a, b) => a + b),
+      emptyTotals(),
+    ),
+    activeUsersToday: active.docs.length,
     trackedUsers: tracked.data().count,
     failuresToday: failures?.data().count ?? null,
     blockedToday: blocked?.data().count ?? null,
@@ -177,9 +212,7 @@ async function buildRows(records: UserRecord[], now = new Date()): Promise<UserR
   const date = istDateKey(now);
 
   const controlRefs = records.map((r) => db.collection("admin_users").doc(r.uid));
-  const dailyRefs = records.map((r) =>
-    db.collection("admin_users").doc(r.uid).collection("daily").doc(date),
-  );
+  const dailyRefs = records.map((r) => usageRef(r.uid, date));
   const keyRefs = records.map((r) =>
     db.collection("users").doc(r.uid).collection("settings").doc("credentials"),
   );
@@ -207,7 +240,7 @@ async function buildRows(records: UserRecord[], now = new Date()): Promise<UserR
         ? new Date(record.metadata.lastSignInTime).toISOString()
         : null,
       lastActiveAt: toNullableIsoString(control?.lastActiveAt),
-      today: totalsFrom(dailies[index]?.data()),
+      today: dayTotalsFrom(dailies[index]?.data()),
       lifetime: totalsFrom(control?.totals as Data | undefined),
     };
   });
@@ -270,6 +303,7 @@ export async function getUserDetail(uid: string, now = new Date()): Promise<User
       db.collection("admin_users").doc(uid).get(),
       db.collection("users").doc(uid).collection("settings").doc("credentials").get(),
       db.getAll(
+        ...dateKeysBack(HISTORY_DAYS, now).map((key) => usageRef(uid, key)),
         ...dateKeysBack(HISTORY_DAYS, now).map((key) =>
           db.collection("admin_users").doc(uid).collection("daily").doc(key),
         ),
@@ -293,10 +327,17 @@ export async function getUserDetail(uid: string, now = new Date()): Promise<User
   if (!user) throw new ApiError("User not found.", 404);
 
   const control = (controlSnap.data() ?? {}) as Data;
-  const history: DailyUsageRow[] = historySnaps
-    .map((snap, index) => ({
-      date: dateKeysBack(HISTORY_DAYS, now)[index] ?? "",
-      ...totalsFrom(snap.data()),
+  const historyDates = dateKeysBack(HISTORY_DAYS, now);
+  const history: DailyUsageRow[] = historyDates
+    .map((day, index) => ({
+      date: day,
+      // Before usage was merged into one document, own-key and admin actions
+      // were counted only in the older copy, which included metered ones too.
+      ...combineTotals(
+        dayTotalsFrom(historySnaps[index]?.data()),
+        totalsFrom(historySnaps[index + historyDates.length]?.data()),
+        Math.max,
+      ),
     }))
     .filter((row) => Object.values(row).some((value) => typeof value === "number" && value > 0));
 

@@ -212,7 +212,7 @@ export function StudioPane({
                   role="tab"
                   aria-selected={versionKind === kind}
                   onClick={() => setVersionKind(kind)}
-                  className={`rounded px-2 py-1 font-medium capitalize ${
+                  className={`min-h-7 rounded px-2 py-1 font-medium capitalize pointer-coarse:min-h-11 ${
                     versionKind === kind
                       ? "bg-slate-900 text-white"
                       : "text-slate-700 hover:bg-slate-100"
@@ -233,7 +233,7 @@ export function StudioPane({
             </p>
           ) : (
             <ul className="divide-y divide-slate-200 rounded-lg border border-slate-300">
-              {versions.map((version) => (
+              {versions.map((version, index) => (
                 <li
                   key={version.id}
                   className={`flex items-center justify-between gap-3 px-3 py-2 ${
@@ -241,16 +241,29 @@ export function StudioPane({
                   }`}
                 >
                   <div className="min-w-0 flex-1">
+                    <p className="text-sm font-medium text-slate-900">
+                      Version {versions.length - index}
+                      <span className="font-normal text-slate-600">
+                        {", "}
+                        {new Date(version.createdAt).toLocaleString(undefined, {
+                          dateStyle: "medium",
+                          timeStyle: "short",
+                        })}
+                      </span>
+                    </p>
                     <p
-                      className="truncate text-sm font-medium text-slate-900"
+                      className="line-clamp-2 break-words text-xs text-slate-600"
                       title={version.title}
                     >
-                      {version.title}
-                    </p>
-                    <p className="truncate text-xs text-slate-600">
-                      {version.approved ? "Approved · " : ""}
-                      {version.slideCount} slides ·{" "}
-                      {new Date(version.createdAt).toLocaleString()}
+                      {[
+                        version.title,
+                        version.slideCount > 0
+                          ? `${version.slideCount} slides`
+                          : null,
+                        version.approved ? "Approved" : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" \u00b7 ")}
                     </p>
                   </div>
                   {version.active ? (

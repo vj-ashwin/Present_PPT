@@ -11,7 +11,7 @@ import { verifiedAdminFromToken } from "@/lib/auth/quota";
  * advertised.
  */
 export async function requireAdmin(request: NextRequest): Promise<DecodedIdToken> {
-  const token = await requireVerifiedToken(request);
+  const token = await requireVerifiedToken(request, { checkRevoked: true });
   if (!verifiedAdminFromToken(token)) {
     throw new ApiError("Not found.", 404);
   }

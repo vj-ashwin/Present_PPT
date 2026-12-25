@@ -18,7 +18,7 @@ export interface CitationPassage {
   score: number;
 }
 
-const PAGE_TOLERANCE = 2;
+export const PAGE_TOLERANCE = 2;
 const TIMESTAMP_TOLERANCE_SECONDS = 30;
 const CLEAR_SLIDE_CITATIONS = 6;
 

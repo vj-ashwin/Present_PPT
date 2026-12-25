@@ -149,6 +149,19 @@ export function validateMermaidSyntax(code: string): { valid: boolean; error?: s
     return { valid: false, error: "Empty diagram code" };
   }
 
+  // Links and init directives have no place in a slide and are the only parts
+  // of the syntax that can carry a script or change the renderer's settings.
+  if (
+    /(?:^|;)[ \t]*(?:click|callback|href)[ \t]+\S/m.test(trimmed) ||
+    /javascript:/i.test(trimmed) ||
+    trimmed.includes("%%{")
+  ) {
+    return {
+      valid: false,
+      error: "Links, click actions and init directives are not allowed",
+    };
+  }
+
   const firstLine = trimmed.split("\n")[0].trim().toLowerCase();
 
   // Must start with a known diagram type keyword
@@ -204,11 +217,6 @@ export function validateMermaidSyntax(code: string): { valid: boolean; error?: s
       valid: false,
       error: 'Mermaid treats "end" as a reserved node ID; rename the node to "finish".',
     };
-  }
-
-  // Check for obvious syntax errors
-  if (trimmed.includes("---") && !trimmed.includes("title:")) {
-    // Could be a frontmatter block without title, but allow it
   }
 
   return { valid: true };

@@ -20,6 +20,8 @@ interface SlideEditorFormProps {
   slide: Slide;
   onChange: (patch: Partial<Slide>) => void;
   imageController?: SlideImageController;
+  showImagePicker: boolean;
+  onShowImagePicker: (show: boolean) => void;
 }
 
 const MERMAID_TYPES: Array<{ value: MermaidDiagram["type"]; label: string }> = [
@@ -58,8 +60,9 @@ export function SlideEditorForm({
   slide,
   onChange,
   imageController,
+  showImagePicker,
+  onShowImagePicker,
 }: SlideEditorFormProps) {
-  const [showImagePicker, setShowImagePicker] = useState(false);
   // Keep the diagram editor open when a teacher clears the code. An empty
   // diagram is removed from the outline on the next autosave.
   const [showMermaid, setShowMermaid] = useState(Boolean(slide.mermaidCode));
@@ -114,7 +117,7 @@ export function SlideEditorForm({
         slide={slide}
         controller={imageController}
         onChange={onChange}
-        onOpenPicker={() => setShowImagePicker(true)}
+        onOpenPicker={() => onShowImagePicker(true)}
       />
 
       {hasImage(slide) || hasDiagram(slide) ? (
@@ -238,7 +241,7 @@ export function SlideEditorForm({
       {showImagePicker && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-          onClick={() => setShowImagePicker(false)}
+          onClick={() => onShowImagePicker(false)}
         >
           <div
             className="flex max-h-[85vh] w-full max-w-4xl flex-col overflow-hidden rounded-lg bg-white shadow-xl"
@@ -278,7 +281,7 @@ export function SlideEditorForm({
                 onChange({ image: image ?? undefined });
                 return true;
               }}
-              onClose={() => setShowImagePicker(false)}
+              onClose={() => onShowImagePicker(false)}
               currentImage={slide.image ?? undefined}
             />
           </div>

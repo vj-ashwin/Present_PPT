@@ -69,14 +69,14 @@ export default function NewProjectPage() {
 
   if (authLoading || !user) {
     return (
-      <main className="mx-auto flex min-h-[calc(100dvh-3.5rem)] max-w-2xl items-center justify-center px-6">
+      <div className="mx-auto flex min-h-[calc(100dvh-3.5rem)] max-w-2xl items-center justify-center px-6">
         <LoadingState label="Loading…" />
-      </main>
+      </div>
     );
   }
 
   return (
-    <main className="mx-auto max-w-2xl px-6 py-12">
+    <div className="mx-auto max-w-2xl px-6 py-12">
       <Link
         href="/projects"
         className="text-sm font-medium text-slate-600 underline-offset-4 hover:underline"
@@ -163,7 +163,7 @@ export default function NewProjectPage() {
         <button
           type="submit"
           disabled={submitting || !title.trim() || !subject.trim()}
-          className="inline-flex items-center justify-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
+          className="inline-flex items-center justify-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-600"
         >
           {submitting ? (
             <>
@@ -175,6 +175,6 @@ export default function NewProjectPage() {
           )}
         </button>
       </form>
-    </main>
+    </div>
   );
 }
