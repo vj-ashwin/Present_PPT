@@ -5,13 +5,14 @@ import { chunkHtmlDocument } from "./html-chunker";
 import { loadZipWithinLimits } from "./zip-limits";
 
 /**
- * jsdom is imported only when a DOCX is actually ingested so the adapter
+ * linkedom is imported only when a DOCX is actually ingested so the adapter
  * registry can be loaded by list routes without pulling in a DOM parser.
  */
-async function loadJsdom(): Promise<typeof import("jsdom").JSDOM> {
+async function loadHtmlParser(): Promise<
+  typeof import("./html-document").parseHtmlDocument
+> {
   try {
-    const { JSDOM } = await import("jsdom");
-    return JSDOM;
+    return (await import("./html-document")).parseHtmlDocument;
   } catch (error) {
     console.error("DOCX parsing library failed to load:", error);
     throw new Error(
@@ -37,12 +38,11 @@ export class DocxAdapter implements SourceAdapter {
       buffer: Buffer.from(arrayBuffer),
     });
 
-    const JSDOM = await loadJsdom();
-    // Character references can yield unpaired surrogates, which stall parse5.
+    const parseHtmlDocument = await loadHtmlParser();
+    // Character references can yield unpaired surrogates, which Firestore rejects.
     const html = Buffer.from(result.value, "utf8").toString("utf8");
-    const dom = new JSDOM(`<body>${html}</body>`);
     const chunks = chunkHtmlDocument(
-      dom.window.document,
+      parseHtmlDocument(html),
       input.file.name,
       { kind: "url", url: `file://${encodeURIComponent(input.file.name)}` },
       [input.file.name],

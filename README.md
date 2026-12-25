@@ -56,7 +56,7 @@ content came from.
 | --- | --- |
 | PDF / DOCX / PPTX | Server-side parsing (`pdf-parse`, `mammoth`, `jszip` + `xml2js`), page numbers preserved |
 | YouTube URL | Captions with timestamps; "no transcript available" when absent — never a silent failure |
-| Article URL | Server-side `jsdom` + Readability extraction, title and URL kept for citation |
+| Article URL | Server-side `linkedom` + Readability extraction, title and URL kept for citation |
 | Notebook link | Gemini Notebook API behind a feature flag, with a clear export/upload fallback |
 
 Uploaded files are parsed in memory on the server; the original binary is not retained. Extracted
@@ -407,7 +407,7 @@ Run these against a Preview deployment before merging provider-resilience change
 
 #### CI / Pre-merge checks
 `.github/workflows/ci.yml` runs these on pull requests and on `main`, plus a header overlap test, the
-signed-in emulator tests and a report-only `npm audit`:
+signed-in emulator tests and `npm audit`, which fails on high-severity findings:
 
 ```bash
 npm run typecheck   # Next.js route types + tsc

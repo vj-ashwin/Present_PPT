@@ -23,7 +23,7 @@ Before writing any code, read:
 - Firebase, Firebase Admin, Gemini, PptxGenJS, Mermaid, Zod, and Vitest are installed.
 - Phase 1 is complete: Google sign-in, project CRUD, and owner-scoped Firestore rules.
 - Phase 2 (source ingestion + embeddings) is complete and approved.
-  - Source adapters: PDF (pdf-parse), DOCX (mammoth), PPTX (jszip+xml2js), YouTube (youtube-transcript), Article (jsdom/Readability)
+  - Source adapters: PDF (pdf-parse), DOCX (mammoth), PPTX (jszip+xml2js), YouTube (youtube-transcript), Article (linkedom/Readability)
   - NormalizedChunk interface with page/timestamp/url locations and headingPath
   - Adapter registry pattern with `getAdapters()` and `findAdapter()` routing
   - Real server routes verify Firebase ID tokens and persist projects, sources, and chunks with the Admin SDK
@@ -44,7 +44,7 @@ Before writing any code, read:
   sources/chunks are server-only. `storage.rules` is deny-all because Phase 2 parses uploads
   directly on the server.
 - Stack: Next.js (App Router, TypeScript), Tailwind, Firebase Auth + Firestore,
-  Gemini (structured JSON + embeddings), PptxGenJS, Mermaid, Zod, Vitest, pdf-parse, mammoth, jszip, youtube-transcript, @mozilla/readability, jsdom, deployed to Vercel.
+  Gemini (structured JSON + embeddings), PptxGenJS, Mermaid, Zod, Vitest, pdf-parse, mammoth, jszip, youtube-transcript, @mozilla/readability, linkedom, deployed to Vercel.
 
 ## 3. Operating rules (must follow)
 

@@ -27,11 +27,6 @@ function decodeHtml(bytes: Buffer, contentType: string): string {
   }
 }
 
-interface ArticleResponse {
-  html: string;
-  finalUrl: string;
-}
-
 /**
  * Fetches the article without letting the runtime follow redirects blindly.
  * Every hop is re-validated, including its resolved address, so an external
@@ -40,7 +35,7 @@ interface ArticleResponse {
 async function fetchArticle(
   url: string,
   signal: AbortSignal,
-): Promise<ArticleResponse> {
+): Promise<string> {
   let currentUrl = await assertPublicHttpUrl(url);
 
   for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects += 1) {
@@ -93,35 +88,32 @@ async function fetchArticle(
       );
     }
 
-    return {
-      html: decodeHtml(
-        await readCapped(response, MAX_HTML_BYTES, "article page"),
-        contentType,
-      ),
-      finalUrl: currentUrl.href,
-    };
+    return decodeHtml(
+      await readCapped(response, MAX_HTML_BYTES, "article page"),
+      contentType,
+    );
   }
 
   throw new Error("The article URL redirected too many times.");
 }
 
 interface ArticleExtractorLibraries {
-  JSDOM: typeof import("jsdom").JSDOM;
+  parseHtmlDocument: typeof import("./html-document").parseHtmlDocument;
   Readability: typeof import("@mozilla/readability").Readability;
 }
 
 /**
- * jsdom and Readability are loaded only when an article is actually ingested.
+ * linkedom and Readability are loaded only when an article is actually ingested.
  * Keeping them out of module scope stops an article-parser failure from
  * breaking source listing, uploads, or other source types at runtime.
  */
 async function loadArticleExtractor(): Promise<ArticleExtractorLibraries> {
   try {
-    const [{ JSDOM }, { Readability }] = await Promise.all([
-      import("jsdom"),
+    const [{ parseHtmlDocument }, { Readability }] = await Promise.all([
+      import("./html-document"),
       import("@mozilla/readability"),
     ]);
-    return { JSDOM, Readability };
+    return { parseHtmlDocument, Readability };
   } catch (error) {
     console.error("Article extraction libraries failed to load:", error);
     throw new Error(
@@ -132,16 +124,16 @@ async function loadArticleExtractor(): Promise<ArticleExtractorLibraries> {
 
 async function extractArticle(
   html: string,
-  finalUrl: string,
   sourceUrl: string,
 ): Promise<NormalizedChunk[]> {
-  const { JSDOM, Readability } = await loadArticleExtractor();
+  const { parseHtmlDocument, Readability } = await loadArticleExtractor();
 
   try {
-    const dom = new JSDOM(html, { url: finalUrl });
-    const article = new Readability(dom.window.document).parse();
-    const title =
-      article?.title?.trim() || dom.window.document.title.trim() || sourceUrl;
+    const document = parseHtmlDocument(html);
+    // Readability rewrites the document, so the title is read first.
+    const pageTitle = document.title.trim();
+    const article = new Readability(document).parse();
+    const title = article?.title?.trim() || pageTitle || sourceUrl;
 
     if (!article?.content || !article.textContent?.trim()) {
       throw new Error(
@@ -149,9 +141,8 @@ async function extractArticle(
       );
     }
 
-    const contentDom = new JSDOM(article.content, { url: finalUrl });
     const chunks = chunkHtmlDocument(
-      contentDom.window.document,
+      parseHtmlDocument(article.content),
       sourceUrl,
       { kind: "url", url: sourceUrl },
       [title],
@@ -196,12 +187,12 @@ export class ArticleAdapter implements SourceAdapter {
     const timeoutId = setTimeout(() => controller.abort(), 15000);
 
     try {
-      const { html, finalUrl } = await fetchArticle(
+      const html = await fetchArticle(
         parsedUrl.data,
         controller.signal,
       );
 
-      return await extractArticle(html, finalUrl, parsedUrl.data);
+      return await extractArticle(html, parsedUrl.data);
     } catch (error) {
       if (error instanceof Error && error.name === "AbortError") {
         throw new Error("The article request timed out after 15 seconds.");

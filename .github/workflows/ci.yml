@@ -55,8 +55,6 @@ jobs:
 
   audit:
     runs-on: ubuntu-latest
-    # Reports only: the patched parse5 is ESM-only, and jsdom cannot load it on Vercel.
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
